@@ -1,11 +1,18 @@
 """The agent orchestrator: plan, run tools, stop at the approval gate.
 
 A task moves through these states:
-    running -> completed | failed | awaiting_approval | rejected
+    running -> completed | failed | awaiting_approval | rejected | canceled
 
 When a step uses a tool that changes something (risk "confirm"), the task stops
 at "awaiting_approval" and nothing else runs until a person approves or rejects
 it through the approvals API. After an approval, resume() continues the plan.
+
+A task can also be cancelled while it runs, and a task that ended badly can be
+retried as a fresh attempt. Cancelling moves the task lease's fencing token
+forward first, so a worker that is in the middle of a step loses the right to
+write; the steps and the open approvals are marked cancelled in the same breath.
+A retry never continues the old task: it creates a new one that points at it,
+with its own steps and its own approvals, so a consumed approval is not reused.
 """
 
 import json
@@ -34,6 +41,15 @@ AWAITING = "awaiting_approval"
 COMPLETED = "completed"
 FAILED = "failed"
 REJECTED = "rejected"
+CANCELED = "canceled"
+# Only a task that ended without finishing its work can be retried. Retrying a
+# completed task would run its effects a second time, so it is refused.
+RETRYABLE = (FAILED, REJECTED, CANCELED)
+OPEN_STATUSES = (RUNNING, AWAITING)
+
+
+class TaskStateError(ValueError):
+    """The task is not in a state where this action is allowed."""
 
 
 class Orchestrator:
@@ -56,7 +72,8 @@ class Orchestrator:
         return BasicPlanner()
 
     # ------------------------------------------------------------------ tasks
-    def run(self, goal: str, max_steps: int | None = None) -> dict:
+    def run(self, goal: str, max_steps: int | None = None, retry_of: int | None = None,
+            attempt: int | None = None) -> dict:
         text = (goal or "").strip()
         if not text:
             raise ValueError("goal is empty")
@@ -69,8 +86,9 @@ class Orchestrator:
             reason = f"the planner could not produce a valid plan ({type(exc).__name__})"
             with connect() as c:
                 cur = c.execute(
-                    "INSERT INTO tasks(goal, status, plan, error) VALUES (?, ?, '[]', ?)",
-                    (text, FAILED, reason),
+                    "INSERT INTO tasks(goal, status, plan, error, retry_of, attempt) "
+                    "VALUES (?, ?, '[]', ?, ?, ?)",
+                    (text, FAILED, reason, retry_of, int(attempt or 1)),
                 )
                 task_id = cur.lastrowid
             audit.record(
@@ -84,8 +102,14 @@ class Orchestrator:
             return self.get_task(task_id)
         with connect() as c:
             cur = c.execute(
-                "INSERT INTO tasks(goal, status, plan) VALUES (?, ?, ?)",
-                (text, RUNNING, json.dumps([s.to_dict() for s in steps], ensure_ascii=False)),
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt) VALUES (?, ?, ?, ?, ?)",
+                (
+                    text,
+                    RUNNING,
+                    json.dumps([s.to_dict() for s in steps], ensure_ascii=False),
+                    retry_of,
+                    int(attempt or 1),
+                ),
             )
             task_id = cur.lastrowid
             for step in steps:
@@ -105,6 +129,70 @@ class Orchestrator:
 
     def resume(self, task_id: int) -> dict:
         return self._advance(task_id)
+
+    def cancel(self, task_id: int, actor: str = "user", reason: str = "") -> dict | None:
+        """Stop a running or paused task, safely, under the lease rules.
+
+        The lease is revoked first: the fencing token goes up and the lease is
+        left expired, so a worker that is mid-step fails its next ownership
+        check instead of writing a result over a cancelled task. Then the task,
+        its unfinished steps and its unspent approvals are marked cancelled.
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        if task["status"] not in OPEN_STATUSES:
+            raise TaskStateError(f"حالة المهمة {task['status']} ومش ممكن تتلغي")
+
+        token = leases.revoke(task_id, owner=f"cancel:{actor}")
+        note = (reason or "canceled by the user").strip()[:1000]
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE tasks SET status=?, error=?, canceled_at=CURRENT_TIMESTAMP, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('running','awaiting_approval')",
+                (CANCELED, note, task_id),
+            )
+            won = cur.rowcount == 1
+            if won:
+                c.execute(
+                    "UPDATE task_steps SET status='canceled', updated_at=CURRENT_TIMESTAMP "
+                    "WHERE task_id=? AND status IN ('pending','running','awaiting_approval')",
+                    (task_id,),
+                )
+        withdrawn = approvals_store.cancel_for_task(task_id, actor=actor, note=note) if won else 0
+        audit.record(
+            "task.cancel",
+            actor=actor,
+            task_id=task_id,
+            decision=CANCELED,
+            outcome="canceled" if won else "raced",
+            detail=f"{note} (fence {token}, {withdrawn} approval(s) withdrawn)",
+        )
+        return self.get_task(task_id)
+
+    def retry(self, task_id: int, actor: str = "user", max_steps: int | None = None) -> dict:
+        """Start a fresh attempt at a task that failed, was rejected or was cancelled.
+
+        The new task has its own row, its own steps and therefore its own
+        approvals: an approval consumed by the old attempt cannot match a step
+        of this one, because approvals are bound to an exact task and step.
+        """
+        original = self.get_task(task_id)
+        if original is None:
+            raise LookupError("the task does not exist")
+        if original["status"] not in RETRYABLE:
+            raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
+        attempt = int(original.get("attempt") or 1) + 1
+        fresh = self.run(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt)
+        audit.record(
+            "task.retry",
+            actor=actor,
+            task_id=fresh["id"] if fresh else None,
+            decision="retry",
+            outcome="created" if fresh else "failed",
+            detail=f"retry of task {task_id} as attempt {attempt}",
+        )
+        return fresh
 
     def get_task(self, task_id: int):
         with connect() as c:
@@ -129,7 +217,7 @@ class Orchestrator:
     def list_tasks(self, limit: int = 20) -> list[dict]:
         with connect() as c:
             rows = c.execute(
-                "SELECT id, goal, status, result, error, created_at, updated_at "
+                "SELECT id, goal, status, result, error, created_at, updated_at, retry_of, attempt "
                 "FROM tasks ORDER BY id DESC LIMIT ?",
                 (max(1, min(int(limit), 200)),),
             ).fetchall()
@@ -188,8 +276,10 @@ class Orchestrator:
                 continue
 
             # The fencing token is checked before every step: a worker whose
-            # lease was taken over cannot keep writing.
-            if not leases.owns(task_id, self.owner, lease["token"]):
+            # lease was taken over, or whose task was cancelled, cannot keep
+            # writing.
+            if not self._still_owner():
+                self._settle_stopped_step(task_id, step["id"])
                 return self.get_task(task_id)
             # Claim the step before doing any work: two runs that arrive at the
             # same step at the same moment cannot both execute it.
@@ -202,6 +292,12 @@ class Orchestrator:
                 key: (self._fill(value, outputs) if isinstance(value, str) else value)
                 for key, value in raw_args.items()
             }
+
+            # One last ownership check immediately before the effect, so a
+            # cancel that landed while the step was being prepared still wins.
+            if not self._still_owner():
+                self._settle_stopped_step(task_id, step["id"])
+                return self.get_task(task_id)
 
             result = self.executor.execute(
                 ExecutionRequest(
@@ -260,12 +356,37 @@ class Orchestrator:
         """Every write checks this first: a worker that lost its lease stops.
 
         Without it a slow worker could finish a tool and then write the result
-        over a task another worker has already taken over.
+        over a task another worker has already taken over. A task that is no
+        longer open (cancelled, finished, interrupted) is also a stop: there is
+        nothing left for this worker to write.
         """
         lease = getattr(self, "_lease", None)
         if lease is None:
             return True
-        return leases.owns(lease["task_id"], self.owner, lease["token"])
+        if not leases.owns(lease["task_id"], self.owner, lease["token"]):
+            return False
+        return self._task_status(lease["task_id"]) in OPEN_STATUSES
+
+    @staticmethod
+    def _task_status(task_id: int):
+        with connect() as c:
+            row = c.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return row["status"] if row else None
+
+    def _settle_stopped_step(self, task_id: int, step_id: int) -> None:
+        """If the task was cancelled, leave the step cancelled, not running.
+
+        This writes no result: it only keeps the record honest about a step that
+        was claimed and then abandoned because the task stopped.
+        """
+        if self._task_status(task_id) != CANCELED:
+            return
+        with connect() as c:
+            c.execute(
+                "UPDATE task_steps SET status='canceled', updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status='running'",
+                (step_id,),
+            )
 
     @staticmethod
     def _claim_step(step_id: int) -> bool:
@@ -342,7 +463,9 @@ class Orchestrator:
             return
         with connect() as c:
             c.execute(
-                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, task_id)
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status NOT IN ('canceled')",
+                (status, task_id),
             )
 
     def _finish(self, task_id: int, status: str, result=None, error: str | None = None) -> None:
@@ -352,7 +475,10 @@ class Orchestrator:
         if result is not None:
             value = self._render(result)
         with connect() as c:
+            # A cancelled task keeps its status: finishing a step after a cancel
+            # must not turn it into a success.
             c.execute(
-                "UPDATE tasks SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                "UPDATE tasks SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status NOT IN ('canceled')",
                 (status, value, error, task_id),
             )

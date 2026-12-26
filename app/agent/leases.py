@@ -88,6 +88,33 @@ def release(task_id: int, owner: str, token: int) -> bool:
         return cur.rowcount == 1
 
 
+def revoke(task_id: int, owner: str = "revoked") -> int | None:
+    """Take the lease away from whoever holds it, without waiting for the TTL.
+
+    Cancelling a task is exactly this: the worker may be in the middle of a
+    step, so the only safe way to stop it is to move ownership forward. The
+    fencing token goes up and the lease is left expired, so the old worker's
+    next owns() check fails and it stops writing. The row stays, so the counter
+    never restarts at 1 and a stale token can never match again.
+    """
+    with connect() as c:
+        row = c.execute("SELECT fencing_token FROM task_leases WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            c.execute(
+                "INSERT INTO task_leases(task_id, owner, fencing_token, expires_at) "
+                "VALUES (?, ?, 1, '2000-01-01 00:00:00')",
+                (task_id, owner),
+            )
+            return 1
+        token = int(row["fencing_token"]) + 1
+        c.execute(
+            "UPDATE task_leases SET owner=?, fencing_token=?, expires_at='2000-01-01 00:00:00', "
+            "updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND fencing_token=?",
+            (owner, token, task_id, row["fencing_token"]),
+        )
+    return token
+
+
 def current(task_id: int):
     with connect() as c:
         row = c.execute("SELECT * FROM task_leases WHERE task_id=?", (task_id,)).fetchone()

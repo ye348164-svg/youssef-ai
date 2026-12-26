@@ -26,6 +26,9 @@ APPROVED = "approved"
 REJECTED = "rejected"
 EXPIRED = "expired"
 CONSUMED = "consumed"
+# A task that was cancelled takes its open approvals with it: an approval whose
+# task no longer runs must never authorise the effect it was granted for.
+CANCELED = "canceled"
 _DECISIONS = (APPROVED, REJECTED)
 
 
@@ -173,6 +176,43 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
     return updated
 
 
+def cancel_for_task(task_id, actor: str = "user", note: str = "the task was canceled") -> int:
+    """Withdraw every approval of a cancelled task that has not been spent yet.
+
+    Both pending approvals and approvals that were approved but not yet executed
+    are withdrawn: a person's yes to a step of a task that has since been
+    cancelled is not a licence to run it later.
+    """
+    if task_id is None:
+        return 0
+    with connect() as c:
+        rows = c.execute(
+            "SELECT id, tool, step_id FROM approvals WHERE task_id=? AND status IN (?,?) "
+            "AND consumed_at IS NULL",
+            (task_id, PENDING, APPROVED),
+        ).fetchall()
+        ids = [row["id"] for row in rows]
+        for row in rows:
+            c.execute(
+                "UPDATE approvals SET status=?, decided_by=?, note=?, decided_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status IN (?,?) AND consumed_at IS NULL",
+                (CANCELED, actor, note, row["id"], PENDING, APPROVED),
+            )
+    for row in rows:
+        audit.record(
+            "approval.cancel",
+            actor=actor,
+            tool=row["tool"],
+            task_id=task_id,
+            step_id=row["step_id"],
+            approval_id=row["id"],
+            decision=CANCELED,
+            outcome="withdrawn",
+            detail=note,
+        )
+    return len(ids)
+
+
 def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, claim_execution: bool = False):
     """Atomically spend an approval for exactly this tool call.
 
@@ -217,6 +257,14 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, clai
         refuse("approval belongs to a different task")
     if approval.get("step_id") != step_id:
         refuse("approval belongs to a different step")
+    # A cancelled task cannot have its effect applied, however the approval was
+    # obtained. This is checked here, at the execution boundary, so no endpoint
+    # can route around it.
+    if approval.get("task_id") is not None:
+        with connect() as c:
+            row = c.execute("SELECT status FROM tasks WHERE id=?", (approval["task_id"],)).fetchone()
+        if row is not None and row["status"] == CANCELED:
+            refuse("the task was canceled")
 
     try:
         with connect() as c:
@@ -225,7 +273,11 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, clai
             cur = c.execute(
                 "UPDATE approvals SET status=?, consumed_at=CURRENT_TIMESTAMP "
                 "WHERE id=? AND status=? AND consumed_at IS NULL "
-                "AND created_at > datetime('now', ?)",
+                "AND created_at > datetime('now', ?) "
+                # Same guard as above, repeated inside the atomic claim: a cancel
+                # that lands between the check and this update still wins.
+                "AND (task_id IS NULL OR (SELECT status FROM tasks WHERE tasks.id = approvals.task_id)"
+                " IS NOT 'canceled')",
                 (CONSUMED, approval_id, APPROVED, f"-{config.APPROVAL_TTL_HOURS} hours"),
             )
             claimed = cur.rowcount
