@@ -77,12 +77,17 @@ def _open_beneath(root: Path, relative: str, flags: int, mode: int = 0o644) -> i
 
 
 def _open_file(root: Path, relative: str, target: Path, flags: int, mode: int = 0o644) -> int:
-    try:
-        return _open_beneath(root, relative, flags, mode)
-    except (NotImplementedError, TypeError, ValueError):
-        # dir_fd is unavailable on some platforms (Windows); fall back to a
-        # single-component O_NOFOLLOW open.
-        return os.open(target, flags | getattr(os, "O_NOFOLLOW", 0), mode)
+    """Open through the descriptor walk, or refuse.
+
+    A single-component open would follow a symlink in the middle of the path,
+    which is exactly the hole the walk closes, so a platform that cannot do the
+    walk is a platform where this tool refuses to touch files.
+    """
+    if os.open not in getattr(os, "supports_dir_fd", set()):
+        raise ToolError(
+            "this platform cannot open files without following symlinks, so workspace writes are refused here"
+        )
+    return _open_beneath(root, relative, flags, mode)
 
 
 def list_files(path: str = ""):
