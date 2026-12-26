@@ -1,9 +1,12 @@
 """Workspace tools: list, read and write files inside one sandboxed folder.
 
-Every path is resolved and checked against the workspace root, so ".." and
-absolute paths can never reach the rest of the disk.
+Every path is resolved and checked against the workspace root. Absolute paths,
+parent-directory references, symbolic links and paths that resolve outside the
+root are refused before any filesystem operation. Writes open the final path
+with O_NOFOLLOW so a link cannot be swapped in between the check and the write.
 """
 
+import os
 from pathlib import Path
 
 from .. import config
@@ -21,13 +24,27 @@ def workspace_root() -> Path:
     return root.resolve()
 
 
+def _refuse_symlinks(root: Path, relative: str) -> None:
+    """Refuse any symlink between the workspace root and the target."""
+    current = root
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ToolError("symbolic links are not allowed inside the workspace")
+
+
 def resolve_path(relative: str) -> Path:
     if not isinstance(relative, str) or not relative.strip():
         raise ToolError("path is empty")
     text = relative.strip().replace("\\", "/")
-    if Path(text).is_absolute():
+    parts = Path(text).parts
+    if Path(text).is_absolute() or (parts and parts[0].endswith(":")):
         raise ToolError("absolute paths are not allowed")
+    if ".." in parts:
+        raise ToolError("parent directory references are not allowed")
+
     root = workspace_root()
+    _refuse_symlinks(root, text)
     target = (root / text).resolve()
     if target != root and root not in target.parents:
         raise ToolError("path escapes the workspace")
@@ -47,9 +64,10 @@ def list_files(path: str = ""):
         info = {
             "name": item.name,
             "path": str(item.relative_to(root)).replace("\\", "/"),
-            "type": "file" if item.is_file() else "folder",
+            "type": "folder" if item.is_dir() else "file",
+            "symlink": item.is_symlink(),
         }
-        if item.is_file():
+        if item.is_file() and not item.is_symlink():
             try:
                 info["bytes"] = item.stat().st_size
             except OSError:
@@ -67,13 +85,21 @@ def read_file(path: str):
     target = resolve_path(path)
     if not target.exists():
         raise ToolError("file does not exist")
+    if target.is_symlink():
+        raise ToolError("symbolic links are not allowed inside the workspace")
     if not target.is_file():
         raise ToolError("path is a folder, not a file")
     size = target.stat().st_size
     if size > MAX_READ_BYTES:
         raise ToolError(f"file is too large to read ({size} bytes)")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        content = target.read_text(encoding="utf-8")
+        fd = os.open(target, flags)
+    except OSError as exc:
+        raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            content = handle.read()
     except UnicodeDecodeError:
         raise ToolError("file is not valid UTF-8 text") from None
     return {
@@ -93,10 +119,18 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     if target == workspace_root():
         raise ToolError("path must name a file")
     existed = target.exists()
+    if target.is_symlink():
+        raise ToolError("symbolic links are not allowed inside the workspace")
     if existed and not overwrite:
         raise ToolError("file already exists and overwrite is false")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags, 0o644)
+    except OSError as exc:
+        raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
     return {
         "path": str(target.relative_to(workspace_root())).replace("\\", "/"),
         "bytes": len(content.encode("utf-8")),
