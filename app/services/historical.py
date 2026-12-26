@@ -11,7 +11,7 @@ import hashlib
 from datetime import datetime, timezone
 
 from ..db import connect
-from . import anchor
+from . import anchor, envelope, keyvault
 from .secrets import redact
 
 
@@ -72,3 +72,72 @@ def rebuild_chain() -> int:
             c.execute("UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?", (prev, row_hash, row["id"]))
             prev = row_hash
     return len(rows)
+
+
+# ------------------------------------------------ encryption-based redaction
+def backup_before_migration() -> str:
+    """Copy the database before a migration touches it.
+
+    A migration that rewrites rows is not something to attempt without a copy
+    that predates it.
+    """
+    import shutil
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from .. import config
+
+    source = Path(config.DATABASE_PATH)
+    if not source.is_absolute():
+        source = Path(__file__).resolve().parents[2] / source
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = source.with_name(f"{source.name}.backup-{stamp}")
+    shutil.copy2(source, target)
+    return str(target)
+
+
+def migrate_plaintext(batch: int = 200) -> dict:
+    """Seal details that are still plaintext, in resumable stages.
+
+    Each stage seals a batch, rebuilds the chain, and anchors the result, so an
+    interrupted migration can be resumed and every step is recorded.
+    """
+    from . import audit as audit_module
+
+    backup_before_migration()
+    sealed = 0
+    while True:
+        with connect() as c:
+            rows = c.execute(
+                "SELECT * FROM audit_log WHERE detail IS NOT NULL AND detail != '' "
+                "AND detail NOT LIKE 'enc:v1:%' ORDER BY id ASC LIMIT ?",
+                (batch,),
+            ).fetchall()
+            for row in rows:
+                aad = audit_module._aad(
+                    row["action"], row["actor"], row["tool"], row["task_id"], row["step_id"], row["approval_id"]
+                )
+                c.execute(
+                    "UPDATE audit_log SET detail=? WHERE id=?",
+                    (envelope.seal(row["detail"], aad), row["id"]),
+                )
+                sealed += 1
+        if not rows:
+            break
+        rebuild_chain()
+        anchor.record_checkpoint()
+    return {"sealed": sealed}
+
+
+def erase(audit_id: int, reason: str = "redaction") -> dict:
+    """Redact one record by destroying its key. The row and its hash stay put."""
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log WHERE id=?", (audit_id,)).fetchone()
+    if row is None:
+        raise keyvault.KeyError_(f"no audit row {audit_id}")
+    key_id = envelope.key_id_of(row["detail"] or "")
+    if key_id is None:
+        raise keyvault.KeyError_("this record is not encrypted, so it has no key to destroy")
+    keyvault.destroy_key(key_id, reason)
+    anchor.record_checkpoint()
+    return {"id": audit_id, "key_id": key_id, "erased": True}
