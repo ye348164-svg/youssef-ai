@@ -56,6 +56,10 @@ AUDIT_DESTROY_CREDENTIAL = os.getenv("AUDIT_DESTROY_CREDENTIAL", "")
 # killed holder cannot block the application forever, and an expired freeze never
 # resumes writes by itself: it puts the service into recovery.
 AUDIT_FREEZE_TTL_SECONDS = _int_env("AUDIT_FREEZE_TTL_SECONDS", 120)
+# Which planner the agent uses: "basic" is the rule-based one, "llm" asks the
+# local model and validates its answer. The LLM planner never falls back
+# silently: a model that cannot answer fails the task.
+AGENT_PLANNER = os.getenv("AGENT_PLANNER", "basic").strip().lower()
 AUDIT_LOCK_PATH = os.getenv("AUDIT_LOCK_PATH", "")
 AUDIT_KEK = os.getenv("AUDIT_KEK", "")
 AUDIT_KEK_KMS_KEY_ID = os.getenv("AUDIT_KEK_KMS_KEY_ID", "")
