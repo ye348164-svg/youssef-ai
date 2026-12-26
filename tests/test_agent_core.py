@@ -1,0 +1,122 @@
+"""Agent Core: the LLM planner inside the real loop, and result verification.
+
+The model is mocked here, so nothing below proves a real model ran. What is
+proven: the plan the model returns is validated before anything runs, the
+executor stays the only execution path, the approval gate cannot be skipped, a
+planner failure fails the task, and a tool that lies about its result is caught.
+"""
+
+import json
+
+import pytest
+
+from app import config
+from app.agent.orchestrator import FAILED, Orchestrator
+from app.agent.llm_planner import LLMPlanner
+from app.agent.verify import verify_result
+from app.tools.registry import build_default_registry
+
+
+def _reply(steps) -> str:
+    return json.dumps({"steps": steps}, ensure_ascii=False)
+
+
+def _orchestrator(reply: str) -> Orchestrator:
+    planner = LLMPlanner(client=lambda prompt: reply)
+    return Orchestrator(planner=planner)
+
+
+def test_the_llm_plan_runs_through_the_executor(client):
+    orchestrator = _orchestrator(
+        _reply(
+            [
+                {"action": "tool", "tool": "calculator", "args": {"expression": "7*6"}, "description": "احسب"},
+                {"action": "answer", "description": "الناتج {{prev}}"},
+            ]
+        )
+    )
+    task = orchestrator.run("احسب 7*6")
+    assert task["status"] == "completed", task
+    assert task["steps"][0]["tool"] == "calculator"
+    assert task["steps"][0]["status"] == "done"
+    assert "42" in str(task["result"])
+
+
+def test_a_write_from_the_llm_still_needs_approval(client):
+    orchestrator = _orchestrator(
+        _reply(
+            [
+                {
+                    "action": "tool",
+                    "tool": "workspace_write",
+                    "args": {"path": "core-approval.txt", "content": "hello"},
+                    "description": "اكتب الملف",
+                }
+            ]
+        )
+    )
+    task = orchestrator.run('اكتب ملف core-approval.txt فيه "hello"')
+    assert task["status"] == "awaiting_approval", task
+    assert task["approvals"], "the approval gate must still be the only way to write"
+    assert task["steps"][0]["status"] in ("pending", "awaiting_approval")
+
+
+def test_a_planner_failure_fails_the_task_instead_of_falling_back(client):
+    class Broken:
+        def plan(self, goal, max_steps=None):
+            raise RuntimeError("the model is down")
+
+    task = Orchestrator(planner=Broken()).run("اعمل حاجة")
+    assert task["status"] == FAILED
+    assert "planner could not produce a valid plan" in (task["error"] or "")
+    assert task["plan"] == []
+
+
+def test_an_invalid_plan_fails_the_task(client):
+    orchestrator = _orchestrator(_reply([{"action": "tool", "tool": "shell", "args": {"cmd": "id"}}]))
+    task = orchestrator.run("نفذ أمر")
+    assert task["status"] == FAILED
+
+
+def test_a_write_that_did_not_land_is_caught():
+    """The tool reports success; the verifier checks the file itself."""
+    ok, why = verify_result(
+        "workspace_write", {"path": "never-written.txt", "content": "x"}, {"path": "never-written.txt"}
+    )
+    assert ok is False
+    assert "not there" in why
+
+
+def test_the_verifier_accepts_a_real_write(workspace_dir):
+    target = workspace_dir / "verified.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("hello", encoding="utf-8")
+    ok, why = verify_result("workspace_write", {"path": "verified.txt", "content": "hello"}, {"path": "verified.txt"})
+    assert ok is True, why
+
+
+def test_the_verifier_refuses_a_mismatched_write(workspace_dir):
+    target = workspace_dir / "mismatch.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("something else", encoding="utf-8")
+    ok, why = verify_result("workspace_write", {"path": "mismatch.txt", "content": "hello"}, {"path": "mismatch.txt"})
+    assert ok is False and "does not match" in why
+
+
+def test_the_verifier_refuses_a_listing_that_is_not_a_list():
+    ok, _ = verify_result("workspace_list", {"path": ""}, "a string")
+    assert ok is False
+
+
+def test_the_planner_choice_comes_from_configuration(monkeypatch):
+    monkeypatch.setattr(config, "AGENT_PLANNER", "llm")
+    assert isinstance(Orchestrator().planner, LLMPlanner)
+    monkeypatch.setattr(config, "AGENT_PLANNER", "basic")
+    assert not isinstance(Orchestrator().planner, LLMPlanner)
+
+
+def test_the_executor_is_still_the_only_execution_path():
+    """No planner and no registry can execute; only the executor can."""
+    registry = build_default_registry()
+    assert not hasattr(registry, "execute")
+    assert not hasattr(LLMPlanner(registry=registry), "execute")
