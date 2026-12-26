@@ -9,7 +9,9 @@ it through the approvals API. After an approval, resume() continues the plan.
 """
 
 import json
+import os
 import re
+import uuid
 
 from .. import config
 from ..db import connect
@@ -17,6 +19,7 @@ from ..memory import add_memory
 from ..tools.executor import ExecutionRequest, ToolExecutor
 from ..tools.registry import build_default_registry
 from . import approvals as approvals_store
+from . import leases
 from .planner import BasicPlanner
 from .policy import DENY, REQUIRE_APPROVAL
 
@@ -37,6 +40,8 @@ class Orchestrator:
         # The orchestrator never runs a tool itself: every call goes through the
         # executor, which enforces policy and the approval gate.
         self.executor = executor if executor is not None else ToolExecutor(self.registry)
+        # The name this process is known by while it holds a task lease.
+        self.owner = f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
     # ------------------------------------------------------------------ tasks
     def run(self, goal: str, max_steps: int | None = None) -> dict:
@@ -106,6 +111,18 @@ class Orchestrator:
         if task["status"] not in (RUNNING, AWAITING):
             return task
 
+        lease = leases.acquire(task_id, self.owner)
+        if lease is None:
+            # Another worker owns this task right now; leave it entirely alone.
+            return task
+        try:
+            return self._advance_owned(task_id, lease)
+        finally:
+            leases.release(task_id, self.owner, lease["token"])
+
+    def _advance_owned(self, task_id: int, lease: dict):
+        task = self.get_task(task_id)
+
         outputs: dict[int, object] = {}
         for step in task["steps"]:
             if step["status"] == "done" and step["output"] is not None:
@@ -136,6 +153,10 @@ class Orchestrator:
                 outputs[step["step_index"]] = text
                 continue
 
+            # The fencing token is checked before every step: a worker whose
+            # lease was taken over cannot keep writing.
+            if not leases.owns(task_id, self.owner, lease["token"]):
+                return self.get_task(task_id)
             # Claim the step before doing any work: two runs that arrive at the
             # same step at the same moment cannot both execute it.
             if not self._claim_step(step["id"]):
