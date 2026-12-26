@@ -101,3 +101,17 @@ def test_rotating_the_token_ends_the_old_one(client, monkeypatch):
     new = auth.rotate()
     assert auth.check_token(old) is False
     assert auth.check_token(new) is True
+
+
+def test_rotation_ends_existing_sessions(client, monkeypatch):
+    """A rotated token must also end the sessions minted with the old one."""
+    token = _lan(monkeypatch, "first-token")
+    paired = client.get(f"/pair?t={token}")
+    assert paired.status_code == 200
+    old_cookie = paired.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+    assert client.get("/api/conversations").status_code == 200
+
+    auth.rotate()
+    client.cookies.clear()
+    response = client.get("/api/conversations", headers={"Cookie": f"{auth.cookie_name()}={old_cookie}"})
+    assert response.status_code == 401, "an old session must not survive a rotation"
