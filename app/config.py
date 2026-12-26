@@ -44,6 +44,16 @@ AUDIT_ANCHOR_PATH = os.getenv("AUDIT_ANCHOR_PATH", "data/audit_anchor.jsonl")
 # "file" keeps the anchor on this machine; "http" sends it to a store the
 # operator controls, which is what makes a rewritten database visible.
 ANCHOR_PROVIDER = os.getenv("ANCHOR_PROVIDER", "file")
+# Encrypted audit details: off by default so development stays readable.
+AUDIT_ENCRYPTION = os.getenv("AUDIT_ENCRYPTION", "off").strip().lower() in {"on", "1", "true", "yes"}
+AUDIT_KEY_DB_PATH = os.getenv("AUDIT_KEY_DB_PATH", "data/audit_keys.db")
+AUDIT_KEK_PROVIDER = os.getenv("AUDIT_KEK_PROVIDER", "env")
+# Destruction is a separate capability: the serving process must not hold it.
+AUDIT_ALLOW_DESTROY = os.getenv("AUDIT_ALLOW_DESTROY", "0").strip() in {"1", "true", "yes"}
+AUDIT_KEK = os.getenv("AUDIT_KEK", "")
+AUDIT_KEK_KMS_KEY_ID = os.getenv("AUDIT_KEK_KMS_KEY_ID", "")
+AUDIT_KEK_KMS_ENDPOINT = os.getenv("AUDIT_KEK_KMS_ENDPOINT", "")
+AUDIT_KEK_KEYRING_ACCOUNT = os.getenv("AUDIT_KEK_KEYRING_ACCOUNT", "kek")
 # Fail the audit write when its checkpoint cannot be anchored.
 ANCHOR_FAIL_CLOSED = os.getenv("ANCHOR_FAIL_CLOSED", "1").strip() not in {"0", "false", "no"}
 # Key used to sign checkpoints. A remote store is useless without it.
