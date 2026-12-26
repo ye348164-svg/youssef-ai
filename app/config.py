@@ -3,6 +3,18 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _int_env(name: str, default: int) -> int:
+    """Read an int setting without crashing the app on a bad value."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
@@ -10,3 +22,11 @@ CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
 CLOUD_API_KEY = os.getenv("CLOUD_API_KEY", "")
 CLOUD_MODEL = os.getenv("CLOUD_MODEL", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
+
+# --- Phase 2 settings -------------------------------------------------------
+# Folder the workspace tools may read and write. Anything outside it is refused.
+WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "workspace")
+# Hard cap on how many plan steps one agent run may execute.
+AGENT_MAX_STEPS = _int_env("AGENT_MAX_STEPS", 12)
+# A pending approval older than this is treated as expired.
+APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
