@@ -28,6 +28,20 @@ CREATE TABLE IF NOT EXISTS task_steps (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(task_id) REFERENCES tasks(id)
 );
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actor TEXT,
+    action TEXT NOT NULL,
+    tool TEXT,
+    task_id INTEGER,
+    step_id INTEGER,
+    approval_id INTEGER,
+    args_hash TEXT,
+    decision TEXT,
+    outcome TEXT,
+    detail TEXT
+);
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER,
@@ -84,3 +98,6 @@ def init_db():
         c.executescript(AGENT_SCHEMA)
         _ensure_column(c, "memories", "kind", "kind TEXT NOT NULL DEFAULT 'note'")
         _ensure_column(c, "memories", "tags", "tags TEXT NOT NULL DEFAULT ''")
+        # Phase 2.5: approvals are bound to exact arguments and are single use.
+        _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
+        _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")
