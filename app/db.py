@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT,
     row_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS task_leases (
+    task_id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL DEFAULT 1,
+    expires_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS audit_redactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     audit_id INTEGER NOT NULL,
