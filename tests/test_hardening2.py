@@ -1180,6 +1180,18 @@ def test_a_worker_that_lost_its_lease_cannot_write_results(client):
     assert stored["status"] != "completed", "a stale worker must not write a result"
 
 
+DESTROY_CRED = "test-destroy-credential"
+AUTHZ = "ticket-4711"
+
+
+def _erase(audit_id, reason="test redaction", **kwargs):
+    from app.services import historical
+
+    kwargs.setdefault("authorization", AUTHZ)
+    kwargs.setdefault("credential", DESTROY_CRED)
+    return historical.erase(audit_id, reason, **kwargs)
+
+
 def _encryption_on(tmp_path, monkeypatch):
     import base64
 
@@ -1188,8 +1200,9 @@ def _encryption_on(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AUDIT_KEK_PROVIDER", "env")
     monkeypatch.setattr(config, "AUDIT_KEY_DB_PATH", str(tmp_path / "keys.db"))
     monkeypatch.setattr(config, "AUDIT_ANCHOR_PATH", str(tmp_path / "anchor.jsonl"))
-    # These tests act as the maintenance tool, which holds the destroy capability.
-    monkeypatch.setattr(config, "AUDIT_ALLOW_DESTROY", True)
+    # These tests act as the maintenance tool, which is the only identity that
+    # holds the destroy credential.
+    monkeypatch.setattr(config, "AUDIT_DESTROY_CREDENTIAL", DESTROY_CRED)
 
 
 def test_a_sealed_value_only_opens_for_its_own_row(tmp_path, monkeypatch):
@@ -1214,7 +1227,7 @@ def test_destroying_the_key_erases_the_record_and_keeps_the_chain(tmp_path, monk
     assert "hunter2-secret" not in row["detail"]
 
     assert audit.verify_chain()[0] is True
-    historical.erase(row["id"], "test redaction")
+    _erase(row["id"])
 
     with connect() as c:
         stored = c.execute("SELECT detail FROM audit_log WHERE id=?", (row["id"],)).fetchone()
@@ -1239,7 +1252,7 @@ def test_a_restored_key_store_cannot_revive_a_destroyed_key(tmp_path, monkeypatc
     backup = tmp_path / "keys.backup.db"
     backup.write_bytes((tmp_path / "keys.db").read_bytes())
 
-    historical.erase(row["id"], "test redaction")
+    _erase(row["id"])
     with pytest.raises(keyvault.KeyDestroyed):
         keyvault.unwrap_key(key_id)
 
@@ -1278,11 +1291,11 @@ def test_the_migration_seals_plaintext_and_can_be_resumed(tmp_path, monkeypatch)
 
 
 def test_the_serving_process_cannot_destroy_a_key(tmp_path, monkeypatch):
-    """Encrypt and decrypt are one permission; destroy is another."""
+    """Encrypt and decrypt are one permission; destroy is a separate credential."""
     from app.services import envelope, historical, keyvault
 
     _encryption_on(tmp_path, monkeypatch)
-    monkeypatch.setattr(config, "AUDIT_ALLOW_DESTROY", False)  # as the app runs
+    monkeypatch.setattr(config, "AUDIT_DESTROY_CREDENTIAL", "")  # as the app runs
 
     audit.record("enc.probe", actor="test", detail="a secret the app must not erase")
     with connect() as c:
@@ -1290,9 +1303,163 @@ def test_the_serving_process_cannot_destroy_a_key(tmp_path, monkeypatch):
     key_id = envelope.key_id_of(row["detail"])
 
     with pytest.raises(keyvault.KeyError_):
-        historical.erase(row["id"], "not allowed here")
+        historical.erase(row["id"], "not allowed here", authorization=AUTHZ, credential=DESTROY_CRED)
+    with pytest.raises(keyvault.KeyError_):
+        keyvault.destroy_key(key_id, "no credential here")
     assert keyvault.unwrap_key(key_id), "the key is still usable"
     assert keyvault.tombstone(key_id) is False
+
+
+def test_a_wrong_destroy_credential_is_refused(tmp_path, monkeypatch):
+    from app.services import envelope, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret that stays")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    key_id = envelope.key_id_of(row["detail"])
+
+    with pytest.raises(keyvault.KeyError_):
+        keyvault.destroy_key(key_id, "guess", credential="not-the-credential")
+    assert keyvault.unwrap_key(key_id)
+    assert keyvault.tombstone(key_id) is False
+
+
+def test_a_redaction_needs_an_authorization_reference(tmp_path, monkeypatch):
+    from app.services import historical, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret with no ticket")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+
+    with pytest.raises(keyvault.KeyError_):
+        historical.erase(row["id"], "no authorization", authorization="", credential=DESTROY_CRED)
+
+
+def test_an_erasure_is_written_to_the_anchor_not_only_to_the_database(tmp_path, monkeypatch):
+    """The proof of destruction lives outside the database it destroyed."""
+    import hashlib
+    import json
+
+    from app.services import anchor, envelope
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="password=hunter2-anchored")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    key_id = envelope.key_id_of(row["detail"])
+
+    result = _erase(row["id"])
+    assert result["erased"] is True
+
+    # Read the store itself, not the database: this is what an auditor would do.
+    raw = (tmp_path / "anchor.jsonl").read_text(encoding="utf-8").splitlines()
+    entries = [json.loads(line) for line in raw if line.strip()]
+    intents = [entry for entry in entries if entry.get("kind") == "erasure_intent"]
+    confirmations = [entry for entry in entries if entry.get("kind") == "erasure_confirmation"]
+    assert len(intents) == 1 and len(confirmations) == 1
+    intent, confirmation = intents[0], confirmations[0]
+    for record in (intent, confirmation):
+        assert record["row_id"] == row["id"]
+        assert record["key_id"] == key_id
+        assert record["operator"] == "maintenance"
+        assert record["authorization"] == AUTHZ
+        assert record["reason"] == "test redaction"
+        assert record["ciphertext_sha256"] == hashlib.sha256(row["detail"].encode("utf-8")).hexdigest()
+        assert record["sig"], "a transition must be signed"
+    assert confirmation["intent_seq"] == intent["seq"]
+    assert confirmation["state"] == "erased"
+    assert anchor.verify_transitions()[0] is True
+
+    with connect() as c:
+        stored = c.execute("SELECT detail FROM audit_log WHERE id=?", (row["id"],)).fetchone()
+    assert stored["detail"] == row["detail"]
+    assert audit.verify_chain()[0] is True
+
+
+def test_a_tampered_transition_is_detected(tmp_path, monkeypatch):
+    import json
+
+    from app.services import anchor
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    _erase(row["id"])
+    assert anchor.verify_transitions()[0] is True
+
+    path = tmp_path / "anchor.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    edited = []
+    for line in lines:
+        entry = json.loads(line)
+        if entry.get("kind") == "erasure_confirmation":
+            entry["row_id"] = 999999
+            line = json.dumps(entry, ensure_ascii=False)
+        edited.append(line)
+    path.write_text("\n".join(edited) + "\n", encoding="utf-8")
+
+    ok, detail = anchor.verify_transitions()
+    assert ok is False and "signature" in detail
+
+
+def test_a_broken_chain_is_not_redacted(tmp_path, monkeypatch):
+    from app.services import envelope, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret to protect")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+
+    with connect() as c:
+        c.execute("UPDATE audit_log SET actor='someone-else' WHERE id=?", (row["id"],))
+    try:
+        with pytest.raises(keyvault.KeyError_) as error:
+            _erase(row["id"])
+        assert "broken chain" in str(error.value)
+        assert envelope.open_sealed(
+            row["detail"], audit._aad("enc.probe", "test", None, None, None, None)
+        ) == "a secret to protect"
+    finally:
+        # Put the row back: the rest of the suite appends to this same log.
+        with connect() as c:
+            c.execute("UPDATE audit_log SET actor='test' WHERE id=?", (row["id"],))
+
+
+def test_an_anchor_that_disagrees_stops_a_redaction(tmp_path, monkeypatch):
+    from app.services import keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="one secret")
+    audit.record("enc.probe2", actor="test", detail="another secret")
+    from app.services import anchor
+
+    anchor.record_checkpoint()
+    with connect() as c:
+        rows = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 2").fetchall()
+    first, tail = rows[-1], rows[0]
+
+    # Delete the tail: the remaining rows still chain correctly, so only the
+    # anchor can see that a row went missing.
+    with connect() as c:
+        c.execute("DELETE FROM audit_log WHERE id=?", (tail["id"],))
+    assert audit.verify_chain()[0] is True
+
+    with pytest.raises(keyvault.KeyError_) as error:
+        _erase(first["id"])
+    assert "anchor" in str(error.value)
+
+
+def test_audit_writes_are_frozen_during_a_redaction(tmp_path, monkeypatch):
+    _encryption_on(tmp_path, monkeypatch)
+
+    with audit.freeze_writes():
+        with pytest.raises(audit.WritesFrozen):
+            audit.record("enc.probe", actor="test", detail="must not land")
+
+    assert audit.record("enc.probe", actor="test", detail="lands after the freeze") > 0
 
 
 def test_the_migration_takes_a_backup_first(tmp_path, monkeypatch):
@@ -1338,8 +1505,136 @@ def test_no_key_material_leaks_into_a_response_or_an_exception(tmp_path, monkeyp
 
     from app.services import envelope, historical, keyvault
 
-    historical.erase(row["id"], "test")
+    _erase(row["id"])
     with pytest.raises(keyvault.KeyDestroyed) as error:
         envelope.open_sealed(sealed, b"other")
     assert key_id not in str(error.value)
     assert kek not in str(error.value)
+
+
+def _key_id_of_row(row):
+    from app.services import envelope
+
+    return envelope.key_id_of(row["detail"])
+
+
+def test_a_writer_cannot_land_in_the_middle_of_an_erasure(tmp_path, monkeypatch):
+    """The freeze covers the whole redaction, not just its start."""
+    from app.services import keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+
+    seen = {}
+    real = keyvault.destroy_key
+
+    def probe(key_id, reason="redaction", credential=None):
+        try:
+            audit.record("enc.probe", actor="test", detail="must not land mid-erasure")
+            seen["refused"] = False
+        except audit.WritesFrozen:
+            seen["refused"] = True
+        return real(key_id, reason, credential=credential)
+
+    monkeypatch.setattr(keyvault, "destroy_key", probe)
+    _erase(row["id"])
+    assert seen.get("refused") is True, "a writer must be refused while the erasure runs"
+    assert audit.record("enc.probe", actor="test", detail="lands after") > 0
+
+
+def test_every_erasure_is_recorded_in_the_log_with_its_operator(tmp_path, monkeypatch):
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret to review")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+
+    result = _erase(row["id"], operator="maintenance:cli")
+    with connect() as c:
+        logged = c.execute("SELECT * FROM audit_log WHERE id=?", (result["audit_row"],)).fetchone()
+    assert logged["action"] == "audit.erased"
+    assert logged["actor"] == "maintenance:cli"
+    assert logged["decision"] == "erased"
+    assert audit.verify_chain()[0] is True
+
+
+def test_an_erasure_interrupted_before_the_destroy_is_completed_later(tmp_path, monkeypatch):
+    """A crash after the intent leaves the key alive; recovery must destroy it."""
+    from app.services import anchor, envelope, historical, integrity, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="password=crash-before-destroy")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    key_id = envelope.key_id_of(row["detail"])
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("the maintenance tool died before destroying the key")
+
+    monkeypatch.setattr(keyvault, "destroy_key", crash)
+    with pytest.raises(RuntimeError):
+        _erase(row["id"])
+
+    assert [entry["row_id"] for entry in historical.pending_erasures()] == [row["id"]]
+    with pytest.raises(integrity.IntegrityError):
+        integrity.enforce()
+    assert envelope.open_sealed(row["detail"], audit._aad("enc.probe", "test", None, None, None, None))
+
+    monkeypatch.undo()
+    _encryption_on(tmp_path, monkeypatch)
+    done = historical.resume_erasures(credential=DESTROY_CRED)
+    assert len(done) == 1
+    assert historical.pending_erasures() == []
+    assert keyvault.tombstone(key_id) is True
+    assert integrity.enforce()["erasure_ok"] is True
+    assert anchor.verify_transitions()[0] is True
+
+
+def test_an_erasure_interrupted_after_the_destroy_is_confirmed_later(tmp_path, monkeypatch):
+    """A crash before the confirmation leaves the key gone and no proof yet."""
+    from app.services import anchor, historical, integrity, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="password=crash-after-destroy")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    key_id = _key_id_of_row(row)
+
+    real = anchor.record_transition
+
+    def fail_on_confirmation(kind, payload):
+        if kind == "erasure_confirmation":
+            raise RuntimeError("the process died before the confirmation was written")
+        return real(kind, payload)
+
+    monkeypatch.setattr(anchor, "record_transition", fail_on_confirmation)
+    with pytest.raises(RuntimeError):
+        _erase(row["id"])
+
+    assert [entry["row_id"] for entry in historical.pending_erasures()] == [row["id"]]
+    with pytest.raises(integrity.IntegrityError):
+        integrity.enforce()
+
+    monkeypatch.undo()
+    _encryption_on(tmp_path, monkeypatch)
+    done = historical.resume_erasures(credential=DESTROY_CRED)
+    assert len(done) == 1
+    assert historical.pending_erasures() == []
+    assert keyvault.tombstone(key_id) is True
+    assert integrity.enforce()["erasure_ok"] is True
+    entries = audit.list_entries(limit=10)
+    assert any(entry["action"] == "audit.erased" for entry in entries)
+
+
+def test_an_unauthorized_attempt_leaves_no_half_started_redaction(tmp_path, monkeypatch):
+    from app.services import historical, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="a secret nobody may erase yet")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+
+    with pytest.raises(keyvault.KeyError_):
+        historical.erase(row["id"], "no credential", authorization=AUTHZ, credential="wrong")
+    assert historical.pending_erasures() == []
