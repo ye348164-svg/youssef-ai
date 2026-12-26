@@ -116,8 +116,10 @@ class Orchestrator:
             # Another worker owns this task right now; leave it entirely alone.
             return task
         try:
+            self._lease = lease
             return self._advance_owned(task_id, lease)
         finally:
+            self._lease = None
             leases.release(task_id, self.owner, lease["token"])
 
     def _advance_owned(self, task_id: int, lease: dict):
@@ -205,7 +207,17 @@ class Orchestrator:
             add_memory(f"مهمة الوكيل: {finished['goal']} → {result_value}", kind="task")
         return self.get_task(task_id)
 
-    @staticmethod
+    def _still_owner(self) -> bool:
+        """Every write checks this first: a worker that lost its lease stops.
+
+        Without it a slow worker could finish a tool and then write the result
+        over a task another worker has already taken over.
+        """
+        lease = getattr(self, "_lease", None)
+        if lease is None:
+            return True
+        return leases.owns(lease["task_id"], self.owner, lease["token"])
+
     @staticmethod
     def _claim_step(step_id: int) -> bool:
         with connect() as c:
@@ -249,6 +261,8 @@ class Orchestrator:
             return default
 
     def _set_step(self, step_id: int, status: str, output=None, error: str | None = None) -> None:
+        if not self._still_owner():
+            return
         with connect() as c:
             if output is not None:
                 value = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
@@ -263,12 +277,16 @@ class Orchestrator:
                 )
 
     def _set_status(self, task_id: int, status: str) -> None:
+        if not self._still_owner():
+            return
         with connect() as c:
             c.execute(
                 "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, task_id)
             )
 
     def _finish(self, task_id: int, status: str, result=None, error: str | None = None) -> None:
+        if not self._still_owner():
+            return
         value = None
         if result is not None:
             value = self._render(result)
