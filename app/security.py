@@ -227,16 +227,21 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client = self._client(request)
-        if self._too_many(client):
-            return JSONResponse({"detail": "too many attempts, wait and try again"}, status_code=429)
 
+        # A paired device is served before the failure counter is consulted: one
+        # client guessing must never lock out the device that already paired.
         cookie = request.cookies.get(auth.cookie_name())
         if auth.read_session(cookie) is not None:
+            self._failures.pop(client, None)
             return await call_next(request)
 
         header = request.headers.get("authorization", "")
         if header.lower().startswith("bearer ") and auth.check_token(header[7:].strip()):
+            self._failures.pop(client, None)
             return await call_next(request)
+
+        if self._too_many(client):
+            return JSONResponse({"detail": "too many attempts, wait and try again"}, status_code=429)
 
         self._note_failure(client)
         return JSONResponse({"detail": "pair this device first"}, status_code=401)
