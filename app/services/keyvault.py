@@ -14,6 +14,7 @@ and nothing can decrypt it any more.
 """
 
 import base64
+import hmac
 import json
 import os
 import sqlite3
@@ -212,18 +213,35 @@ def unwrap_key(key_id: str) -> bytes:
     return kek().unwrap(row["wrapped"])
 
 
-def destroy_key(key_id: str, reason: str = "redaction") -> bool:
+def check_destroy_credential(credential: str | None) -> None:
+    """Refuse early when this process cannot destroy keys at all.
+
+    The check runs before an erasure writes its intent, so an unauthorized
+    attempt leaves no half-started redaction behind.
+    """
+    expected = config.AUDIT_DESTROY_CREDENTIAL or ""
+    if not expected:
+        raise KeyError_(
+            "destroying a key needs the destroy credential, and this process was not given one"
+        )
+    if not credential or not hmac.compare_digest(str(credential).encode(), expected.encode()):
+        raise KeyError_("the destroy credential was not accepted")
+
+
+def destroy_key(key_id: str, reason: str = "redaction", credential: str | None = None) -> bool:
     """Destroy a key for good.
 
     The wrapped value is overwritten and the row is marked, but that alone is not
     proof: a restored backup of this file would bring the value back. The
-    tombstone in the audit database is what makes the erasure final.
+    tombstone in the audit database is what makes the erasure final, and the
+    signed transition in the anchor is what proves it without trusting that
+    database.
+
+    Destruction needs its own credential. A process that serves traffic holds the
+    KEK and can encrypt and decrypt, but it is not given the destroy credential,
+    so it cannot erase a record even if it is asked to.
     """
-    if not config.AUDIT_ALLOW_DESTROY:
-        # The process that serves traffic holds encrypt and decrypt, not destroy.
-        raise KeyError_(
-            "destroying a key is a separate permission; run the maintenance tool with AUDIT_ALLOW_DESTROY=1"
-        )
+    check_destroy_credential(credential)
     init_key_store()
     with _key_connect() as c:
         row = c.execute("SELECT key_id FROM keys WHERE key_id=?", (key_id,)).fetchone()
