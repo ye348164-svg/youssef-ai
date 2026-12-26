@@ -44,3 +44,14 @@ def test_requests_from_a_public_host_are_refused(client):
 def test_requests_from_localhost_are_served(client):
     assert client.get("/api/health", headers={"host": "127.0.0.1:8000"}).status_code == 200
     assert client.get("/api/health", headers={"host": "localhost"}).status_code == 200
+
+
+def test_a_remote_peer_cannot_get_in_by_sending_a_loopback_host_header():
+    """The Host header is written by the client; the socket peer is not."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app, client=("203.0.113.9", 50000)) as remote:
+        response = remote.get("/api/health", headers={"host": "127.0.0.1:8000"})
+    assert response.status_code == 403, response.text
