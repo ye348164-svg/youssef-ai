@@ -76,7 +76,12 @@ AUDIT_KEK_KEYRING_ACCOUNT = os.getenv("AUDIT_KEK_KEYRING_ACCOUNT", "kek")
 # Fail the audit write when its checkpoint cannot be anchored.
 ANCHOR_FAIL_CLOSED = os.getenv("ANCHOR_FAIL_CLOSED", "1").strip() not in {"0", "false", "no"}
 # Key used to sign checkpoints. A remote store is useless without it.
-ANCHOR_SIGNING_KEY = os.getenv("ANCHOR_SIGNING_KEY", "")
+# Ed25519 private key file for anchor signatures. Trust comes from the pinned
+# fingerprints, not from the store: a key published in the anchor is only
+# believed when its fingerprint is listed here (or on the destroy machine, or on
+# the operator's paper record).
+ANCHOR_SIGNING_KEY_PATH = os.getenv("ANCHOR_SIGNING_KEY_PATH", "")
+ANCHOR_TRUSTED_KEY_FINGERPRINTS = os.getenv("ANCHOR_TRUSTED_KEY_FINGERPRINTS", "")
 ANCHOR_URL = os.getenv("ANCHOR_URL", "")
 ANCHOR_TOKEN = os.getenv("ANCHOR_TOKEN", "")
 # S3 anchor settings. Credentials are never stored here: they come from the AWS
