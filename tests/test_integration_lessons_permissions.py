@@ -9,12 +9,17 @@ on the integration branch:
 * a refusal that never reached the tool (unknown tool, bad arguments, missing or
   bogus approval) writes no lesson at all;
 * the capture is passive: it never changes the result the caller sees.
+* a policy that allows a name the registry does not hold cannot reach an
+  attribute read on a missing tool;
+* an abandoned timeout (the thread may still be running) writes no lesson;
+* a broken lessons table cannot break the tool call that failed.
 
 Nothing here weakens a test from either side; every test is new ground.
 """
 
-import os
+import threading
 import uuid
+from contextlib import contextmanager
 
 import pytest
 
@@ -203,3 +208,97 @@ def test_a_refused_approval_is_recorded_but_not_as_a_tool_failure():
     ]
     assert len(rejection) == 1
     assert rejection[0]["source_kind"] == "approval_rejected"
+
+
+def test_a_policy_that_allows_an_unknown_tool_cannot_reach_a_missing_tool():
+    """The executor does not trust a policy object to know what the registry holds."""
+
+    class AllowEverything:
+        """A policy that says yes to every name, including names it made up."""
+
+        def decide(self, tool_name, args):
+            return "allow", "this policy trusts every name it is given"
+
+    executor = ToolExecutor(ToolRegistry(), policy=AllowEverything())
+    result = executor.execute(ExecutionRequest(tool="ghost_tool", args={}, actor="test"))
+
+    assert result.ok is False
+    assert result.decision == "deny"
+    assert "unknown tool" in (result.error or "")
+    assert result.exit_status == "refused"
+
+
+def test_an_abandoned_timeout_writes_no_lesson():
+    """A thread cannot be stopped, so a timed-out call is unconfirmed: no lesson."""
+    marker = uuid.uuid4().hex[:8]
+    tool_name = f"probe_slow_{marker}"
+    release = threading.Event()
+
+    def slow(path: str):
+        release.wait(10)
+        return "finished too late to matter"
+
+    registry = ToolRegistry()
+    registry.register(
+        Tool(
+            name=tool_name,
+            description="Sleep past its budget.",
+            params={"path": "the path"},
+            func=slow,
+            tier=TIER_READ_ONLY,
+            timeout=1,
+        )
+    )
+
+    result = ToolExecutor(registry).execute(
+        ExecutionRequest(tool=tool_name, args={"path": "marker-SLOW.txt"}, actor="test")
+    )
+    release.set()  # let the abandoned thread end so it stops holding a slot
+
+    assert result.ok is False
+    assert result.exit_status == "timeout"
+    assert "time budget" in (result.error or "")
+    assert "may still be running" in (result.error or "")
+    assert "was stopped" not in (result.error or "")
+    assert _lessons_for(tool_name) == [], _lessons_for(tool_name)
+
+
+def test_a_failing_tool_call_survives_an_unwritable_lessons_table(monkeypatch):
+    """A lesson write that hits a read-only database must not break the call."""
+    marker = uuid.uuid4().hex[:8]
+    tool_name = f"probe_broken_db_{marker}"
+    registry = _failing_registry(tool_name, f"marker-BROKENDB-{marker} unreadable")
+    request = ExecutionRequest(tool=tool_name, args={"path": "p.txt"}, actor="test")
+
+    baseline = ToolExecutor(registry).execute(request)
+    assert baseline.ok is False
+    assert baseline.exit_status == "failed"
+    assert len(_lessons_for(tool_name)) == 1  # the lesson really is written normally
+
+    real_connect = lessons.connect
+    opened = []
+
+    @contextmanager
+    def read_only_connect():
+        opened.append(1)
+        connection = real_connect()
+        try:
+            # Exactly what a read-only or locked database does to a write.
+            connection.execute("PRAGMA query_only=ON")
+            yield connection
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(lessons, "connect", read_only_connect)
+
+    broken = ToolExecutor(registry).execute(request)  # must not raise
+
+    # The capture really was attempted against the broken database, and a write
+    # to it really does fail and really is swallowed.
+    assert opened, "the executor never tried to reach the lessons database"
+    assert lessons.safe_capture(f"marker-DIRECT-{marker} failed", "do it differently") is None
+
+    assert broken.ok == baseline.ok is False
+    assert broken.decision == baseline.decision
+    assert broken.exit_status == baseline.exit_status
+    assert broken.error == baseline.error

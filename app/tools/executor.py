@@ -399,6 +399,19 @@ class ToolExecutor:
                          exit_status="refused", started=started, error=reason, call_id=call_id)
             return ExecutionResult(ok=False, decision=DENY, error=reason, tier=tier, call_id=call_id)
 
+        # A policy object is not trusted to know what this executor holds. The
+        # shipped policy denies a name it cannot resolve, but a different policy
+        # could allow one, so the call is refused here instead of reaching an
+        # attribute read on a tool that does not exist.
+        if tool is None:
+            message = str(ToolError(f"unknown tool: {tool_name!r}; registered tools are: "
+                                    f"{', '.join(self.registry.names()) or 'none'}"))
+            self._record(request, tool_name=tool_name, tier="", args=args,
+                         fingerprint=fingerprint, decision=DENY, outcome="denied",
+                         exit_status="refused", started=started, error=message, call_id=call_id)
+            return ExecutionResult(ok=False, decision=DENY, error=message, tier="", call_id=call_id,
+                                   exit_status="refused")
+
         # Defence in depth: policy already refuses this, and the executor refuses
         # it again rather than trusting that the policy object was the real one.
         if tool.tier == TIER_WRITE and tool.sandbox == SANDBOX_NONE:
@@ -606,18 +619,24 @@ class ToolExecutor:
             raise
 
         if timed_out:
+            # An in-process tool that outlives its budget is abandoned, not
+            # stopped: its thread keeps running and may still act. The outcome is
+            # therefore unconfirmed, and an unconfirmed outcome writes no lesson
+            # (the same rule the isolated stuck/killed paths follow): a lesson
+            # saying the call failed would push a retry of something that may
+            # still be happening.
             self._record(request, tool_name=tool_name, tier=tool.tier, args=args,
                          fingerprint=fingerprint, decision=decision, outcome="timeout",
                          exit_status="timeout", started=started,
-                         error="the tool did not finish inside its time budget",
+                         error="the tool did not finish inside its time budget and was abandoned; "
+                               "it may still be running",
                          decided_by=decided_by, call_id=call_id)
             if request.approval_id is not None:
                 _finish_execution(request.approval_id, "timeout")
-            _capture_tool_failure(tool_name, args, "the call timed out", request,
-                                  getattr(tool, "description", ""))
             return ExecutionResult(ok=False, decision=decision, tier=tool.tier, call_id=call_id,
                                    exit_status="timeout",
-                                   error="the tool did not finish inside its time budget and was stopped")
+                                   error="the tool did not finish inside its time budget and was "
+                                         "abandoned; it may still be running")
 
         if request.approval_id is not None:
             _finish_execution(request.approval_id, "ok" if result.ok else "failed")
