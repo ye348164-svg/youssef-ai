@@ -182,3 +182,61 @@ class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
                 status_code=403,
             )
         return await call_next(request)
+
+
+class PairingAuthMiddleware(BaseHTTPMiddleware):
+    """In LAN mode, nothing is served without a session from a paired device.
+
+    Loopback mode is untouched: this middleware passes everything through and the
+    loopback guards above stay in charge. A refused attempt is counted per client
+    address, so a guessing loop is cut off rather than answered forever.
+    """
+
+    OPEN_PATHS = ("/pair", "/api/health", "/api/runtime/status", "/static")
+
+    def __init__(self, app, max_failures: int = 10, window_seconds: int = 300):
+        super().__init__(app)
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self._failures: dict[str, list[float]] = {}
+
+    def _client(self, request) -> str:
+        return getattr(request.client, "host", "") or "unknown"
+
+    def _too_many(self, client: str) -> bool:
+        import time
+
+        now = time.time()
+        stamps = [stamp for stamp in self._failures.get(client, []) if now - stamp < self.window_seconds]
+        self._failures[client] = stamps
+        return len(stamps) >= self.max_failures
+
+    def _note_failure(self, client: str) -> None:
+        import time
+
+        self._failures.setdefault(client, []).append(time.time())
+
+    async def dispatch(self, request, call_next):
+        from . import auth
+
+        if not auth.lan_mode():
+            return await call_next(request)
+
+        path = request.url.path
+        if any(path == open_path or path.startswith(open_path + "/") for open_path in self.OPEN_PATHS):
+            return await call_next(request)
+
+        client = self._client(request)
+        if self._too_many(client):
+            return JSONResponse({"detail": "too many attempts, wait and try again"}, status_code=429)
+
+        cookie = request.cookies.get(auth.cookie_name())
+        if auth.read_session(cookie) is not None:
+            return await call_next(request)
+
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer ") and auth.check_token(header[7:].strip()):
+            return await call_next(request)
+
+        self._note_failure(client)
+        return JSONResponse({"detail": "pair this device first"}, status_code=401)
