@@ -10,10 +10,13 @@ machine. Two independent checks enforce that:
 """
 
 import ipaddress
+import json
 from urllib.parse import urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+
+from .services.secrets import redact, redact_tree
+from starlette.responses import JSONResponse, Response
 
 # "testserver"/"testclient" are what the in-process test client sends.
 LOOPBACK_NAMES = {"localhost", "testserver", "testclient"}
@@ -106,6 +109,45 @@ def origin_is_allowed(request) -> bool:
     if parsed.netloc.lower() != host:
         return False
     return parsed.scheme == request.url.scheme
+
+
+class RedactResponsesMiddleware(BaseHTTPMiddleware):
+    """Scrub every JSON or text response on the way out.
+
+    Tools, providers and error paths all reach the client through here, so a
+    value that was missed upstream still cannot leave with a secret in it. Large
+    responses pass through untouched rather than being buffered whole.
+    """
+
+    MAX_BYTES = 262_144
+
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        content_type = response.headers.get("content-type", "")
+        if not (content_type.startswith("application/json") or content_type.startswith("text/")):
+            return response
+        chunks = [chunk async for chunk in response.body_iterator]
+        body = b"".join(chunks)
+        headers = {key: value for key, value in response.headers.items() if key.lower() != "content-length"}
+        if len(body) > self.MAX_BYTES:
+            return Response(content=body, status_code=response.status_code, headers=headers)
+        if content_type.startswith("application/json"):
+            try:
+                data = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                return Response(content=body, status_code=response.status_code, headers=headers)
+            cleaned = json.dumps(redact_tree(data), ensure_ascii=False).encode("utf-8")
+            return Response(content=cleaned, status_code=response.status_code, headers=headers, media_type=content_type)
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            return Response(content=body, status_code=response.status_code, headers=headers)
+        return Response(
+            content=redact(text).encode("utf-8"),
+            status_code=response.status_code,
+            headers=headers,
+            media_type=content_type,
+        )
 
 
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
