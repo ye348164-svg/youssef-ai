@@ -136,6 +136,11 @@ class Orchestrator:
                 outputs[step["step_index"]] = text
                 continue
 
+            # Claim the step before doing any work: two runs that arrive at the
+            # same step at the same moment cannot both execute it.
+            if not self._claim_step(step["id"]):
+                return self.get_task(task_id)
+
             tool_name = step["tool"] or ""
             raw_args = approved_args if approved_args is not None else (step["args"] or {})
             args = {
@@ -178,6 +183,17 @@ class Orchestrator:
         if result_value is not None:
             add_memory(f"مهمة الوكيل: {finished['goal']} → {result_value}", kind="task")
         return self.get_task(task_id)
+
+    @staticmethod
+    @staticmethod
+    def _claim_step(step_id: int) -> bool:
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE task_steps SET status='running', updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status IN ('pending','awaiting_approval')",
+                (step_id,),
+            )
+            return cur.rowcount == 1
 
     @staticmethod
     def _render(value) -> str:
