@@ -906,3 +906,149 @@ def test_a_process_that_will_not_stop_keeps_its_capacity(client, monkeypatch):
     assert refused.ok is False and "in flight" in (refused.error or "")
     # Give the capacity back so later tests are not starved.
     executor_module._slot().release()
+
+
+def test_only_one_worker_can_hold_a_task():
+    from app.agent import leases
+
+    first = leases.acquire(9001, "worker-a")
+    assert first and first["token"] == 1
+    assert leases.acquire(9001, "worker-b") is None, "a live lease must not be taken"
+    assert leases.owns(9001, "worker-a", first["token"]) is True
+
+    assert leases.release(9001, "worker-a", first["token"]) is True
+    second = leases.acquire(9001, "worker-b")
+    assert second and second["token"] == 2, "ownership moves with a new fencing token"
+    assert leases.owns(9001, "worker-a", first["token"]) is False
+
+
+def test_a_stale_token_cannot_keep_working():
+    from app.agent import leases
+
+    first = leases.acquire(9002, "worker-a", ttl_seconds=5)
+    assert first
+    with connect() as c:
+        c.execute("UPDATE task_leases SET expires_at='2000-01-01 00:00:00' WHERE task_id=?", (9002,))
+    second = leases.acquire(9002, "worker-b")
+    assert second and second["token"] == first["token"] + 1
+
+    assert leases.owns(9002, "worker-a", first["token"]) is False
+    assert leases.renew(9002, "worker-a", first["token"]) is False
+    assert leases.owns(9002, "worker-b", second["token"]) is True
+
+
+def test_recovery_leaves_a_task_another_worker_holds(client):
+    from app.agent import leases, recovery
+
+    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف leased.txt فيه "x"'})
+    task = created.json()
+    with connect() as c:
+        c.execute("UPDATE task_steps SET status='running' WHERE task_id=?", (task["id"],))
+        c.execute("UPDATE tasks SET status='running' WHERE id=?", (task["id"],))
+
+    lease = leases.acquire(task["id"], "worker-other")
+    assert lease
+    try:
+        recovery.reconcile()
+        with connect() as c:
+            step = c.execute("SELECT status FROM task_steps WHERE task_id=?", (task["id"],)).fetchone()
+        assert step["status"] == "running", "a task another worker holds must not be touched"
+    finally:
+        leases.release(task["id"], "worker-other", lease["token"])
+
+    recovery.reconcile()
+    with connect() as c:
+        step = c.execute("SELECT status FROM task_steps WHERE task_id=?", (task["id"],)).fetchone()
+    assert step["status"] == "interrupted"
+
+
+# ------------------------------------------- 16. the anchor can live off-box
+def test_the_anchor_can_be_a_remote_store(monkeypatch):
+    import io as _io
+    import json as _json
+
+    from app.services import anchor, anchor_store
+
+    posted = []
+
+    class FakeResponse:
+        def __init__(self, body=b"[]"):
+            self.body = body
+            self.status = 200
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=10):
+        if getattr(req, "method", "GET") == "POST":
+            posted.append(_json.loads(req.data.decode("utf-8")))
+            return FakeResponse()
+        return FakeResponse(_json.dumps(posted).encode("utf-8"))
+
+    monkeypatch.setattr(anchor_store.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(config, "ANCHOR_PROVIDER", "http")
+    monkeypatch.setattr(config, "ANCHOR_URL", "https://anchor.example/checkpoints")
+    monkeypatch.setattr(config, "ANCHOR_TOKEN", "anchor-token")
+
+    audit.record("anchor.remote", actor="test", detail="one")
+    entry = anchor.record_checkpoint()
+    assert posted and posted[-1]["last_id"] == entry["last_id"]
+    ok, message = anchor.verify_against_anchor()
+    assert ok, message
+
+
+def test_an_unreachable_anchor_fails_closed(monkeypatch):
+    from urllib import error
+
+    from app.services import anchor, anchor_store, integrity
+
+    def refuse(req, timeout=10):
+        raise error.URLError("the store is down")
+
+    monkeypatch.setattr(anchor_store.request, "urlopen", refuse)
+    monkeypatch.setattr(config, "ANCHOR_PROVIDER", "http")
+    monkeypatch.setattr(config, "ANCHOR_URL", "https://anchor.example/checkpoints")
+
+    ok, message = anchor.verify_against_anchor()
+    assert ok is False and "unavailable" in message, message
+    with pytest.raises(integrity.IntegrityError):
+        integrity.enforce()
+
+
+def test_a_replayed_older_checkpoint_is_detected(monkeypatch):
+    from app.services import anchor, anchor_store
+
+    class FakeResponse:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    db = anchor.database_id()
+    entries = [
+        {"db": db, "last_id": 5, "last_hash": "x", "count": 10},
+        {"db": db, "last_id": 2, "last_hash": "y", "count": 3},  # older, replayed after
+    ]
+    import json as _json
+
+    monkeypatch.setattr(anchor_store.request, "urlopen", lambda req, timeout=10: FakeResponse(_json.dumps(entries).encode()))
+    monkeypatch.setattr(config, "ANCHOR_PROVIDER", "http")
+    monkeypatch.setattr(config, "ANCHOR_URL", "https://anchor.example/checkpoints")
+
+    ok, message = anchor.verify_against_anchor()
+    assert ok is False and "replayed" in message, message
