@@ -1178,3 +1178,168 @@ def test_a_worker_that_lost_its_lease_cannot_write_results(client):
     with connect() as c:
         stored = c.execute("SELECT status FROM tasks WHERE id=?", (task["id"],)).fetchone()
     assert stored["status"] != "completed", "a stale worker must not write a result"
+
+
+def _encryption_on(tmp_path, monkeypatch):
+    import base64
+
+    monkeypatch.setattr(config, "AUDIT_ENCRYPTION", True)
+    monkeypatch.setattr(config, "AUDIT_KEK", base64.urlsafe_b64encode(b"k" * 32).decode())
+    monkeypatch.setattr(config, "AUDIT_KEK_PROVIDER", "env")
+    monkeypatch.setattr(config, "AUDIT_KEY_DB_PATH", str(tmp_path / "keys.db"))
+    monkeypatch.setattr(config, "AUDIT_ANCHOR_PATH", str(tmp_path / "anchor.jsonl"))
+    # These tests act as the maintenance tool, which holds the destroy capability.
+    monkeypatch.setattr(config, "AUDIT_ALLOW_DESTROY", True)
+
+
+def test_a_sealed_value_only_opens_for_its_own_row(tmp_path, monkeypatch):
+    from app.services import envelope
+
+    _encryption_on(tmp_path, monkeypatch)
+    sealed = envelope.seal("a secret detail", b"row-1")
+    assert envelope.is_sealed(sealed) and "a secret detail" not in sealed
+    assert envelope.open_sealed(sealed, b"row-1") == "a secret detail"
+    with pytest.raises(Exception):
+        envelope.open_sealed(sealed, b"row-2")
+
+
+def test_destroying_the_key_erases_the_record_and_keeps_the_chain(tmp_path, monkeypatch):
+    from app.services import historical
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="password=hunter2-secret")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    assert row["detail"].startswith("enc:v1:")
+    assert "hunter2-secret" not in row["detail"]
+
+    assert audit.verify_chain()[0] is True
+    historical.erase(row["id"], "test redaction")
+
+    with connect() as c:
+        stored = c.execute("SELECT detail FROM audit_log WHERE id=?", (row["id"],)).fetchone()
+    assert stored["detail"] == row["detail"], "the ciphertext must not change when a key is destroyed"
+    assert audit.verify_chain()[0] is True, "the chain stays verifiable without any key"
+
+    entries = audit.list_entries(limit=5)
+    mine = [entry for entry in entries if entry["id"] == row["id"]][0]
+    assert mine["erased"] is True and mine["detail"] is None
+
+
+def test_a_restored_key_store_cannot_revive_a_destroyed_key(tmp_path, monkeypatch):
+    from app.services import envelope, historical, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    audit.record("enc.probe", actor="test", detail="secret to erase")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    key_id = envelope.key_id_of(row["detail"])
+    assert keyvault.unwrap_key(key_id)
+
+    backup = tmp_path / "keys.backup.db"
+    backup.write_bytes((tmp_path / "keys.db").read_bytes())
+
+    historical.erase(row["id"], "test redaction")
+    with pytest.raises(keyvault.KeyDestroyed):
+        keyvault.unwrap_key(key_id)
+
+    (tmp_path / "keys.db").write_bytes(backup.read_bytes())
+    with pytest.raises(keyvault.KeyDestroyed):
+        keyvault.unwrap_key(key_id)
+    assert keyvault.tombstone(key_id) is True
+
+
+def test_the_migration_seals_plaintext_and_can_be_resumed(tmp_path, monkeypatch):
+    from app.services import historical
+
+    _encryption_on(tmp_path, monkeypatch)
+    with connect() as c:
+        last = c.execute("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev = last["row_hash"] if last else "genesis"
+        detail = "old plaintext with a secret"
+        row_hash = audit._row_hash(prev, "system", "legacy.plain", None, None, None, None, None, None, "ok", detail)
+        c.execute(
+            "INSERT INTO audit_log(actor, action, outcome, detail, prev_hash, row_hash) VALUES (?,?,?,?,?,?)",
+            ("system", "legacy.plain", "ok", detail, prev, row_hash),
+        )
+
+    first = historical.migrate_plaintext()
+    assert first["sealed"] >= 1
+    with connect() as c:
+        sealed_rows = c.execute(
+            "SELECT count(*) AS n FROM audit_log WHERE detail LIKE 'enc:v1:%'"
+        ).fetchone()["n"]
+    assert sealed_rows >= 1
+    assert audit.verify_chain()[0] is True
+
+    second = historical.migrate_plaintext()
+    assert second["sealed"] == 0, "a resumed migration does nothing the second time"
+    assert audit.verify_chain()[0] is True
+
+
+def test_the_serving_process_cannot_destroy_a_key(tmp_path, monkeypatch):
+    """Encrypt and decrypt are one permission; destroy is another."""
+    from app.services import envelope, historical, keyvault
+
+    _encryption_on(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "AUDIT_ALLOW_DESTROY", False)  # as the app runs
+
+    audit.record("enc.probe", actor="test", detail="a secret the app must not erase")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    key_id = envelope.key_id_of(row["detail"])
+
+    with pytest.raises(keyvault.KeyError_):
+        historical.erase(row["id"], "not allowed here")
+    assert keyvault.unwrap_key(key_id), "the key is still usable"
+    assert keyvault.tombstone(key_id) is False
+
+
+def test_the_migration_takes_a_backup_first(tmp_path, monkeypatch):
+    from app.services import historical
+
+    _encryption_on(tmp_path, monkeypatch)
+    with connect() as c:
+        last = c.execute("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev = last["row_hash"] if last else "genesis"
+        detail = "a plaintext row from before encryption"
+        row_hash = audit._row_hash(prev, "system", "legacy.backup", None, None, None, None, None, None, "ok", detail)
+        c.execute(
+            "INSERT INTO audit_log(actor, action, outcome, detail, prev_hash, row_hash) VALUES (?,?,?,?,?,?)",
+            ("system", "legacy.backup", "ok", detail, prev, row_hash),
+        )
+    result = historical.migrate_plaintext()
+    assert result["sealed"] >= 1
+
+    import glob
+    import os
+
+    db = os.environ["DATABASE_PATH"]
+    backups = glob.glob(db + ".backup-*")
+    assert backups, "a migration must leave a copy of the database it started from"
+
+
+def test_no_key_material_leaks_into_a_response_or_an_exception(tmp_path, monkeypatch):
+    _encryption_on(tmp_path, monkeypatch)
+    kek = config.AUDIT_KEK
+    audit.record("leak.probe", actor="test", detail="a secret detail")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    sealed = row["detail"]
+    key_id = sealed.split(":")[2]
+
+    entries = audit.list_entries(limit=20)
+    mine = [entry for entry in entries if entry["id"] == row["id"]][0]
+    rendered = str(mine)
+    assert kek not in rendered
+    assert key_id not in rendered
+    assert "enc:v1:" not in rendered
+    assert "a secret detail" in rendered, "the reader gets the plaintext, nothing else"
+
+    from app.services import envelope, historical, keyvault
+
+    historical.erase(row["id"], "test")
+    with pytest.raises(keyvault.KeyDestroyed) as error:
+        envelope.open_sealed(sealed, b"other")
+    assert key_id not in str(error.value)
+    assert kek not in str(error.value)
