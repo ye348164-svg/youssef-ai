@@ -17,7 +17,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config
+from .. import config, lessons
 from ..db import connect
 from ..services import audit
 
@@ -186,6 +186,17 @@ def decide_once(approval_id, status: str, decided_by: str = "user", note: str = 
         outcome="recorded",
         detail=note,
     )
+    if status == REJECTED:
+        # A person saying no is a correction: it becomes a lesson, so the same
+        # call is not proposed again as if nothing had happened. It is a hint,
+        # not a rule, until it repeats or the person confirms it.
+        lessons.safe_capture(
+            f"a person rejected {current['tool']}",
+            "ask before proposing this call again; a person said no",
+            wrong=(note or "")[:200],
+            source_kind="approval_rejected",
+            source_ref=f"approval:{approval_id}",
+        )
     return updated, True
 
 

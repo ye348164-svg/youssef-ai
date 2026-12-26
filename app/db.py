@@ -315,6 +315,11 @@ def init_db():
     from .memory import migrate as migrate_memory
 
     migrate_memory()
+    # Lessons: the agent's own record of its mistakes. Its index is created the
+    # same way, and running this twice adds nothing.
+    from .lessons import migrate as migrate_lessons
+
+    migrate_lessons()
     from .agent import recovery  # local import: recovery reads these tables
 
     recovery.reconcile()

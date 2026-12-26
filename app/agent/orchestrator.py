@@ -21,7 +21,7 @@ import re
 import time
 import uuid
 
-from .. import config
+from .. import config, lessons
 from ..db import connect
 from ..memory import add_memory
 from ..services import audit
@@ -711,4 +711,14 @@ class Orchestrator:
                 "UPDATE tasks SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP "
                 "WHERE id=? AND status NOT IN ('canceled')",
                 (status, value, error, task_id),
+            )
+        if status == FAILED and error:
+            # A task that ended badly is a lesson: what was attempted, what it
+            # said, and that it failed. Capture only; it changes no decision.
+            lessons.safe_capture(
+                f"the task failed: {error}",
+                "do not repeat the same steps; the failure above names what stopped it",
+                wrong="",
+                source_kind="task_error",
+                source_ref=f"task:{task_id}",
             )

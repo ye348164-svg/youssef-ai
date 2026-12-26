@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import config
 from ..agent import approvals as approvals_store
+from .. import lessons
 from ..db import connect
 from ..services import audit
 from ..services.secrets import redact, redact_tree
@@ -147,6 +148,42 @@ def _cap_output(output: Any) -> Any:
         "limit_bytes": config.MAX_TOOL_OUTPUT_BYTES,
         "preview": text[:2000],
     }
+
+
+
+def _args_summary(args: dict) -> str:
+    """A short, redacted description of what a failed call was asked to do.
+
+    The raw arguments are never copied into a lesson: they can carry a path, a
+    token or a file's content, and a lesson is text that is later put in front of
+    the model.
+    """
+    try:
+        text = json.dumps(args, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = str(args)
+    return redact(text)[:200]
+
+
+def _capture_tool_failure(tool_name: str, args: dict, error: str, request: "ExecutionRequest",
+                          description: str = "") -> None:
+    """Write down a failed tool call as a lesson. Never raises.
+
+    The tool's own description is kept in the lesson on purpose: it is written in
+    the language the user speaks, so a later Arabic message can find an English
+    tool error by full-text search instead of matching nothing.
+
+    This is capture only. Nothing here can change a decision: the gate has
+    already run, and no lesson is ever read by the policy engine.
+    """
+    hint = f" ({description})" if description else ""
+    lessons.safe_capture(
+        f"{tool_name} failed: {error}",
+        f"before calling {tool_name} again, fix what the error names{hint}",
+        wrong=_args_summary(args),
+        source_kind="tool_failure",
+        source_ref=f"tool:{tool_name}:task:{request.task_id or '-'}:step:{request.step_id or '-'}",
+    )
 
 
 class ToolExecutor:
@@ -390,6 +427,8 @@ class ToolExecutor:
                 )
                 if request.approval_id is not None:
                     _finish_execution(request.approval_id, "failed")
+                _capture_tool_failure(tool_name, args, str(isolated.get("error") or "error"), request,
+                                      getattr(tool, "description", ""))
                 return ExecutionResult(ok=False, decision=decision, error=redact(isolated.get("error")))
             if request.approval_id is not None:
                 _finish_execution(request.approval_id, "ok" if isolated["status"] == "ok" else "failed")
@@ -437,6 +476,8 @@ class ToolExecutor:
             )
             if request.approval_id is not None:
                 _finish_execution(request.approval_id, "timeout")
+            _capture_tool_failure(tool_name, args, "the call timed out", request,
+                                  getattr(tool, "description", ""))
             return ExecutionResult(
                 ok=False,
                 decision=decision,
@@ -458,6 +499,8 @@ class ToolExecutor:
                 outcome="failed",
                 detail=result.error,
             )
+            _capture_tool_failure(tool_name, args, str(result.error or "error"), request,
+                                  getattr(tool, "description", ""))
             return ExecutionResult(ok=False, decision=decision, error=redact(result.error))
 
         audit.record(
