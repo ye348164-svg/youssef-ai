@@ -210,10 +210,12 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None):
         refuse("approval is for a different tool")
     if approval.get("args_hash") != expected:
         refuse("approval is for different arguments")
-    # An approval granted for a task step may only be spent by that same step.
-    if approval.get("task_id") is not None and task_id is not None and approval["task_id"] != task_id:
+    # Strict binding: the caller must name exactly the task and step the
+    # approval was granted for. A caller that leaves them out does not match an
+    # approval that has them, and vice versa.
+    if approval.get("task_id") != task_id:
         refuse("approval belongs to a different task")
-    if approval.get("step_id") is not None and step_id is not None and approval["step_id"] != step_id:
+    if approval.get("step_id") != step_id:
         refuse("approval belongs to a different step")
 
     try:
