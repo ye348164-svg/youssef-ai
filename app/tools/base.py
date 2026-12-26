@@ -1,6 +1,8 @@
 """Tool primitives shared by every tool in Phase 2."""
 
 import inspect
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -8,6 +10,20 @@ from typing import Any, Callable
 # pass the human approval gate before it runs.
 RISK_SAFE = "safe"
 RISK_CONFIRM = "confirm"
+
+
+_DEADLINE = threading.local()
+
+
+def set_deadline(seconds: float | None) -> None:
+    """Give the current tool run a wall-clock budget it can check itself."""
+    _DEADLINE.value = None if seconds is None else time.monotonic() + float(seconds)
+
+
+def deadline_passed() -> bool:
+    """True when the tool has used up its budget and should stop working."""
+    value = getattr(_DEADLINE, "value", None)
+    return value is not None and time.monotonic() > value
 
 
 class ToolError(Exception):
