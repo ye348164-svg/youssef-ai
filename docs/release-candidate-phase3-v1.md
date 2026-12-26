@@ -14,7 +14,7 @@ yet. It needs the laptop. Until it passes, this is a candidate, not a release.
 | --- | --- |
 | Branch | `feature/phase-2-agent` |
 | Tag | `phase3-v1-rc1` — a plain tag, no release page |
-| Tag target | the commit that contains this page, which is the last commit on the branch; the full SHA is in the tagging report and is also readable with `git rev-parse phase3-v1-rc1` |
+| Tag target | the commit that contains this page; its full SHA is in the tagging report and is also readable with `git rev-parse phase3-v1-rc1` |
 | Pull request | #1, still Draft, not merged |
 | `main` | untouched at `bfa338b841d076f6b49fcd839141355b43ac54f6` |
 
