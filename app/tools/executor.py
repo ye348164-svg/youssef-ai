@@ -17,8 +17,9 @@ from ..agent import approvals as approvals_store
 from ..db import connect
 from ..services import audit
 from ..services.secrets import redact, redact_tree
-from .base import ToolError, set_deadline
-from .registry import ToolRegistry
+from .base import ToolError, RISK_CONFIRM, set_deadline
+from .isolation import run_isolated
+from .registry import ToolRegistry, build_default_registry
 from ..agent.policy import ALLOW, DENY, REQUIRE_APPROVAL, PolicyEngine
 
 
@@ -50,6 +51,9 @@ class ExecutionResult:
         }
 
 
+# Only tools the application actually ships can be moved into their own process;
+# a tool that exists only in a caller's registry stays on the in-process path.
+_DEFAULT_TOOLS = frozenset(build_default_registry().names())
 _SLOTS_LOCK = threading.Lock()
 _SLOTS: dict[int, threading.BoundedSemaphore] = {}
 
@@ -317,6 +321,81 @@ class ToolExecutor:
                     decision=DENY,
                     error="too many tool runs are already in flight; try again",
                 )
+        if (
+            config.ISOLATE_STATE_CHANGING_TOOLS
+            and getattr(tool, "risk", None) == RISK_CONFIRM
+            and tool_name in _DEFAULT_TOOLS
+        ):
+            isolated = run_isolated(tool_name, args, max(1, int(config.TOOL_TIMEOUT_SECONDS)))
+            slot.release()
+            if isolated["status"] == "killed":
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=decision,
+                    outcome="unconfirmed",
+                    detail="the tool process was stopped; whether the operation took effect is unknown",
+                )
+                if request.approval_id is not None:
+                    _finish_execution(request.approval_id, "unconfirmed")
+                return ExecutionResult(
+                    ok=False,
+                    decision=decision,
+                    error=(
+                        "the tool was stopped after its time budget and may or may not have "
+                        "taken effect; check before retrying"
+                    ),
+                )
+            if isolated["status"] == "error":
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=decision,
+                    outcome="failed",
+                    detail=isolated.get("error"),
+                )
+                if request.approval_id is not None:
+                    _finish_execution(request.approval_id, "failed")
+                return ExecutionResult(ok=False, decision=decision, error=redact(isolated.get("error")))
+            if request.approval_id is not None:
+                _finish_execution(request.approval_id, "ok" if isolated["status"] == "ok" else "failed")
+            if isolated["status"] != "ok":
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=decision,
+                    outcome="failed",
+                    detail=isolated.get("error"),
+                )
+                return ExecutionResult(ok=False, decision=decision, error=redact(isolated.get("error")))
+            audit.record(
+                "tool.execute",
+                actor=request.actor,
+                tool=tool_name,
+                task_id=request.task_id,
+                step_id=request.step_id,
+                approval_id=request.approval_id,
+                args_hash=fingerprint,
+                decision=decision,
+                outcome="ok",
+            )
+            return ExecutionResult(ok=True, decision=decision, output=_cap_output(isolated.get("output")))
+
         result, timed_out = _run_tool(tool, args, slot)
 
         if timed_out:
