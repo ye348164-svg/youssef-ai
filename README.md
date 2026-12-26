@@ -23,7 +23,7 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python run.py --host 127.0.0.1 --port 8000
 ```
 
 ## Quick start (Linux / macOS)
@@ -218,6 +218,24 @@ Every decision, whether allowed, approval requested, approval decided, approval
 consumed, denied or failed, is appended to `audit_log` with the actor, tool, task,
 step, approval, argument fingerprint and outcome. There is no update or delete path.
 
+### Loopback only
+
+There is no authentication yet, so the app must not be reachable from another
+machine. Two independent guards enforce that:
+
+* `run.py` (and `START_WINDOWS.bat`) refuses to bind anything that is not a
+  loopback address — `python run.py --host 0.0.0.0` exits with code 2 and prints
+  the reason instead of serving;
+* `LoopbackOnlyMiddleware` rejects any request whose `Host` header is not a
+  loopback name, so a public bind cannot serve traffic even if the launcher is
+  bypassed.
+
+### Concurrency
+
+An approval can be spent once, even under a race: two threads consuming the same
+approval at the same moment produce exactly one success and one audited refusal,
+and the audit log never records two consumptions for one approval.
+
 ### CI
 
 `.github/workflows/ci.yml` runs on every push to `main` and `feature/**` and on
@@ -241,7 +259,7 @@ It does not control the computer, run shell commands, browse the web, publish ap
 
 Phase 2 specifically does **not** include: an LLM-driven planner (the planner is rule-based), a shell or code-execution tool, a browser tool, long-term semantic memory (retrieval is still keyword matching), a Phase 2 screen in the web UI (Phase 2 is API-only for now), retries, or parallel steps. Those are later phases and each needs its own scoped tool plus the approval gate.
 
-Known limits after Phase 2.5, stated plainly: there is no authentication, so anyone who can reach the port can request approvals and approve them, which is why the server must stay on `127.0.0.1`; the audit log lives in the same SQLite file as the rest of the data, so a local administrator can edit it; approvals are bound to arguments but not to a person; and there is no rate limiting.
+Known limits after Phase 2.5, stated plainly: there is no authentication, so anyone who can reach the port can request approvals and approve them; the launcher refuses a public bind and the app rejects non-loopback requests, but that is a guard rail, not authentication; the audit log lives in the same SQLite file as the rest of the data, so a local administrator can edit it; approvals are bound to arguments but not to a person; and there is no rate limiting.
 
 ## Security notes
 
@@ -273,7 +291,7 @@ Phase 2 (`python -m pytest tests -q`, Python 3.10): **24 passed**. That covers t
 
 Also run against a real `uvicorn` server (not only the test client): health, index page, tool list, a calculator goal, a write goal that paused, the approval that then wrote the file, and the Phase 1 chat endpoint all behaved as above.
 
-Phase 2.5 adds `tests/test_security.py` (15 tests). Full suite: **39 passed**. The security tests cover an expired approval, an approval reused for another file, an approval reused for another tool, an approval used twice, resuming a rejected task, malformed arguments, a symlink to a file outside the workspace, a symlinked directory, a failed write, approval state surviving a restart, a direct tool call that tries to skip the gate, an unknown tool, the audit log, and the planner having no execution authority.
+Phase 2.5 adds `tests/test_security.py` (15 tests), `tests/test_concurrency.py` (3 tests) and `tests/test_bind.py` (14 tests). Full suite: **56 passed**. The security tests cover an expired approval, an approval reused for another file, an approval reused for another tool, an approval used twice, resuming a rejected task, malformed arguments, a symlink to a file outside the workspace, a symlinked directory, a failed write, approval state surviving a restart, a direct tool call that tries to skip the gate, an unknown tool, the audit log, and the planner having no execution authority.
 
 ## Notes
 
