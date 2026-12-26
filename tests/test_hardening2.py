@@ -239,11 +239,40 @@ def test_a_cross_origin_post_is_refused(client):
     assert response.status_code == 403, response.text
 
 
+def test_a_browser_request_without_an_origin_is_refused(client):
+    """A browser states its origin; one that hides it is refused."""
+    response = client.post(
+        "/api/memories",
+        json={"content": "بدون أصل"},
+        headers={"sec-fetch-site": "same-origin", "host": "127.0.0.1:8000"},
+    )
+    assert response.status_code == 403, response.text
+
+
+def test_an_origin_with_the_wrong_scheme_is_refused(client):
+    response = client.post(
+        "/api/memories",
+        json={"content": "scheme مختلف"},
+        headers={"origin": "https://127.0.0.1:8000", "host": "127.0.0.1:8000"},
+    )
+    assert response.status_code == 403, response.text
+
+
+def test_a_local_script_without_any_origin_header_still_works(client):
+    """curl and local scripts send neither Origin nor Sec-Fetch-*."""
+    response = client.post("/api/memories", json={"content": "من سكربت محلي"}, headers={"host": "127.0.0.1:8000"})
+    assert response.status_code == 200, response.text
+
+
 def test_a_same_origin_post_is_served(client):
     response = client.post(
         "/api/memories",
         json={"content": "من نفس الأصل"},
-        headers={"origin": "http://127.0.0.1:8000", "host": "127.0.0.1:8000"},
+        headers={
+            "origin": "http://127.0.0.1:8000",
+            "host": "127.0.0.1:8000",
+            "sec-fetch-site": "same-origin",
+        },
     )
     assert response.status_code == 200, response.text
 
