@@ -9,6 +9,7 @@ is an error, never a pass.
 import json
 from pathlib import Path
 from urllib import error, request
+from urllib.parse import urlparse
 
 from .. import config
 
@@ -62,6 +63,9 @@ class HttpAnchorStore:
     def __init__(self, url: str, token: str = ""):
         if not url:
             raise AnchorUnavailable("no anchor URL is configured")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" and (parsed.hostname or "") not in {"localhost", "127.0.0.1"}:
+            raise AnchorUnavailable("a remote anchor must use https")
         self.url = url
         self.token = token
 
@@ -101,4 +105,13 @@ def get_store():
     provider = (config.ANCHOR_PROVIDER or "file").strip().lower()
     if provider == "http":
         return HttpAnchorStore(config.ANCHOR_URL, config.ANCHOR_TOKEN)
+    if provider == "s3":
+        from .s3_anchor_store import S3AnchorStore
+
+        return S3AnchorStore(
+            config.ANCHOR_S3_BUCKET,
+            prefix=config.ANCHOR_S3_PREFIX,
+            retention_days=config.ANCHOR_S3_RETENTION_DAYS,
+            lock_mode=config.ANCHOR_S3_LOCK_MODE,
+        )
     return FileAnchorStore(config.AUDIT_ANCHOR_PATH)
