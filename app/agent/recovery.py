@@ -9,12 +9,18 @@ for a human decision.
 
 from ..db import connect
 from ..services import audit
+from . import leases
 
 
 def reconcile() -> dict:
     """Mark unfinished steps and executions as unresolved, once, at startup."""
+    held = leases.live_task_ids()
     with connect() as c:
-        steps = c.execute("SELECT id, task_id FROM task_steps WHERE status='running'").fetchall()
+        steps = [
+            step
+            for step in c.execute("SELECT id, task_id FROM task_steps WHERE status='running'").fetchall()
+            if step["task_id"] not in held
+        ]
         for step in steps:
             c.execute(
                 "UPDATE task_steps SET status='interrupted', "
