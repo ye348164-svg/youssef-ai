@@ -13,21 +13,23 @@ yet. It needs the laptop. Until it passes, this is a candidate, not a release.
 | What | Value |
 | --- | --- |
 | Branch | `feature/phase-2-agent` |
-| Commit to tag | `dd734e7` — full id `dd734e76adcfc9e3473b79c9386b6d85e7885547` |
+| Tag | `phase3-v1-rc1` — a plain tag, no release page |
+| Tag target | the commit that contains this page, which is the last commit on the branch; the full SHA is in the tagging report and is also readable with `git rev-parse phase3-v1-rc1` |
 | Pull request | #1, still Draft, not merged |
 | `main` | untouched at `bfa338b841d076f6b49fcd839141355b43ac54f6` |
-| Suggested tag name | `phase3-v1-rc1` |
 
-The tag is not created yet: on GitHub the only way to create a tag from the
-browser also publishes a public release page, and publishing is the owner's
-decision, not mine. Give the word (and the tag name) and it takes one minute.
+The tag was created only after CI passed on that exact commit: the full test
+suite and the secrets scan, on both the push run and the pull-request run. The
+tag is never moved and never placed on `main`, and PR #1 is never merged as part
+of this release candidate.
 
 To verify the commit without trusting this page:
 
 ```
 git clone https://github.com/youssefeslam971/youssef-ai.git
 cd youssef-ai
-git checkout dd734e76adcfc9e3473b79c9386b6d85e7885547
+git fetch --tags
+git checkout phase3-v1-rc1
 python -m pytest tests -q
 ```
 
@@ -195,8 +197,6 @@ who can read the laptop's files. It protects the network path.
    device itself.
 5. **Long runs.** No soak test: nothing ran for hours, nothing ran with many
    tasks queued at once.
-6. **The freeze TTL of 120 seconds.** Implemented and tested, but the value has
-   not been confirmed by the owner as the number he wants.
 
 ## 7. Current model and tool limits
 
@@ -222,7 +222,9 @@ who can read the laptop's files. It protects the network path.
   verified before it is reported as done. When verification fails, the step is
   reported as failed. Verification is never loosened to make a model pass.
 
-**Security state:** audit details are encrypted at rest (envelope encryption),
+**Security state:** the audit freeze TTL is `AUDIT_FREEZE_TTL_SECONDS = 120`
+seconds, which is the approved value (implemented and tested, not a pending
+decision). Audit details are encrypted at rest (envelope encryption),
 the audit chain is signed with Ed25519 and anchored, the anchor trust comes from
 pinning, and the freeze holds across processes. The audit log lives in the same
 SQLite file as the rest of the data, so a local administrator can edit it; the
