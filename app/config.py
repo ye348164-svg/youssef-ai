@@ -33,6 +33,10 @@ AGENT_MAX_STEPS = min(_int_env("AGENT_MAX_STEPS", 10), 10)
 MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
 # One tool call may not run longer than this, and only this many may run at once.
 TOOL_TIMEOUT_SECONDS = _int_env("TOOL_TIMEOUT_SECONDS", 15)
+# The audit anchor lives outside the database on purpose: a rewrite of the chain
+# inside the database then stops matching the head recorded here.
+AUDIT_ANCHOR_PATH = os.getenv("AUDIT_ANCHOR_PATH", "data/audit_anchor.jsonl")
+AUDIT_ANCHOR_EVERY = _int_env("AUDIT_ANCHOR_EVERY", 25)
 MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
