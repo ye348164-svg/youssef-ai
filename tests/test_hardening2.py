@@ -599,3 +599,152 @@ def test_the_step_cap_cannot_be_raised_from_the_environment(monkeypatch):
     assert config.AGENT_MAX_STEPS <= 10
     monkeypatch.setenv("AGENT_MAX_STEPS", "50")
     assert min(config._int_env("AGENT_MAX_STEPS", 10), 10) == 10
+
+
+# ------------------------------------------------------- 11. the audit anchor
+def test_the_anchor_detects_a_deleted_tail_and_a_rewritten_head(tmp_path, monkeypatch):
+    from app.services import anchor
+
+    monkeypatch.setattr(config, "AUDIT_ANCHOR_PATH", str(tmp_path / "anchor.jsonl"))
+    audit.record("anchor.probe", actor="test", detail="one")
+    audit.record("anchor.probe", actor="test", detail="two")
+    anchor.record_checkpoint()
+    ok, message = anchor.verify_against_anchor()
+    assert ok, message
+
+    with connect() as c:
+        last = c.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+
+    # A deleted tail: the anchor recorded more rows than the log now has.
+    with connect() as c:
+        c.execute("DELETE FROM audit_log WHERE id=?", (last["id"],))
+    ok, message = anchor.verify_against_anchor()
+    assert ok is False and "tail deleted" in message, message
+    with connect() as c:
+        c.execute(
+            "INSERT INTO audit_log(id, ts, actor, action, tool, task_id, step_id, approval_id, args_hash, "
+            "decision, outcome, detail, prev_hash, row_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (last["id"], last["ts"], last["actor"], last["action"], last["tool"], last["task_id"],
+             last["step_id"], last["approval_id"], last["args_hash"], last["decision"], last["outcome"],
+             last["detail"], last["prev_hash"], last["row_hash"]),
+        )
+    assert anchor.verify_against_anchor()[0] is True
+
+    # A rewritten head: someone edits a row and recomputes the hashes after it.
+    with connect() as c:
+        c.execute("UPDATE audit_log SET row_hash='rewritten' WHERE id=?", (last["id"],))
+    ok, message = anchor.verify_against_anchor()
+    assert ok is False and "no longer hashes" in message, message
+    with connect() as c:
+        c.execute("UPDATE audit_log SET row_hash=? WHERE id=?", (last["row_hash"], last["id"]))
+    assert anchor.verify_against_anchor()[0] is True
+    assert audit.verify_chain()[0] is True
+
+
+def test_appending_to_a_broken_chain_is_refused():
+    audit.record("chain.probe", actor="test", detail="before the break")
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        c.execute("UPDATE audit_log SET detail='broken' WHERE id=?", (row["id"],))
+    try:
+        with pytest.raises(audit.AuditChainError):
+            audit.record("chain.probe", actor="test", detail="must not be written")
+        with connect() as c:
+            last = c.execute("SELECT id FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        assert last["id"] == row["id"], "no row may be added to a broken chain"
+    finally:
+        with connect() as c:
+            c.execute("UPDATE audit_log SET detail=? WHERE id=?", (row["detail"], row["id"]))
+    assert audit.verify_chain()[0] is True
+
+
+def test_a_crash_leaves_work_unresolved_and_never_reruns_it(client):
+    from app.agent import recovery
+    from app.agent.orchestrator import Orchestrator
+
+    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف crashed.txt فيه "x"'})
+    task = created.json()
+    approval = task["approvals"][0]
+    client.post(f"/api/approvals/{approval['id']}/approve", json={})
+
+    with connect() as c:
+        c.execute("UPDATE task_steps SET status='running' WHERE task_id=?", (task["id"],))
+        c.execute("UPDATE tasks SET status='running' WHERE id=?", (task["id"],))
+        c.execute(
+            "INSERT OR REPLACE INTO executions(approval_id, tool, status) VALUES (?, 'workspace_write', 'started')",
+            (approval["id"],),
+        )
+
+    result = recovery.reconcile()
+    assert result["steps"] >= 1
+
+    with connect() as c:
+        step = c.execute("SELECT status FROM task_steps WHERE task_id=? ORDER BY step_index LIMIT 1", (task["id"],)).fetchone()
+        stored_task = c.execute("SELECT status FROM tasks WHERE id=?", (task["id"],)).fetchone()
+        execution = c.execute("SELECT status FROM executions WHERE approval_id=?", (approval["id"],)).fetchone()
+    assert step["status"] == "interrupted"
+    assert stored_task["status"] == "interrupted"
+    assert execution["status"] == "unresolved"
+
+    def run_count():
+        with connect() as c:
+            return c.execute(
+                "SELECT count(*) AS n FROM audit_log WHERE approval_id=? AND action='tool.execute' AND outcome='ok'",
+                (approval["id"],),
+            ).fetchone()["n"]
+
+    before_resume = run_count()
+    resumed = Orchestrator().resume(task["id"])
+    assert resumed["status"] == "interrupted"
+    assert run_count() == before_resume, "an interrupted step must not be executed again by a resume"
+
+
+def test_history_is_redacted_without_losing_the_chain(tmp_path, monkeypatch):
+    from app.services import anchor, historical
+
+    monkeypatch.setattr(config, "AUDIT_ANCHOR_PATH", str(tmp_path / "anchor.jsonl"))
+    audit.record("history.probe", actor="test", detail="a clean row")
+    anchor.record_checkpoint()
+
+    secret_detail = "key api_key=supersecretvalue123 leaked"
+    with connect() as c:
+        last = c.execute("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev = last["row_hash"] if last else "genesis"
+        row_hash = audit._row_hash(prev, "system", "history.legacy", None, None, None, None, None, None, "ok", secret_detail)
+        c.execute(
+            "INSERT INTO audit_log(actor, action, decision, outcome, detail, prev_hash, row_hash) "
+            "VALUES ('system', 'history.legacy', NULL, 'ok', ?, ?, ?)",
+            (secret_detail, prev, row_hash),
+        )
+        before = c.execute("SELECT COUNT(*) AS n FROM audit_log").fetchone()["n"]
+        legacy_id = c.execute("SELECT MAX(id) AS id FROM audit_log").fetchone()["id"]
+
+    assert audit.verify_chain()[0] is True
+    assert historical.plan(), "the secret must be found before anything is changed"
+
+    result = historical.apply()
+    assert result["changed"] == 1
+
+    with connect() as c:
+        row = c.execute("SELECT detail FROM audit_log WHERE id=?", (legacy_id,)).fetchone()
+        after = c.execute("SELECT COUNT(*) AS n FROM audit_log").fetchone()["n"]
+        logged = c.execute("SELECT old_row_hash, new_detail_hash, reason FROM audit_redactions WHERE audit_id=?", (legacy_id,)).fetchall()
+    assert "supersecretvalue123" not in row["detail"]
+    assert after == before, "no row may be deleted by a redaction pass"
+    assert len(logged) == 1 and logged[0]["reason"] == "historical secret redaction"
+    assert audit.verify_chain()[0] is True
+    assert anchor.verify_against_anchor()[0] is True
+    assert historical.plan() == []
+
+
+def test_every_response_is_scrubbed_not_just_the_tool_path(client):
+    """The exit boundary is the response, whatever route produced it."""
+    secret = "api_key=supersecretvalue123"
+    created = client.post("/api/memories", json={"content": f"note with {secret} inside"})
+    assert created.status_code == 200, created.text
+    assert secret not in created.text
+
+    listed = client.get("/api/memories")
+    assert listed.status_code == 200, listed.text
+    assert secret not in listed.text, "a stored secret must not leave through a listing"
+    assert "***" in listed.text
