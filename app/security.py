@@ -10,6 +10,7 @@ machine. Two independent checks enforce that:
 """
 
 import ipaddress
+from urllib.parse import urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -68,6 +69,33 @@ def client_is_loopback(request) -> bool:
     return is_loopback_host(host)
 
 
+STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def origin_is_allowed(request) -> bool:
+    """Refuse a state-changing request that a browser sent from another origin.
+
+    A browser always sends Origin on these methods, so a cross-site form or
+    fetch cannot drive the API even though the peer address is local. A
+    non-browser client on loopback sends no Origin and is unaffected.
+    """
+    if request.method.upper() not in STATE_CHANGING:
+        return True
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    if not is_loopback_host(parsed.hostname or ""):
+        return False
+    host = (request.headers.get("host") or "").lower()
+    return parsed.netloc.lower() == host
+
+
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         if not client_is_loopback(request):
@@ -78,6 +106,11 @@ class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
         if not is_loopback_host(request.headers.get("host", "")):
             return JSONResponse(
                 {"detail": "اسم المضيف في الطلب مش محلي."},
+                status_code=403,
+            )
+        if not origin_is_allowed(request):
+            return JSONResponse(
+                {"detail": "طلب من أصل (origin) تاني مرفوض."},
                 status_code=403,
             )
         return await call_next(request)
