@@ -25,6 +25,16 @@ def anchor_path() -> Path:
     return path
 
 
+def database_id() -> str:
+    """Which database these checkpoints belong to.
+
+    An anchor file can be shared by several databases (a test run and the real
+    one, for example). A checkpoint only means something for the database that
+    wrote it.
+    """
+    return str(Path(config.DATABASE_PATH).resolve())
+
+
 def _tail() -> tuple[int, str | None, int]:
     with connect() as c:
         row = c.execute("SELECT id, row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
@@ -38,6 +48,7 @@ def record_checkpoint() -> dict:
     """Write the current head of the chain to the anchor file."""
     last_id, last_hash, count = _tail()
     entry = {
+        "db": database_id(),
         "at": datetime.now(timezone.utc).isoformat(),
         "last_id": last_id,
         "last_hash": last_hash,
@@ -72,7 +83,7 @@ def verify_against_anchor() -> tuple[bool, str]:
     A missing row, an edited row, a reordered row or a deleted tail all show up
     here as a mismatch with a head that was recorded when it was correct.
     """
-    entries = checkpoints()
+    entries = [entry for entry in checkpoints() if entry.get("db") == database_id()]
     if not entries:
         return True, "no anchor checkpoints yet"
 
