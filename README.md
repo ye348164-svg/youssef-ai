@@ -73,14 +73,18 @@ youssef-ai/
 │  ├─ llm.py           Provider switch: ollama / openai_compatible / mock
 │  ├─ memory.py        Save and keyword-retrieve memory snippets
 │  ├─ agent/
-│  │  ├─ planner.py      Basic rule-based planner (goal -> steps)
-│  │  ├─ orchestrator.py Runs a plan, applies the approval gate
-│  │  └─ approvals.py    Pending approvals: create, decide, expire
-│  └─ tools/
-│     ├─ base.py         Tool / ToolResult / risk levels
-│     ├─ registry.py     Tool registry
-│     ├─ calculator.py   Safe arithmetic (no eval)
-│     └─ workspace.py    Sandboxed file list/read/write
+│  │  ├─ planner.py      Basic rule-based planner (goal -> steps, no authority)
+│  │  ├─ policy.py       Policy engine: allow / require_approval / deny
+│  │  ├─ orchestrator.py Runs a plan through the executor
+│  │  └─ approvals.py    Approval gate: binding, single use, expiry
+│  ├─ tools/
+│  │  ├─ base.py         Tool / ToolResult / strict argument validation
+│  │  ├─ registry.py     Tool registry
+│  │  ├─ executor.py     The only place a tool runs
+│  │  ├─ calculator.py   Safe arithmetic (no eval)
+│  │  └─ workspace.py    Sandboxed file list/read/write (symlink-safe)
+│  └─ services/
+│     └─ audit.py        Append-only audit log
 ├─ tests/              pytest suite (Phase 1 + Phase 2)
 ├─ static/index.html   Chat UI (Arabic, RTL, dark) — unchanged
 ├─ requirements.txt
@@ -153,6 +157,7 @@ Every workspace path is resolved and checked against `WORKSPACE_DIR`. Absolute p
 | GET | `/api/agent/tasks` | Recent tasks |
 | GET | `/api/agent/tasks/{id}` | One task with its steps and approvals |
 | POST | `/api/agent/tasks/{id}/resume` | Continue a task that stopped at an approval |
+| GET | `/api/audit` | Recent audit-log entries (optional `?tool=` and `?decision=`) |
 
 ### New tables
 
@@ -166,6 +171,58 @@ python -m pytest tests -q
 ```
 
 The suite uses a temporary database and a temporary workspace, so it never touches `data/` or `workspace/`.
+
+## Phase 2.5 — security hardening
+
+Phase 2.5 changes where the decisions are made, not what the agent can do.
+
+### One execution boundary
+
+`app/tools/executor.py` is the only code that runs a tool. The orchestrator, the
+HTTP API and any future caller build an `ExecutionRequest` and hand it to
+`ToolExecutor.execute()`. Inside, in this order:
+
+1. the arguments must be an object;
+2. the policy engine decides `allow` / `require_approval` / `deny`, and an unknown
+   tool, an unknown argument, a missing argument or a wrong type is a `deny`;
+3. a `require_approval` decision without an approval returns an approval request
+   instead of running anything;
+4. an approval is consumed atomically, and only for the same tool and the same
+   argument fingerprint;
+5. the tool runs, and the outcome is written to the audit log;
+6. anything unexpected, including an exception anywhere above, fails closed:
+   nothing runs and the failure is recorded.
+
+The planner has no execution authority of any kind. It returns steps; it does not
+import the executor, the registry or a subprocess, and a test enforces that.
+
+### Approvals
+
+An approval is bound to one tool and one exact set of arguments (SHA-256 of the
+canonical JSON), is single use (consuming it flips the row with
+`UPDATE ... WHERE status='approved' AND consumed_at IS NULL`, so a replay or a
+race finds nothing to claim), and expires `APPROVAL_TTL_HOURS` after it was
+requested, including after it was approved. Changing any argument requires a new
+approval.
+
+### Workspace isolation
+
+Absolute paths, `..` components and any symbolic link between the workspace root
+and the target are refused before a filesystem operation. The final path is
+resolved and checked against the root, and files are opened with `O_NOFOLLOW`, so
+a link cannot be swapped in between the check and the write.
+
+### Audit log
+
+Every decision, whether allowed, approval requested, approval decided, approval
+consumed, denied or failed, is appended to `audit_log` with the actor, tool, task,
+step, approval, argument fingerprint and outcome. There is no update or delete path.
+
+### CI
+
+`.github/workflows/ci.yml` runs on every push to `main` and `feature/**` and on
+pull requests to `main`: Python 3.10, 3.11 and 3.12, byte-compile, the full test
+suite, and a scan for committed secrets.
 
 ## What this version does
 
@@ -183,6 +240,8 @@ The suite uses a temporary database and a temporary workspace, so it never touch
 It does not control the computer, run shell commands, browse the web, publish apps, or reach any of your accounts. There is no Android integration, no Workspace Mode, no authentication and no multi-user support.
 
 Phase 2 specifically does **not** include: an LLM-driven planner (the planner is rule-based), a shell or code-execution tool, a browser tool, long-term semantic memory (retrieval is still keyword matching), a Phase 2 screen in the web UI (Phase 2 is API-only for now), retries, or parallel steps. Those are later phases and each needs its own scoped tool plus the approval gate.
+
+Known limits after Phase 2.5, stated plainly: there is no authentication, so anyone who can reach the port can request approvals and approve them, which is why the server must stay on `127.0.0.1`; the audit log lives in the same SQLite file as the rest of the data, so a local administrator can edit it; approvals are bound to arguments but not to a person; and there is no rate limiting.
 
 ## Security notes
 
@@ -213,6 +272,8 @@ Phase 2 (`python -m pytest tests -q`, Python 3.10): **24 passed**. That covers t
 - task listing/get/resume endpoints, the 409 on resuming a finished task, and the task memory row.
 
 Also run against a real `uvicorn` server (not only the test client): health, index page, tool list, a calculator goal, a write goal that paused, the approval that then wrote the file, and the Phase 1 chat endpoint all behaved as above.
+
+Phase 2.5 adds `tests/test_security.py` (15 tests). Full suite: **39 passed**. The security tests cover an expired approval, an approval reused for another file, an approval reused for another tool, an approval used twice, resuming a rejected task, malformed arguments, a symlink to a file outside the workspace, a symlinked directory, a failed write, approval state surviving a restart, a direct tool call that tries to skip the gate, an unknown tool, the audit log, and the planner having no execution authority.
 
 ## Notes
 
