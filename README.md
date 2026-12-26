@@ -1,8 +1,8 @@
 # YOUSSEF AI — Phase 1
 
-A local, runnable foundation for a personal AI agent: a chat web UI, a small FastAPI backend, SQLite storage for conversations and memory, and a pluggable LLM provider (local Ollama, any OpenAI-compatible cloud endpoint, or an offline mock mode).
+A local, runnable foundation for a personal AI agent: a chat web UI, a small FastAPI backend, SQLite storage for conversations and memory, a pluggable LLM provider (local Ollama, any OpenAI-compatible cloud endpoint, or an offline mock mode), and — from Phase 2 — a small agent that plans, runs tools and stops at a human approval gate.
 
-This is Phase 1. It is a working chat + memory core, not the full agent described in the project vision. See [What this version does not do](#what-this-version-does-not-do).
+Phase 1 is the chat + memory core. Phase 2 adds the agent layer on top of it. Neither is the full agent described in the project vision. See [What this version does not do](#what-this-version-does-not-do).
 
 ## Requirements
 
@@ -51,6 +51,9 @@ All settings live in `.env` (copy it from `.env.example`). `.env` is git-ignored
 | `CLOUD_API_KEY` | Key for that API. Never put it in code. |
 | `CLOUD_MODEL` | Model name to request from the cloud provider. |
 | `DATABASE_PATH` | SQLite file, default `data/youssef_ai.db` (created automatically). |
+| `WORKSPACE_DIR` | Folder the workspace tools may touch, default `workspace/`. Nothing outside it is reachable. |
+| `AGENT_MAX_STEPS` | Hard cap on plan steps per agent run, default `12`. |
+| `APPROVAL_TTL_HOURS` | A pending approval older than this expires, default `24`. |
 
 ### Model options
 
@@ -64,17 +67,28 @@ All settings live in `.env` (copy it from `.env.example`). `.env` is git-ignored
 youssef-ai/
 ├─ app/
 │  ├─ __init__.py
-│  ├─ main.py        FastAPI app, routes, request models
-│  ├─ config.py      Reads .env into module-level settings
-│  ├─ db.py          SQLite connection + schema (conversations, messages, memories)
-│  ├─ llm.py         Provider switch: ollama / openai_compatible / mock
-│  └─ memory.py      Save and keyword-retrieve memory snippets
-├─ static/index.html Chat UI (Arabic, RTL, dark)
+│  ├─ main.py          FastAPI app, routes, request models
+│  ├─ config.py        Reads .env into module-level settings
+│  ├─ db.py            SQLite connection + schema (Phase 1 tables + Phase 2 tables)
+│  ├─ llm.py           Provider switch: ollama / openai_compatible / mock
+│  ├─ memory.py        Save and keyword-retrieve memory snippets
+│  ├─ agent/
+│  │  ├─ planner.py      Basic rule-based planner (goal -> steps)
+│  │  ├─ orchestrator.py Runs a plan, applies the approval gate
+│  │  └─ approvals.py    Pending approvals: create, decide, expire
+│  └─ tools/
+│     ├─ base.py         Tool / ToolResult / risk levels
+│     ├─ registry.py     Tool registry
+│     ├─ calculator.py   Safe arithmetic (no eval)
+│     └─ workspace.py    Sandboxed file list/read/write
+├─ tests/              pytest suite (Phase 1 + Phase 2)
+├─ static/index.html   Chat UI (Arabic, RTL, dark) — unchanged
 ├─ requirements.txt
+├─ requirements-dev.txt pytest, for running the tests
 ├─ .env.example
 ├─ .gitignore
 ├─ START_WINDOWS.bat
-└─ README_AR.md      The original Arabic README
+└─ README_AR.md        The original Arabic README
 ```
 
 ## HTTP API
@@ -100,6 +114,59 @@ Interactive API docs are at `/docs` while the server runs.
 4. The configured provider is called with a system prompt that tells the model to state its limits and not claim work it did not do.
 5. The answer is stored and returned.
 
+## Phase 2 — agent, tools and the approval gate
+
+Phase 2 is built on top of Phase 1. No Phase 1 route, table or file was removed, and the chat UI is untouched.
+
+### What a Phase 2 run looks like
+
+1. `POST /api/agent/run` with a goal.
+2. The **planner** turns the goal into an ordered list of steps (tool calls and a final answer). It is rule-based and deterministic: keyword matching for Arabic and English, a filename extractor and an arithmetic-expression extractor. It never calls a model.
+3. The **orchestrator** writes the task and its steps to SQLite, then runs them in order through the **tool registry**.
+4. A tool marked `safe` runs immediately. A tool marked `confirm` (anything that writes) does **not** run: the task stops at `awaiting_approval` and an approval row is created.
+5. `POST /api/approvals/{id}/approve` runs the approved step and continues the plan. `POST /api/approvals/{id}/reject` stops the task with status `rejected`. Nothing is ever written while an approval is pending.
+6. A finished task stores one line in memory (`kind = 'task'`).
+
+Task states: `running` → `completed` | `failed` | `awaiting_approval` | `rejected`.
+
+### Tools
+
+| Tool | Risk | What it does |
+| --- | --- | --- |
+| `calculator` | safe | Evaluates arithmetic with an AST walker, never `eval`. Numbers, `+ - * / // % **`, parentheses, and `abs/round/min/max/sqrt/floor/ceil`. Names, calls to anything else, attributes and imports are refused. |
+| `workspace_list` | safe | Lists a folder inside the workspace. |
+| `workspace_read` | safe | Reads a UTF-8 text file inside the workspace. |
+| `workspace_write` | **confirm** | Writes a UTF-8 text file inside the workspace. Requires approval. |
+
+Every workspace path is resolved and checked against `WORKSPACE_DIR`. Absolute paths and `..` escapes are refused before any file operation.
+
+### Phase 2 endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/tools` | List tools, their parameters and their risk level |
+| POST | `/api/tools/{name}/run` | Run one tool directly. A `confirm` tool returns 409 with a pending approval instead of running |
+| GET | `/api/approvals` | List approvals (optional `?status=pending`) |
+| POST | `/api/approvals/{id}/approve` | Approve; a direct tool call then executes, a task step resumes the task |
+| POST | `/api/approvals/{id}/reject` | Reject; the task stops as `rejected` |
+| POST | `/api/agent/run` | `{"goal": "...", "max_steps": 8}` → run a task |
+| GET | `/api/agent/tasks` | Recent tasks |
+| GET | `/api/agent/tasks/{id}` | One task with its steps and approvals |
+| POST | `/api/agent/tasks/{id}/resume` | Continue a task that stopped at an approval |
+
+### New tables
+
+`tasks`, `task_steps`, `approvals`. `memories` gained two optional columns, `kind` and `tags`, added with `ALTER TABLE` only when missing, so an existing Phase 1 database keeps working.
+
+### Running the tests
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest tests -q
+```
+
+The suite uses a temporary database and a temporary workspace, so it never touches `data/` or `workspace/`.
+
 ## What this version does
 
 - Chat with a real model once a provider is configured.
@@ -107,10 +174,15 @@ Interactive API docs are at `/docs` while the server runs.
 - Simple memory store with keyword retrieval.
 - Health endpoint that reports configuration without leaking the key.
 - Runs bound to `127.0.0.1` only.
+- (Phase 2) Plans a goal into steps and runs the safe ones.
+- (Phase 2) Stops every file write at a human approval gate, and records the decision.
+- (Phase 2) Keeps a sandboxed workspace the tools cannot escape.
 
 ## What this version does not do
 
-It does not control the computer, run shell commands, browse the web, publish apps, or reach any of your accounts. It has no tool calling, no planning loop, no Workspace Mode, no Android integration, no authentication, and no multi-user support. Those are later phases and need explicit, scoped tools plus an approval step for sensitive actions.
+It does not control the computer, run shell commands, browse the web, publish apps, or reach any of your accounts. There is no Android integration, no Workspace Mode, no authentication and no multi-user support.
+
+Phase 2 specifically does **not** include: an LLM-driven planner (the planner is rule-based), a shell or code-execution tool, a browser tool, long-term semantic memory (retrieval is still keyword matching), a Phase 2 screen in the web UI (Phase 2 is API-only for now), retries, or parallel steps. Those are later phases and each needs its own scoped tool plus the approval gate.
 
 ## Security notes
 
@@ -130,7 +202,20 @@ Checked on Python 3.10 with the versions resolved from `requirements.txt` (`fast
 - With `AI_PROVIDER=ollama` and no Ollama running, `POST /api/chat` returns 503 with a clear message instead of crashing.
 - Not tested: a live Ollama model, a live cloud provider (no credentials available), and the Windows BAT file (tested on Linux only).
 
+Phase 2 (`python -m pytest tests -q`, Python 3.10): **24 passed**. That covers the Phase 1 endpoints above plus:
+
+- the tool registry lists all four tools and an unknown tool returns 404;
+- the calculator returns 84 for `12*(3+4)` and refuses `__import__('os').system('ls')`, `1/0` and `9**99999`;
+- `workspace_write` returns 409 and writes nothing until the approval is approved, then the file appears with the right content;
+- `workspace_read` refuses `../../etc/passwd` and `/etc/passwd`;
+- an agent goal of `احسب 12*(3+4)` completes with 84 in the result;
+- an agent goal that writes a file pauses as `awaiting_approval`, completes after approval, and leaves the file absent when rejected;
+- task listing/get/resume endpoints, the 409 on resuming a finished task, and the task memory row.
+
+Also run against a real `uvicorn` server (not only the test client): health, index page, tool list, a calculator goal, a write goal that paused, the approval that then wrote the file, and the Phase 1 chat endpoint all behaved as above.
+
 ## Notes
 
 - `README_AR.md` is the original Arabic documentation and is kept as-is.
-- The chat context string in `app/main.py` had a stray leading `n` before the newline; it was corrected. Nothing else in the code was changed.
+- The chat context string in `app/main.py` had a stray leading `n` before the newline; it was corrected.
+- The deprecated `@app.on_event("startup")` hook was replaced with a FastAPI `lifespan` handler, because FastAPI warns that `on_event` will be removed. It does the same work: create the tables, then expire stale approvals.
