@@ -1,95 +1,48 @@
 """Workspace tools: list, read and write files inside one sandboxed folder.
 
-Every path is resolved and checked against the workspace root. Absolute paths,
-parent-directory references, symbolic links and paths that resolve outside the
-root are refused before any filesystem operation. Writes open the final path
-with O_NOFOLLOW so a link cannot be swapped in between the check and the write.
+The confinement itself lives in app.tools.sandbox: this module only uses it. A
+path is resolved and checked before any filesystem operation, and a write opens
+its final path with O_NOFOLLOW so a link cannot be swapped in between the check
+and the write. Every write also ships a dry run, which produces the same facts
+an approval is granted on - the real path, whether it creates or overwrites, the
+size and the hash of what would land - without opening a file at all.
 """
 
+import hashlib
 import os
 import stat
 import uuid
 from pathlib import Path
 
-from .. import config
-from .base import Tool, ToolError, deadline_passed, RISK_CONFIRM, RISK_SAFE
+from .base import (
+    Tool,
+    ToolError,
+    deadline_passed,
+    RISK_CONFIRM,
+    RISK_SAFE,
+    SANDBOX_WORKSPACE,
+    TIER_DESTRUCTIVE,
+    TIER_READ_ONLY,
+)
+from .sandbox import open_file, resolve_path, workspace_root  # noqa: F401 - re-exported
 
 MAX_READ_BYTES = 200_000
 MAX_WRITE_BYTES = 200_000
 
 
-def workspace_root() -> Path:
-    root = Path(config.WORKSPACE_DIR)
-    if not root.is_absolute():
-        root = Path(__file__).resolve().parents[2] / root
-    root.mkdir(parents=True, exist_ok=True)
-    return root.resolve()
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
-def _refuse_symlinks(root: Path, relative: str) -> None:
-    """Refuse any symlink between the workspace root and the target."""
-    current = root
-    for part in Path(relative).parts:
-        current = current / part
-        if current.is_symlink():
-            raise ToolError("symbolic links are not allowed inside the workspace")
+def _open_file(root, relative, target=None, flags=os.O_RDONLY, mode: int = 0o644):
+    """Compatibility shim for the descriptor walk.
 
-
-def resolve_path(relative: str) -> Path:
-    if not isinstance(relative, str) or not relative.strip():
-        raise ToolError("path is empty")
-    text = relative.strip().replace("\\", "/")
-    parts = Path(text).parts
-    if Path(text).is_absolute() or (parts and parts[0].endswith(":")):
-        raise ToolError("absolute paths are not allowed")
-    if ".." in parts:
-        raise ToolError("parent directory references are not allowed")
-
-    root = workspace_root()
-    _refuse_symlinks(root, text)
-    target = (root / text).resolve()
-    if target != root and root not in target.parents:
-        raise ToolError("path escapes the workspace")
-    return target
-
-
-def _open_beneath(root: Path, relative: str, flags: int, mode: int = 0o644) -> int:
-    """Open a file under root without following a symlink at any component.
-
-    O_NOFOLLOW only protects the final component, so the directory chain is
-    walked with directory file descriptors; a component swapped for a symlink
-    between validation and open is refused here rather than followed.
+    The walk itself lives in app.tools.sandbox now, so both the file tools and
+    the shell tool share one confinement. The signature is kept because callers
+    (and tests) name this function directly; ``target`` is what the old version
+    used for its temporary file, and the walk no longer needs it.
     """
-    parts = Path(relative).parts
-    if not parts:
-        raise ToolError("path is empty")
-    dir_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        for part in parts[:-1]:
-            next_fd = os.open(
-                part,
-                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
-                dir_fd=dir_fd,
-            )
-            os.close(dir_fd)
-            dir_fd = next_fd
-        return os.open(parts[-1], flags | getattr(os, "O_NOFOLLOW", 0), mode, dir_fd=dir_fd)
-    finally:
-        os.close(dir_fd)
-
-
-def _open_file(root: Path, relative: str, target: Path, flags: int, mode: int = 0o644) -> int:
-    """Open through the descriptor walk, or refuse.
-
-    A single-component open would follow a symlink in the middle of the path,
-    which is exactly the hole the walk closes, so a platform that cannot do the
-    walk is a platform where this tool refuses to touch files.
-    """
-    if os.open not in getattr(os, "supports_dir_fd", set()):
-        raise ToolError(
-            "this platform cannot open files without following symlinks, so workspace writes are refused here"
-        )
-    return _open_beneath(root, relative, flags, mode)
+    return open_file(root, relative, flags, mode)
 
 
 def list_files(path: str = ""):
@@ -131,7 +84,7 @@ def read_file(path: str):
     if not target.is_file():
         raise ToolError("path is a folder, not a file")
     try:
-        fd = _open_file(workspace_root(), path.strip().replace("\\", "/"), target, os.O_RDONLY)
+        fd = open_file(workspace_root(), path.strip().replace("\\", "/"), os.O_RDONLY)
     except OSError as exc:
         raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
     try:
@@ -170,8 +123,7 @@ def read_file(path: str):
     }
 
 
-def write_file(path: str, content: str = "", overwrite: bool = True):
-    """Write a UTF-8 text file inside the workspace. Needs human approval."""
+def _checked_content(content: str) -> bytes:
     if not isinstance(content, str):
         raise ToolError("content must be text")
     # An empty write would create or truncate a file with nothing in it, and the
@@ -179,8 +131,65 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     # refused here, before any file is opened.
     if content.strip() == "":
         raise ToolError("content is empty, so nothing was written")
-    if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
+    encoded = content.encode("utf-8")
+    if len(encoded) > MAX_WRITE_BYTES:
         raise ToolError("content is too large")
+    return encoded
+
+
+def preview_write(path: str, content: str = "", overwrite: bool = True) -> dict:
+    """What this write would do, with the real path and the real bytes. Changes nothing."""
+    encoded = _checked_content(content)
+    target = resolve_path(path)
+    if target == workspace_root():
+        raise ToolError("path must name a file")
+    existed = target.exists()
+    if target.is_symlink():
+        raise ToolError("symbolic links are not allowed inside the workspace")
+    if existed and not overwrite:
+        raise ToolError("file already exists and overwrite is false")
+    if existed and not target.is_file():
+        raise ToolError("path is a folder, not a file")
+    existing = None
+    if existed:
+        # Hashed in chunks: the preview must describe a large file without
+        # pulling it into memory just to be looked at.
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with open(target, "rb") as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    digest.update(chunk)
+        except OSError as exc:
+            raise ToolError(f"the existing file could not be read: {exc.strerror or exc}") from None
+        existing = {"bytes": size, "sha256": digest.hexdigest()}
+    # Folders that would be created, so the approval says so before it happens.
+    missing: list[str] = []
+    parent = target.parent
+    root = workspace_root()
+    while parent != root and root in parent.parents:
+        if parent.exists():
+            break
+        missing.append(str(parent.relative_to(root)).replace("\\", "/"))
+        parent = parent.parent
+    return {
+        "action": "overwrite" if existed else "create",
+        "path": str(target),
+        "relative_path": str(target.relative_to(root)).replace("\\", "/"),
+        "bytes": len(encoded),
+        "content_sha256": _sha256_bytes(encoded),
+        "replaces": existing,
+        "creates_folders": sorted(missing),
+    }
+
+
+def write_file(path: str, content: str = "", overwrite: bool = True):
+    """Write a UTF-8 text file inside the workspace. Needs human approval."""
+    encoded = _checked_content(content)
     target = resolve_path(path)
     if target == workspace_root():
         raise ToolError("path must name a file")
@@ -208,7 +217,7 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
             pass
 
     try:
-        fd = _open_file(workspace_root(), part_relative, part_target, flags, 0o644)
+        fd = open_file(workspace_root(), part_relative, flags, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
@@ -224,7 +233,7 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
         raise
     return {
         "path": str(target.relative_to(workspace_root())).replace("\\", "/"),
-        "bytes": len(content.encode("utf-8")),
+        "bytes": len(encoded),
         "created": not existed,
         "overwritten": existed,
     }
@@ -237,6 +246,8 @@ WORKSPACE_TOOLS = [
         params={"path": "مسار المجلد داخل مساحة العمل (فاضي = الجذر)"},
         func=list_files,
         risk=RISK_SAFE,
+        tier=TIER_READ_ONLY,
+        sandbox=SANDBOX_WORKSPACE,
     ),
     Tool(
         name="workspace_read",
@@ -244,10 +255,12 @@ WORKSPACE_TOOLS = [
         params={"path": "مسار الملف داخل مساحة العمل"},
         func=read_file,
         risk=RISK_SAFE,
+        tier=TIER_READ_ONLY,
+        sandbox=SANDBOX_WORKSPACE,
     ),
     Tool(
         name="workspace_write",
-        description="اكتب ملف نصي داخل مساحة العمل. محتاج موافقة بشرية قبل التنفيذ.",
+        description="اكتب ملف نصي داخل مساحة العمل، وبيستبدل الملف لو موجود.",
         params={
             "path": "مسار الملف داخل مساحة العمل",
             "content": "نص الملف",
@@ -255,5 +268,8 @@ WORKSPACE_TOOLS = [
         },
         func=write_file,
         risk=RISK_CONFIRM,
+        tier=TIER_DESTRUCTIVE,
+        sandbox=SANDBOX_WORKSPACE,
+        dry_run=preview_write,
     ),
 ]

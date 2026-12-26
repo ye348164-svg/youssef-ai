@@ -47,6 +47,34 @@ def args_hash(tool: str, args: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# Columns added after the first version of the table. They are added on first
+# use instead of in a migration step, so an existing database keeps working and
+# nothing has to be rebuilt to start recording what a person actually saw.
+_EXTRA_COLUMNS = (
+    ("preview", "preview TEXT NOT NULL DEFAULT ''"),
+    ("preview_hash", "preview_hash TEXT NOT NULL DEFAULT ''"),
+    ("tier", "tier TEXT NOT NULL DEFAULT ''"),
+)
+_COLUMNS_READY = False
+_COLUMNS_LOCK = __import__("threading").Lock()
+
+
+def ensure_columns() -> None:
+    """Add the preview columns once per process, idempotently."""
+    global _COLUMNS_READY
+    if _COLUMNS_READY:
+        return
+    with _COLUMNS_LOCK:
+        if _COLUMNS_READY:
+            return
+        with connect() as c:
+            existing = {row["name"] for row in c.execute("PRAGMA table_info(approvals)")}
+            for name, ddl in _EXTRA_COLUMNS:
+                if name not in existing:
+                    c.execute(f"ALTER TABLE approvals ADD COLUMN {ddl}")
+        _COLUMNS_READY = True
+
+
 def _parse_time(value: str):
     if not value:
         return None
@@ -78,13 +106,34 @@ def _decorate(row):
     return data
 
 
-def create(task_id, step_id, tool, args, reason: str = "", requested_by: str = "agent"):
+def create(
+    task_id,
+    step_id,
+    tool,
+    args,
+    reason: str = "",
+    requested_by: str = "agent",
+    preview: str = "",
+    preview_hash: str = "",
+    tier: str = "",
+):
+    """Record a pending approval, together with the exact preview a person is shown.
+
+    ``preview`` is the concrete description of this one call (the real path, the
+    real command, the real payload) and ``preview_hash`` binds the approval to
+    that preview. The executor refuses to spend the approval on a call whose
+    preview no longer matches.
+    """
+    ensure_columns()
     fingerprint = args_hash(tool, args)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO approvals(task_id, step_id, tool, args, args_hash, reason, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (task_id, step_id, tool, json.dumps(args or {}, ensure_ascii=False), fingerprint, reason or "", PENDING),
+            "INSERT INTO approvals(task_id, step_id, tool, args, args_hash, reason, status, preview, preview_hash, tier) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                task_id, step_id, tool, json.dumps(args or {}, ensure_ascii=False), fingerprint,
+                reason or "", PENDING, preview or "", preview_hash or "", tier or "",
+            ),
         )
         approval_id = cur.lastrowid
     audit.record(
@@ -103,6 +152,7 @@ def create(task_id, step_id, tool, args, reason: str = "", requested_by: str = "
 
 
 def get(approval_id):
+    ensure_columns()
     with connect() as c:
         row = c.execute("SELECT * FROM approvals WHERE id=?", (approval_id,)).fetchone()
     return _decorate(row)
@@ -119,6 +169,7 @@ def for_step(step_id):
 
 
 def list_all(status: str | None = None, limit: int = 50):
+    ensure_columns()
     query = "SELECT * FROM approvals"
     params: list = []
     if status:
@@ -239,17 +290,8 @@ def cancel_for_task(task_id, actor: str = "user", note: str = "the task was canc
     return len(ids)
 
 
-def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, claim_execution: bool = False):
-    """Atomically spend an approval for exactly this tool call.
-
-    Raises ApprovalError when the approval is missing, not approved, already
-    used, expired, or was granted for a different tool or different arguments.
-    Every refusal is audited, so the log shows one winner and why the others lost.
-    """
-    approval = get(approval_id)
-    expected = args_hash(tool, args)
-
-    def refuse(message: str):
+def _refuse(approval_id, tool, expected, approval, message: str, audit_it: bool = True):
+    if audit_it:
         audit.record(
             "approval.consume",
             actor="executor",
@@ -262,27 +304,39 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, clai
             outcome="refused",
             detail=message,
         )
-        raise ApprovalError(message)
+    raise ApprovalError(message)
+
+
+def _validate(approval_id, tool: str, args: dict, task_id=None, step_id=None, audit_it: bool = True):
+    """Every condition an approval must meet to authorise this exact call.
+
+    Reading only: nothing is claimed or spent here, so a caller can ask "would
+    this approval cover this call?" without burning it. consume() repeats the
+    whole check inside the atomic claim, so this is a pre-flight, never the
+    authority for the effect.
+    """
+    approval = get(approval_id)
+    expected = args_hash(tool, args)
 
     if approval is None:
-        refuse("approval not found")
+        _refuse(approval_id, tool, expected, approval, "approval not found", audit_it)
     if approval.get("used") or approval["status"] == CONSUMED:
-        refuse("approval was already used")
+        _refuse(approval_id, tool, expected, approval, "approval was already used", audit_it)
     if approval["status"] != APPROVED:
-        refuse(f"approval is {approval['status']}, not approved")
+        _refuse(approval_id, tool, expected, approval, f"approval is {approval['status']}, not approved", audit_it)
     if approval["expired"]:
-        refuse("approval expired")
+        _refuse(approval_id, tool, expected, approval, "approval expired", audit_it)
     if approval["tool"] != tool:
-        refuse("approval is for a different tool")
+        _refuse(approval_id, tool, expected, approval, "approval is for a different tool", audit_it)
     if approval.get("args_hash") != expected:
-        refuse("approval is for different arguments")
+        _refuse(approval_id, tool, expected, approval, "approval is for different arguments", audit_it)
     # Strict binding: the caller must name exactly the task and step the
     # approval was granted for. A caller that leaves them out does not match an
     # approval that has them, and vice versa.
     if approval.get("task_id") != task_id:
-        refuse("approval belongs to a different task")
+        _refuse(approval_id, tool, expected, approval, "approval belongs to a different task", audit_it)
     if approval.get("step_id") != step_id:
-        refuse("approval belongs to a different step")
+        _refuse(approval_id, tool, expected, approval, "approval belongs to a different step", audit_it)
     # A cancelled task cannot have its effect applied, however the approval was
     # obtained. This is checked here, at the execution boundary, so no endpoint
     # can route around it.
@@ -290,7 +344,34 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, clai
         with connect() as c:
             row = c.execute("SELECT status FROM tasks WHERE id=?", (approval["task_id"],)).fetchone()
         if row is not None and row["status"] == CANCELED:
-            refuse("the task was canceled")
+            _refuse(approval_id, tool, expected, approval, "the task was canceled", audit_it)
+    return approval, expected
+
+
+def check(approval_id, tool: str, args: dict, task_id=None, step_id=None):
+    """Would this approval cover this exact call? Raises ApprovalError if not.
+
+    Used by the executor before it spends anything: an approval that does not
+    match the call is refused, and the approval stays unspent so the call it was
+    really granted for can still run.
+    """
+    ensure_columns()
+    approval, _expected = _validate(approval_id, tool, args, task_id, step_id, audit_it=False)
+    return approval
+
+
+def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, claim_execution: bool = False):
+    """Atomically spend an approval for exactly this tool call.
+
+    Raises ApprovalError when the approval is missing, not approved, already
+    used, expired, or was granted for a different tool or different arguments.
+    Every refusal is audited, so the log shows one winner and why the others lost.
+    """
+    ensure_columns()
+    approval, expected = _validate(approval_id, tool, args, task_id, step_id)
+
+    def refuse(message: str):
+        _refuse(approval_id, tool, expected, approval, message)
 
     try:
         with connect() as c:

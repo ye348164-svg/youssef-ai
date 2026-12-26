@@ -23,6 +23,7 @@ from .services import audit, integrity
 from .services.secrets import redact
 from .tools.executor import ExecutionRequest, ToolExecutor
 from .tools.base import RISK_CONFIRM, ToolError
+from .tools import audit_log as tool_audit_log
 from .tools.registry import build_default_registry
 
 @asynccontextmanager
@@ -483,6 +484,44 @@ class ApprovalDecision(BaseModel):
 @app.get("/api/tools")
 def list_tools():
     return {"count": len(TOOL_REGISTRY.names()), "tools": TOOL_REGISTRY.describe()}
+
+
+@app.post("/api/tools/{tool_name}/dry-run")
+def dry_run_tool(tool_name: str, body: ToolRunInput):
+    """Say exactly what a call would do, without doing any of it.
+
+    A dry run never runs the tool, never writes an approval and never changes
+    anything: it is the same preview the approval gate shows, produced by the
+    same code path.
+    """
+    result = TOOL_EXECUTOR.preview(ExecutionRequest(tool=tool_name, args=body.args, actor="api:dry-run"))
+    if not result.get("ok"):
+        status = 404 if str(result.get("error") or "").startswith("unknown tool") else 400
+        raise HTTPException(status, result.get("error") or "فشل معاينة الأداة")
+    return result
+
+
+@app.get("/api/tools/audit")
+def tool_audit(
+    day: str | None = None,
+    tool: str | None = None,
+    decision: str | None = None,
+    limit: int = 100,
+):
+    """What the tools actually did, for one day or for all of them.
+
+    `day` is a UTC date (YYYY-MM-DD). The chain verdict says whether any row was
+    deleted or edited after it was written.
+    """
+    entries = tool_audit_log.entries(day=day, tool=tool, decision=decision, limit=limit)
+    ok, message = tool_audit_log.verify_chain()
+    return {
+        "count": len(entries),
+        "day": day,
+        "summary": tool_audit_log.summary(day),
+        "chain": {"ok": ok, "message": message},
+        "entries": entries,
+    }
 
 
 @app.post("/api/tools/{tool_name}/run")
