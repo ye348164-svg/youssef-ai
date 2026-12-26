@@ -130,7 +130,10 @@ class ToolExecutor:
                     approval=approval,
                 )
             try:
-                approvals_store.consume(request.approval_id, tool_name, args)
+                approvals_store.consume(
+                    request.approval_id, tool_name, args,
+                    task_id=request.task_id, step_id=request.step_id,
+                )
             except approvals_store.ApprovalError as exc:
                 audit.record(
                     "tool.execute",
