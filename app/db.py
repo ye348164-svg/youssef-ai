@@ -127,6 +127,16 @@ CREATE TABLE IF NOT EXISTS tool_jobs (
     finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS tool_jobs_queue ON tool_jobs(status, id);
+-- The last health probe of each provider, kept in the database rather than in
+-- one process: two workers serving the same database then report the same
+-- truth, and a restart does not turn a dead engine into a fresh probe storm.
+-- checked_at is a Unix timestamp in seconds, so the expiry is comparable across
+-- processes without trusting anyone's monotonic clock.
+CREATE TABLE IF NOT EXISTS provider_health (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    checked_at REAL NOT NULL
+);
 -- Streaming chat. Every event is stored here before it is sent, and its seq is
 -- the id a client resumes from, so the stream can be replayed exactly.
 CREATE TABLE IF NOT EXISTS stream_events (

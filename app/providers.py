@@ -25,10 +25,20 @@ The rules this module keeps:
 Health is probed with a short timeout and cached for a few seconds, so a status
 page cannot hammer a provider, and a dead engine costs one timeout per window
 instead of one per request.
+
+The cache and the last answer live in the database, not in one process's memory.
+That matters as soon as there is more than one worker: two processes serving the
+same database would otherwise report two different truths about the same engine,
+and the one that had just probed would look healthy while the other kept saying
+"unreachable". A row with an expiry means every process reads the same answer and
+only one probe happens per window. A local copy is kept only as a fallback for
+the case where the database cannot be read or written at all, so a broken cache
+still cannot turn into a probe storm.
 """
 
 import asyncio
 import json
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
@@ -37,6 +47,7 @@ from datetime import datetime, timezone
 import httpx
 
 from . import config
+from .db import connect
 
 SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق.
 افهم المطلوب، اذكر حدود قدراتك بوضوح، ولا تدّعِ تنفيذ شيء لم تنفذه.
@@ -161,13 +172,67 @@ def chain() -> list[str]:
 
 # --------------------------------------------------------------------- health
 _health_lock = threading.Lock()
+# Only a fallback: the shared cache is the `provider_health` table. This is used
+# when the database cannot be reached at all, so one broken cache does not turn
+# every status page into a probe.
 _health_cache: dict[str, dict] = {}
 
 
 def clear_health_cache() -> None:
-    """Forget every remembered probe result."""
+    """Forget every remembered probe result, in the database and in this process."""
     with _health_lock:
         _health_cache.clear()
+    try:
+        with connect() as c:
+            c.execute("DELETE FROM provider_health")
+    except sqlite3.Error:
+        # Nothing to clear: the table is unreachable, and no process is reading it.
+        pass
+
+
+def _cache_read(name: str, ttl: float):
+    """A probe result another process wrote, if it is still inside the window."""
+    try:
+        with connect() as c:
+            row = c.execute(
+                "SELECT value, checked_at FROM provider_health WHERE name=?", (name,)
+            ).fetchone()
+    except sqlite3.Error:
+        with _health_lock:
+            remembered = _health_cache.get(name)
+        if remembered is None:
+            return None
+        age = time.monotonic() - remembered["at"]
+        if age < 0 or age >= ttl:
+            return None
+        return remembered["value"], age * 1000
+    if row is None:
+        return None
+    try:
+        age = time.time() - float(row["checked_at"])
+        value = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return None
+    # A timestamp in the future is a clock that moved, not a fresh probe: probe
+    # again rather than trust it.
+    if age < 0 or age >= ttl:
+        return None
+    return value, age * 1000
+
+
+def _cache_write(name: str, value: dict) -> None:
+    try:
+        with connect() as c:
+            c.execute(
+                "INSERT INTO provider_health(name, value, checked_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET value=excluded.value, checked_at=excluded.checked_at",
+                (name, json.dumps(value, ensure_ascii=False), time.time()),
+            )
+        return
+    except sqlite3.Error:
+        pass
+    with _health_lock:
+        _health_cache[name] = {"at": time.monotonic(), "value": value}
 
 
 def _now() -> str:
@@ -244,38 +309,61 @@ def _down(name: str, started: float, reason: str) -> dict:
 
 
 def health(name: str, *, timeout: float | None = None, use_cache: bool = True) -> dict:
-    """The provider's state now, or the state remembered from moments ago."""
+    """The provider's state now, or the state remembered from moments ago.
+
+    The remembered state is shared through the database, so a second process
+    reports the same thing as the first one and neither probes again inside the
+    window.
+    """
     ttl = max(0.0, float(config.PROVIDER_HEALTH_TTL_SECONDS))
-    with _health_lock:
-        remembered = _health_cache.get(name)
-    if use_cache and remembered is not None and ttl > 0:
-        age = time.monotonic() - remembered["at"]
-        if age < ttl:
-            return {**remembered["value"], "cached": True, "cache_age_ms": round(age * 1000, 1)}
+    if use_cache and ttl > 0:
+        remembered = _cache_read(name, ttl)
+        if remembered is not None:
+            value, age_ms = remembered
+            return {**value, "cached": True, "cache_age_ms": round(age_ms, 1)}
     value = _probe(name, timeout)
-    with _health_lock:
-        _health_cache[name] = {"at": time.monotonic(), "value": value}
+    _cache_write(name, value)
     return {**value, "cached": False, "cache_age_ms": 0.0}
 
 
 # ------------------------------------------------------------------ last answer
 _last_lock = threading.Lock()
 _last: dict | None = None
+# The database is the record; this is the fallback when it cannot be written.
+LAST_ANSWER_KEY = "last_answer"
 
 
 def _remember(provider: str, model: str | None, *, streamed: bool) -> None:
     global _last
+    value = {
+        "provider": provider,
+        "model": model,
+        "at": _now(),
+        "streamed": bool(streamed),
+    }
     with _last_lock:
-        _last = {
-            "provider": provider,
-            "model": model,
-            "at": _now(),
-            "streamed": bool(streamed),
-        }
+        _last = value
+    try:
+        with connect() as c:
+            c.execute(
+                "INSERT INTO meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (LAST_ANSWER_KEY, json.dumps(value, ensure_ascii=False)),
+            )
+    except sqlite3.Error:
+        # The in-process copy above still answers for this process.
+        pass
 
 
 def last_answer() -> dict | None:
-    """Which provider produced the most recent reply in this process."""
+    """Which provider produced the most recent reply, across every process."""
+    try:
+        with connect() as c:
+            row = c.execute("SELECT value FROM meta WHERE key=?", (LAST_ANSWER_KEY,)).fetchone()
+        if row is not None:
+            return json.loads(row["value"])
+    except (sqlite3.Error, TypeError, ValueError):
+        pass
     with _last_lock:
         return dict(_last) if _last else None
 
