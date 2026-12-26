@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .. import config
 from ..db import connect
+from . import keys
 from .anchor_store import AnchorUnavailable, get_store
 
 
@@ -50,15 +51,87 @@ def _tail() -> tuple[int, str | None, int]:
     return row["id"], row["row_hash"], count
 
 
-def _sign(entry: dict) -> str:
-    """HMAC over the checkpoint, so a store that is only partly trusted cannot
-    invent or edit one."""
-    import hashlib
-    import hmac
+def _payload(entry: dict) -> bytes:
+    """The exact bytes a signature covers: the entry without its signature."""
+    return json.dumps({k: v for k, v in entry.items() if k != "sig"}, sort_keys=True, ensure_ascii=False).encode(
+        "utf-8"
+    )
 
-    key = (config.ANCHOR_SIGNING_KEY or "").encode("utf-8")
-    payload = json.dumps({k: v for k, v in entry.items() if k != "sig"}, sort_keys=True, ensure_ascii=False)
-    return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+def _seal(entry: dict) -> dict:
+    # "sig_key_id", not "key_id": an erasure transition carries the envelope's
+    # key id under "key_id" and must not have it overwritten by the signer.
+    entry["sig_key_id"] = keys.signing_key_id()
+    entry["sig"] = keys.sign(_payload(entry))
+    return entry
+
+
+def public_keys() -> dict[str, str]:
+    """Every public key the store publishes, by fingerprint."""
+    published = {}
+    for entry in checkpoints():
+        if entry.get("kind") == "public_key" and entry.get("public_key"):
+            published[entry.get("sig_key_id")] = entry["public_key"]
+    return published
+
+
+def publish_public_key() -> None:
+    """Publish the signing public key once, so a verifier needs no secret."""
+    key_id = keys.signing_key_id()
+    if key_id in public_keys():
+        return
+    entry = {
+        "db": database_id(),
+        "seq": _next_seq(),
+        "kind": "public_key",
+        "at": datetime.now(timezone.utc).isoformat(),
+        "public_key": keys.public_key_b64(),
+    }
+    _store().append(_seal(entry))
+
+
+def verify_entry(entry: dict) -> tuple[bool, str]:
+    """A signature is only as good as the trust placed in its key."""
+    key_id = entry.get("sig_key_id")
+    if not key_id:
+        return False, "an entry carries no signature key id"
+    if not keys.is_trusted(key_id):
+        return False, f"the key {key_id[:16]} is not a pinned key"
+    public = public_keys().get(key_id)
+    if not public and key_id == keys.signing_key_id():
+        public = keys.public_key_b64()
+    if not public:
+        return False, "the public key for this entry is not published in the store"
+    if keys.fingerprint(public) != key_id:
+        return False, "the published public key does not match the fingerprint it claims"
+    if not keys.verify(public, _payload(entry), entry.get("sig") or ""):
+        return False, "the signature does not verify"
+    return True, "signature verified"
+
+
+def _next_seq() -> int:
+    previous = checkpoints()
+    return (max((entry.get("seq") or 0) for entry in previous) if previous else 0) + 1
+
+
+def record_rotation(new_public_b64: str, reason: str = "scheduled rotation") -> dict:
+    """Record a rotation, signed by the key being replaced.
+
+    Trust still comes from pinning: this entry is what tells an auditor the move
+    was intended, and it is only accepted while the old key is pinned.
+    """
+    entry = {
+        "db": database_id(),
+        "seq": _next_seq(),
+        "kind": "key_rotation",
+        "at": datetime.now(timezone.utc).isoformat(),
+        "old_key_id": keys.signing_key_id(),
+        "new_key_id": keys.fingerprint(new_public_b64),
+        "new_public_key": new_public_b64,
+        "reason": reason,
+    }
+    _store().append(_seal(entry))
+    return entry
 
 
 def record_checkpoint() -> dict:
@@ -75,8 +148,8 @@ def record_checkpoint() -> dict:
         "last_hash": last_hash,
         "count": count,
     }
-    entry["sig"] = _sign(entry)
-    _store().append(entry)
+    publish_public_key()
+    _store().append(_seal(entry))
     return entry
 
 
@@ -100,8 +173,8 @@ def record_transition(kind: str, payload: dict) -> dict:
         "at": datetime.now(timezone.utc).isoformat(),
     }
     entry.update(payload)
-    entry["sig"] = _sign(entry)
-    _store().append(entry)
+    publish_public_key()
+    _store().append(_seal(entry))
     return entry
 
 
@@ -122,8 +195,11 @@ def verify_transitions() -> tuple[bool, str]:
     for entry in entries:
         if not entry.get("sig"):
             return False, "a transition carries no signature"
-        if _sign(entry) != entry["sig"]:
-            return False, "a transition signature does not verify"
+        signed, why = verify_entry(entry)
+        if not signed:
+            return False, f"a transition signature does not verify: {why}"
+        if entry.get("kind") == "key_rotation" and entry.get("old_key_id") != entry.get("sig_key_id"):
+            return False, "a rotation must be signed by the key it replaces"
     return True, f"{len(entries)} anchor transitions verified"
 
 
@@ -162,8 +238,9 @@ def verify_against_anchor() -> tuple[bool, str]:
     for entry in entries:
         if not entry.get("sig"):
             return False, "a checkpoint carries no signature"
-        if _sign(entry) != entry["sig"]:
-            return False, "a checkpoint signature does not verify"
+        signed, why = verify_entry(entry)
+        if not signed:
+            return False, f"a checkpoint signature does not verify: {why}"
 
     previous_count = -1
     for entry in entries:
