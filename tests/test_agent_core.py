@@ -154,3 +154,35 @@ def test_two_refusals_fail_the_plan():
     bad = json.dumps({"steps": [{"action": "calculator", "args": {"expression": "1+1"}}]})
     with pytest.raises(Exception):
         LLMPlanner(client=lambda prompt: bad).plan("احسب 1+1")
+
+
+def test_a_write_with_no_content_is_refused_by_the_verifier(workspace_dir):
+    target = workspace_dir / "empty.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("", encoding="utf-8")
+    ok, why = verify_result("workspace_write", {"path": "empty.txt", "content": ""}, {"path": "empty.txt"})
+    assert ok is False
+    assert "no content" in why
+
+
+def test_the_prompt_marks_content_as_required_even_though_the_tool_defaults_it():
+    planner = LLMPlanner(registry=build_default_registry(), client=lambda prompt: "{}")
+    prompt = planner.prompt("اكتب ملف a.txt فيه hello", 5)
+    write_block = prompt.split("- workspace_write")[1].split("- workspace_read")[0]
+    assert "FILE_NAME_FROM_THE_REQUEST" in write_block
+    assert "content" in write_block
+
+
+def test_the_correction_carries_a_shape_the_model_can_copy():
+    bad = json.dumps({"steps": [{"action": "workspace_write", "args": {"path": "a.txt"}}]})
+    prompts = []
+
+    def client(prompt):
+        prompts.append(prompt)
+        return bad
+
+    with pytest.raises(Exception):
+        LLMPlanner(client=client).plan('اكتب ملف a.txt فيه "hello"')
+    assert len(prompts) == 2
+    assert '"action": "tool"' in prompts[1], "the retry must show the accepted shape"
+    assert "workspace_write" in prompts[1]
