@@ -63,7 +63,7 @@ def _slot() -> threading.BoundedSemaphore:
         return _SLOTS[size]
 
 
-def _run_tool(tool, args):
+def _run_tool(tool, args, slot=None):
     """Run a tool with a wall-clock budget.
 
     The tool gets a deadline it can check while it works (the workspace reader
@@ -81,6 +81,11 @@ def _run_tool(tool, args):
             box["error"] = exc
         finally:
             set_deadline(None)
+            if slot is not None:
+                # The slot is released by the worker itself, so a tool that
+                # outlives its deadline keeps occupying capacity until it really
+                # ends. Capacity never overstates what is running.
+                slot.release()
 
     thread = threading.Thread(target=worker, name="tool-run", daemon=True)
     thread.start()
@@ -227,12 +232,34 @@ class ToolExecutor:
                     error="approval required",
                     approval=approval,
                 )
+            # Take a slot before spending the approval: a busy refusal must not
+            # use up the one approval the caller has.
+            slot = _slot()
+            if not slot.acquire(blocking=False):
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=DENY,
+                    outcome="busy",
+                    detail="too many tool runs are already in flight",
+                )
+                return ExecutionResult(
+                    ok=False,
+                    decision=DENY,
+                    error="too many tool runs are already in flight; try again",
+                )
             try:
                 approvals_store.consume(
                     request.approval_id, tool_name, args,
                     task_id=request.task_id, step_id=request.step_id,
                 )
             except approvals_store.ApprovalError as exc:
+                slot.release()  # nothing ran, so the capacity goes back
                 audit.record(
                     "tool.execute",
                     actor=request.actor,
@@ -243,10 +270,11 @@ class ToolExecutor:
                     args_hash=fingerprint,
                     decision=DENY,
                     outcome="approval_refused",
-                    detail=str(exc),
+                    detail=redact(str(exc)),
                 )
-                return ExecutionResult(ok=False, decision=DENY, error=str(exc))
+                return ExecutionResult(ok=False, decision=DENY, error=redact(str(exc)))
             if not _claim_execution(request.approval_id, tool_name, fingerprint):
+                slot.release()  # nothing ran
                 audit.record(
                     "tool.execute",
                     actor=request.actor,
@@ -268,31 +296,28 @@ class ToolExecutor:
         # From here the action is authorised. Any failure is recorded and nothing
         # is retried behind the caller's back.
         tool = self.registry.get(tool_name)
-        slot = _slot()
-        if not slot.acquire(blocking=False):
-            audit.record(
-                "tool.execute",
-                actor=request.actor,
-                tool=tool_name,
-                task_id=request.task_id,
-                step_id=request.step_id,
-                approval_id=request.approval_id,
-                args_hash=fingerprint,
-                decision=DENY,
-                outcome="busy",
-                detail="too many tool runs are already in flight",
-            )
-            if request.approval_id is not None:
-                _finish_execution(request.approval_id, "busy")
-            return ExecutionResult(
-                ok=False,
-                decision=DENY,
-                error="too many tool runs are already in flight; try again",
-            )
-        try:
-            result, timed_out = _run_tool(tool, args)
-        finally:
-            slot.release()
+        slot = locals().get("slot")
+        if slot is None:
+            slot = _slot()
+            if not slot.acquire(blocking=False):
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=DENY,
+                    outcome="busy",
+                    detail="too many tool runs are already in flight",
+                )
+                return ExecutionResult(
+                    ok=False,
+                    decision=DENY,
+                    error="too many tool runs are already in flight; try again",
+                )
+        result, timed_out = _run_tool(tool, args, slot)
 
         if timed_out:
             audit.record(
