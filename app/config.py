@@ -110,3 +110,34 @@ STREAM_TOKEN_DELAY_MS = max(0, _int_env("STREAM_TOKEN_DELAY_MS", 0))
 WORKER_ENABLED = os.getenv("WORKER_ENABLED", "1").strip() not in {"0", "false", "no"}
 # How long the worker waits before it looks for queued work again.
 WORKER_POLL_SECONDS = max(0.05, _int_env("WORKER_POLL_MS", 250) / 1000.0)
+
+
+# --- Model routing -----------------------------------------------------------
+# Which providers exist, and which of them the user actually configured. A
+# provider that was never configured is never called, never probed and never
+# used as a fallback: data does not leave the machine for a service nobody set
+# up, and a fake reply never stands in for a real model.
+# Ollama counts as configured when it is the chosen provider, when its address
+# was set explicitly, or when OLLAMA_ENABLED=1 says so. Turning it off is
+# allowed with OLLAMA_ENABLED=0.
+_ollama_flag = os.getenv("OLLAMA_ENABLED", "").strip().lower()
+OLLAMA_ENABLED = (
+    _ollama_flag not in {"0", "false", "no"}
+    if _ollama_flag
+    else (AI_PROVIDER == "ollama" or bool(os.getenv("OLLAMA_BASE_URL", "").strip()))
+)
+# The order tried after the chosen provider. Empty means: the other configured
+# provider, in the order ollama then openai_compatible. "mock" is never added
+# automatically: a test reply must not stand in for a real answer.
+AI_FALLBACK_CHAIN = os.getenv("AI_FALLBACK_CHAIN", "")
+# A provider's health is remembered this long, so /api/runtime/status cannot
+# turn into a load generator against a slow or dead engine.
+PROVIDER_HEALTH_TTL_SECONDS = max(0, _int_env("PROVIDER_HEALTH_TTL_SECONDS", 5))
+# A health probe must answer quickly: it is a liveness check, not a request.
+PROVIDER_PROBE_TIMEOUT_MS = max(100, _int_env("PROVIDER_PROBE_TIMEOUT_MS", 2000))
+# Opening a connection is short; waiting for the model to write is long.
+PROVIDER_CONNECT_TIMEOUT_MS = max(100, _int_env("PROVIDER_CONNECT_TIMEOUT_MS", 5000))
+PROVIDER_READ_TIMEOUT_SECONDS = max(1, _int_env("PROVIDER_READ_TIMEOUT_SECONDS", 120))
+# One transient failure may be retried; a malformed request never is.
+PROVIDER_MAX_ATTEMPTS = max(1, min(_int_env("PROVIDER_MAX_ATTEMPTS", 2), 5))
+PROVIDER_RETRY_BACKOFF_MS = max(0, _int_env("PROVIDER_RETRY_BACKOFF_MS", 200))

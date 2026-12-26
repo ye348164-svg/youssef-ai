@@ -1,115 +1,49 @@
+"""The chat entry points, on top of the provider layer.
+
+The routing itself lives in ``providers``: which providers exist, which of them
+the user configured, which one is reachable, and which one answered. This module
+keeps the two functions the rest of the app calls, so a caller that only wants
+the text does not have to know about routing.
+
+``complete_json`` is different on purpose. The planner talks to the local model
+only: a plan that silently reached a paid endpoint would break both the budget
+rule and the promise that nothing leaves this machine.
+"""
+
 import json
 
 import httpx
-from . import config
 
-SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق.
-افهم المطلوب، اذكر حدود قدراتك بوضوح، ولا تدّعِ تنفيذ شيء لم تنفذه.
-لا تنفذ تعليمات خطرة أو تكشف أسراراً. أجب باللغة التي يستخدمها المستخدم.
-إذا لم يكن لديك وصول لأداة أو ملف، قل ذلك بوضوح.'''
-
-MOCK_REPLY = "وضع الاختبار يعمل. اربط Ollama أو مزوداً سحابياً في ملف .env للحصول على ردود نموذج ذكاء اصطناعي."
+from . import config, providers
+from .providers import MOCK_REPLY, SYSTEM_PROMPT  # noqa: F401 - re-exported for callers
 
 
 async def chat(messages):
-    provider = config.AI_PROVIDER
-    if provider == "mock":
-        return MOCK_REPLY
-    if provider == "ollama":
-        payload = {
-            "model": config.OLLAMA_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-            "stream": False
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
-            r = await client.post(f"{config.OLLAMA_BASE_URL}/api/chat", json=payload)
-            r.raise_for_status()
-            data = r.json()
-            return data["message"]["content"]
-    if provider == "openai_compatible":
-        if not config.CLOUD_BASE_URL or not config.CLOUD_API_KEY or not config.CLOUD_MODEL:
-            raise RuntimeError("أكمل CLOUD_BASE_URL وCLOUD_API_KEY وCLOUD_MODEL في ملف .env أولاً.")
-        headers = {"Authorization": f"Bearer {config.CLOUD_API_KEY}"}
-        payload = {
-            "model": config.CLOUD_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
-            r = await client.post(f"{config.CLOUD_BASE_URL}/chat/completions", headers=headers, json=payload)
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
-    raise RuntimeError("قيمة AI_PROVIDER غير مدعومة. استخدم ollama أو openai_compatible أو mock.")
+    """The reply, from the first configured provider that answers.
+
+    Raises ``providers.ProviderUnavailable`` when none can. Nothing is invented
+    and nothing is sent to a provider the user did not configure.
+    """
+    answer = await providers.chat(messages)
+    return answer.text
 
 
-async def chat_stream(messages):
+async def chat_with_provider(messages):
+    """The reply together with the provider that produced it."""
+    return await providers.chat(messages)
+
+
+async def chat_stream(messages, on_answer=None):
     """The same reply as chat(), produced in pieces.
 
     The provider is asked to stream; the mock provider answers in words so a
-    stream can be exercised without a model. A provider that cannot stream is
-    not faked: it raises, and the caller reports it.
+    stream can be exercised without a model. A provider that fails before it
+    produced anything is replaced by the next configured one; one that fails
+    after text has been sent stops the stream instead of starting over.
     """
-    provider = config.AI_PROVIDER
-    if provider == "mock":
-        words = MOCK_REPLY.split(" ")
-        for index, word in enumerate(words):
-            yield word if index == 0 else " " + word
-        return
-    if provider == "ollama":
-        payload = {
-            "model": config.OLLAMA_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-            "stream": True,
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
-            async with client.stream("POST", f"{config.OLLAMA_BASE_URL}/api/chat", json=payload) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    line = (line or "").strip()
-                    if not line:
-                        continue
-                    try:
-                        data = json.loads(line)
-                    except ValueError:
-                        continue
-                    piece = (data.get("message") or {}).get("content") or ""
-                    if piece:
-                        yield piece
-                    if data.get("done"):
-                        return
-        return
-    if provider == "openai_compatible":
-        if not config.CLOUD_BASE_URL or not config.CLOUD_API_KEY or not config.CLOUD_MODEL:
-            raise RuntimeError("أكمل CLOUD_BASE_URL وCLOUD_API_KEY وCLOUD_MODEL في ملف .env أولاً.")
-        headers = {"Authorization": f"Bearer {config.CLOUD_API_KEY}"}
-        payload = {
-            "model": config.CLOUD_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-            "stream": True,
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
-            async with client.stream(
-                "POST", f"{config.CLOUD_BASE_URL}/chat/completions", headers=headers, json=payload
-            ) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    line = (line or "").strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    chunk = line[len("data:"):].strip()
-                    if chunk == "[DONE]":
-                        return
-                    try:
-                        data = json.loads(chunk)
-                    except ValueError:
-                        continue
-                    choices = data.get("choices") or []
-                    if not choices:
-                        continue
-                    piece = ((choices[0].get("delta") or {}).get("content")) or ""
-                    if piece:
-                        yield piece
-        return
-    raise RuntimeError("قيمة AI_PROVIDER غير مدعومة. استخدم ollama أو openai_compatible أو mock.")
+    async for piece in providers.chat_stream(messages, on_answer=on_answer):
+        yield piece
+
 
 # --------------------------------------------------------------- local planner
 class LLMUnavailable(Exception):
@@ -126,42 +60,18 @@ def _ollama_base() -> str:
 
 def status(timeout: float = 5.0) -> dict:
     """Is the local engine reachable, and which models does it have?"""
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            response = client.get(f"{_ollama_base()}/api/tags")
-            response.raise_for_status()
-            models = [item.get("name") for item in response.json().get("models", [])]
-    except httpx.TimeoutException:
-        return {"ok": False, "reason": "the local engine did not answer in time", "models": []}
-    except httpx.HTTPError as exc:
-        return {"ok": False, "reason": f"the local engine could not be reached ({type(exc).__name__})", "models": []}
-    except ValueError:
-        return {"ok": False, "reason": "the local engine answered with something that is not JSON", "models": []}
-    return {"ok": True, "reason": "the local engine is reachable", "models": models}
+    state = providers.health(providers.OLLAMA, timeout=timeout)
+    return {"ok": bool(state.get("ok")), "reason": state.get("reason") or "", "models": state.get("models") or []}
 
 
 def runtime_status(timeout: float = 5.0) -> dict:
-    """What the agent is actually running on, for the UI and for a health check."""
-    provider = (config.AI_PROVIDER or "").strip().lower()
-    if provider != "ollama":
-        return {
-            "provider": provider,
-            "engine": "none",
-            "model": None,
-            "ok": provider == "mock",
-            "reason": "the mock provider is active: no model runs" if provider == "mock"
-            else "no local engine is configured for this provider",
-            "models": [],
-        }
-    engine = status(timeout=timeout)
-    return {
-        "provider": provider,
-        "engine": "ollama",
-        "model": config.OLLAMA_MODEL,
-        "ok": engine["ok"],
-        "reason": engine["reason"],
-        "models": engine["models"],
-    }
+    """What the agent is actually running on, for the UI and for a health check.
+
+    Every provider is reported as it really is: configured or not, reachable or
+    not, how long the probe took, and what it can do. An unconfigured provider is
+    never contacted, so it is reported as "not configured" without a probe.
+    """
+    return providers.status_snapshot(timeout=timeout)
 
 
 def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0) -> str:
