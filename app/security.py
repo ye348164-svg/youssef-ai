@@ -14,8 +14,8 @@ import ipaddress
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-# "testserver" is what the in-process test client sends.
-LOOPBACK_NAMES = {"localhost", "testserver"}
+# "testserver"/"testclient" are what the in-process test client sends.
+LOOPBACK_NAMES = {"localhost", "testserver", "testclient"}
 
 
 class PublicBindRefused(RuntimeError):
@@ -55,11 +55,29 @@ def assert_safe_bind(host: str) -> str:
     return host
 
 
+def client_is_loopback(request) -> bool:
+    """True only when the TCP peer itself is a loopback address.
+
+    The Host header is sent by the client and can say anything, so it is not a
+    security boundary; the peer address comes from the socket.
+    """
+    peer = getattr(request, "client", None)
+    host = getattr(peer, "host", "") if peer is not None else ""
+    if not host:
+        return False  # fail closed
+    return is_loopback_host(host)
+
+
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        if not is_loopback_host(request.headers.get("host", "")):
+        if not client_is_loopback(request):
             return JSONResponse(
                 {"detail": "الطلبات من عناوين غير محلية مرفوضة لحد ما يتضاف تسجيل دخول."},
+                status_code=403,
+            )
+        if not is_loopback_host(request.headers.get("host", "")):
+            return JSONResponse(
+                {"detail": "اسم المضيف في الطلب مش محلي."},
                 status_code=403,
             )
         return await call_next(request)
