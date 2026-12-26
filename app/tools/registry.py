@@ -1,6 +1,6 @@
 """The tool registry: the one place that knows which tools exist."""
 
-from .base import Tool, ToolError, ToolResult, RISK_CONFIRM
+from .base import Tool, ToolError, RISK_CONFIRM
 from .calculator import CALCULATOR_TOOL
 from .workspace import WORKSPACE_TOOLS
 
@@ -30,11 +30,8 @@ class ToolRegistry:
     def needs_approval(self, name: str) -> bool:
         return self.get(name).risk == RISK_CONFIRM
 
-    def execute(self, name: str, args: dict | None = None) -> ToolResult:
-        tool = self._tools.get(name)
-        if tool is None:
-            return ToolResult(ok=False, error=f"unknown tool: {name}")
-        return tool.run({} if args is None else args)
+    # There is deliberately no execute() here: the only execution path is
+    # app.tools.executor.ToolExecutor, which applies policy and the approval gate.
 
 
 def build_default_registry() -> ToolRegistry:
