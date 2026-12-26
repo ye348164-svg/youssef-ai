@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT,
     row_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS audit_redactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_id INTEGER NOT NULL,
+    old_row_hash TEXT,
+    old_detail_hash TEXT,
+    new_detail_hash TEXT,
+    reason TEXT,
+    at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS executions (
     approval_id INTEGER PRIMARY KEY,
     tool TEXT NOT NULL,
@@ -146,3 +155,6 @@ def init_db():
 
     audit.backfill()
     _backfill_approval_hashes()
+    from .agent import recovery  # local import: recovery reads these tables
+
+    recovery.reconcile()
