@@ -30,5 +30,8 @@ WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "workspace")
 AGENT_MAX_STEPS = _int_env("AGENT_MAX_STEPS", 10)
 # Nothing may raise that cap from a request: a client cannot buy more autonomy.
 MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
+# One tool call may not run longer than this, and only this many may run at once.
+TOOL_TIMEOUT_SECONDS = _int_env("TOOL_TIMEOUT_SECONDS", 15)
+MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
