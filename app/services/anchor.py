@@ -84,17 +84,78 @@ def checkpoints() -> list[dict]:
     return _store().read()
 
 
+def record_transition(kind: str, payload: dict) -> dict:
+    """Append a signed record of a state change to the anchor store.
+
+    A redaction has to be provable without trusting a row in the database it
+    changed, so the record is written to the same independent store the
+    checkpoints go to, signed with the anchor key and sequenced with them.
+    """
+    previous = checkpoints()
+    highest = max((entry.get("seq") or 0) for entry in previous) if previous else 0
+    entry = {
+        "db": database_id(),
+        "seq": highest + 1,
+        "kind": kind,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+    entry.update(payload)
+    entry["sig"] = _sign(entry)
+    _store().append(entry)
+    return entry
+
+
+def transitions(kind: str | None = None) -> list[dict]:
+    """State changes recorded in the anchor, read back from the store itself."""
+    entries = [entry for entry in checkpoints() if entry.get("kind") and entry.get("db") == database_id()]
+    if kind:
+        entries = [entry for entry in entries if entry.get("kind") == kind]
+    return entries
+
+
+def verify_transitions() -> tuple[bool, str]:
+    """Every transition must carry a signature this process can reproduce."""
+    try:
+        entries = transitions()
+    except AnchorUnavailable as exc:
+        return False, f"the anchor is unavailable: {exc}"
+    for entry in entries:
+        if not entry.get("sig"):
+            return False, "a transition carries no signature"
+        if _sign(entry) != entry["sig"]:
+            return False, "a transition signature does not verify"
+    return True, f"{len(entries)} anchor transitions verified"
+
+
+def rebuilds() -> set:
+    """Heads that a recorded rebuild replaced.
+
+    A rebuild re-seals rows, so every hash after the first changed row is
+    different. The older checkpoints are kept, and this is what tells a reader
+    that they were superseded on purpose rather than rewritten quietly.
+    """
+    heads = set()
+    for kind in ("chain_rebuild", "chain_rebuild_done"):
+        for entry in transitions(kind):
+            heads.add((entry.get("old_last_id"), entry.get("old_last_hash")))
+    return heads
+
+
 def verify_against_anchor() -> tuple[bool, str]:
     """Check the chain against every anchor entry.
 
     A missing row, an edited row, a reordered row or a deleted tail all show up
-    here as a mismatch with a head that was recorded when it was correct.
+    here as a mismatch with a head that was recorded when it was correct. A head
+    that a signed rebuild record replaced is the one exception, and it has to be
+    explained by that record.
     """
     try:
-        entries = [entry for entry in checkpoints() if entry.get("db") == database_id()]
+        everything = checkpoints()
     except AnchorUnavailable as exc:
         # An anchor that cannot be read cannot vouch for anything.
         return False, f"the anchor is unavailable: {exc}"
+    # Transitions share the store; only checkpoints carry a chain head.
+    entries = [entry for entry in everything if entry.get("db") == database_id() and not entry.get("kind")]
     if not entries:
         return True, "no anchor checkpoints yet"
 
@@ -111,6 +172,7 @@ def verify_against_anchor() -> tuple[bool, str]:
             return False, "the anchor entries are out of order, which is a replayed checkpoint"
         previous_count = count
 
+    replaced = rebuilds()
     with connect() as c:
         rows = {row["id"]: row["row_hash"] for row in c.execute("SELECT id, row_hash FROM audit_log")}
         count = len(rows)
@@ -124,5 +186,7 @@ def verify_against_anchor() -> tuple[bool, str]:
         if last_id and last_id not in rows:
             return False, f"the anchor names row {last_id} and it is missing"
         if last_id and rows.get(last_id) != last_hash:
+            if (last_id, last_hash) in replaced:
+                continue
             return False, f"row {last_id} no longer hashes to the value the anchor recorded"
     return True, f"{len(entries)} anchor checkpoints match"
