@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT,
     row_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS audit_key_tombstones (
+    key_id TEXT PRIMARY KEY,
+    reason TEXT,
+    at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
