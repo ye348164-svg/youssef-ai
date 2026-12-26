@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "feature/**"
+      - "improve/**"
   pull_request:
     branches:
       - main

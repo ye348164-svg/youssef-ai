@@ -25,6 +25,7 @@ from .planner import BasicPlanner
 from .verify import verify_result
 from .policy import DENY, REQUIRE_APPROVAL
 
+MAX_LIST_NAMES = 20
 TOKEN_RE = re.compile(r"\{\{\s*(?:prev|steps?\.(\d+)\.output)\s*\}\}")
 MAX_TOKEN_OUTPUT = 20_000
 
@@ -285,7 +286,15 @@ class Orchestrator:
             if "path" in value and "bytes" in value:
                 return f"{value['path']} ({value['bytes']} بايت)"
             if "count" in value and "entries" in value:
-                return f"{value['count']} عنصر"
+                # A listing is only useful if the user sees the names. The count
+                # alone tells them nothing about what is actually in the folder.
+                entries = [e for e in value["entries"] if isinstance(e, dict)]
+                names = [str(e.get("name")) for e in entries if e.get("name")][:MAX_LIST_NAMES]
+                if not names:
+                    return "المجلد فارغ"
+                listed = "، ".join(names)
+                rest = len(entries) - len(names)
+                return f"{value['count']} عنصر: {listed}" + (f" و{rest} غيرها" if rest > 0 else "")
             if "path" in value:
                 return str(value["path"])
             if "expression" in value:

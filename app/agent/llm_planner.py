@@ -47,6 +47,15 @@ Rules you must follow:
 """
 
 
+def _workspace_root_name() -> str:
+    """The workspace folder's own name, which is never a valid listing path."""
+    from pathlib import Path
+
+    from .. import config
+
+    return Path(str(config.WORKSPACE_DIR)).name or "workspace"
+
+
 class PlanRejected(Exception):
     """Raised when the model's plan does not survive validation."""
 
@@ -123,9 +132,34 @@ class LLMPlanner:
             )
         return lines
 
+    def _few_shot(self) -> list[str]:
+        """Three whole plans, copied from the real tool signatures.
+
+        A small model follows a complete example far better than a rule, and the
+        examples are built from the registry so they cannot drift from what the
+        gate accepts. They show the two things small models get wrong most: an
+        empty args object for a listing, and a write that carries both path and
+        content.
+        """
+        root_name = _workspace_root_name()
+        calc = '{"steps": [{"action": "tool", "tool": "calculator", "args": {"expression": "12*8"}, "description": "احسب الناتج"}, {"action": "answer", "description": "النتيجة: {{prev}}"}]}'
+        listing = '{"steps": [{"action": "tool", "tool": "workspace_list", "args": {}, "description": "اعرض ملفات مساحة العمل"}, {"action": "answer", "description": "النتيجة: {{prev}}"}]}'
+        writing = '{"steps": [{"action": "tool", "tool": "workspace_write", "args": {"path": "note.txt", "content": "مرحبا"}, "description": "اكتب الملف"}, {"action": "answer", "description": "تم إنشاء الملف بعد الموافقة"}]}'
+        return [
+            "",
+            "Complete examples of accepted plans (copy the shape, not the values):",
+            "- arithmetic: " + calc,
+            "- listing files: " + listing,
+            "  For a listing, args is {} on purpose: no path means the workspace root. "
+            "Never put " + root_name + " or \".\" in path, it means a subfolder that does not exist.",
+            "- writing a file: " + writing,
+            "  A write always carries both path and content. An answer step has no tool and no args.",
+        ]
+
     def prompt(self, goal: str, limit: int) -> str:
         lines = [PLANNER_SYSTEM.replace("<<LIMIT>>", str(limit)), "", "Available tools:"]
         lines += self._tool_block()
+        lines += self._few_shot()
         lines += ["", "The request:", goal]
         return "\n".join(lines)
 
@@ -229,8 +263,45 @@ class LLMPlanner:
         args = raw_step.get("args") or {}
         if not isinstance(args, dict):
             raise PlanRejected(f"step {position} has arguments that are not an object")
+        ambiguous = self._ambiguous_root(name, args)
+        if ambiguous:
+            raise PlanRejected(f"step {position}: {ambiguous}")
         try:
             self.registry.get(name).validate_args(args)
         except ToolError as exc:
-            raise PlanRejected(f"step {position} arguments do not match {name}: {exc}") from None
+            raise PlanRejected(
+                f"step {position} arguments do not match {name}: {exc}. {self._accepted(name)}"
+            ) from None
         return PlanStep(index=position, action="tool", tool=name, args=args, description=str(description))
+
+    # --------------------------------------------------------------- refusals
+    def _accepted(self, name: str) -> str:
+        """What this tool will accept, in the words the correction prompt needs."""
+        tool = self.registry.get(name)
+        params = tool.params or {}
+        if not params:
+            return f"{name} takes no arguments: send \"args\": {{}}."
+        listed = ", ".join(f'"{key}" ({description})' for key, description in params.items())
+        return f"{name} accepts exactly these arguments: {listed}."
+
+    def _ambiguous_root(self, name: str, args: dict) -> str | None:
+        """Refuse a listing path that means a subfolder the user never named.
+
+        Small models read "مساحة العمل" (the workspace) and put it in path, which
+        asks for workspace/workspace and fails at execution time with a message
+        the model never sees. Refusing it here keeps the tool untouched and sends
+        the refusal back to the model, which is the only place it can be fixed.
+        """
+        if name != "workspace_list":
+            return None
+        value = args.get("path")
+        if value is None:
+            return None
+        text = str(value).strip().strip("/\\")
+        root_name = _workspace_root_name()
+        if text in {"", ".", root_name}:
+            return (
+                "path on a listing must be a subfolder inside the workspace. To list the workspace root, "
+                "omit path entirely and send \"args\": {}."
+            )
+        return None
