@@ -8,7 +8,7 @@ from pathlib import Path
 from .db import init_db, connect
 from .memory import add_memory, retrieve_memories
 from .llm import chat
-from . import config
+from . import config, llm
 from .agent import approvals as approvals_store
 from .agent.orchestrator import Orchestrator
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
@@ -51,6 +51,12 @@ def home():
 def health():
     return {"status": "ok", "app": "YOUSSEF AI", "provider": config.AI_PROVIDER,
             "cloud_key_configured": bool(config.CLOUD_API_KEY)}
+
+@app.get("/api/runtime/status")
+def runtime_status():
+    """Is the engine the agent needs actually reachable, and which model?"""
+    return llm.runtime_status()
+
 
 @app.get("/api/conversations")
 def conversations():
