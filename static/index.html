@@ -384,6 +384,108 @@ async function restoreConversations(){
 }
 
 /* ------------------------------------------------------------------- chat */
+/* The reply arrives as server-sent events, one frame per saved token. The page
+   renders each token as it lands and keeps the sequence number of the last one,
+   so a stream that drops can be resumed from exactly where it stopped. */
+function parseFrame(frame){
+  let id = null, type = 'message', data = '';
+  frame.split('\n').forEach(line => {
+    if (line.startsWith('id:')) id = Number(line.slice(3).trim());
+    else if (line.startsWith('event:')) type = line.slice(6).trim();
+    else if (line.startsWith('data:')) data += line.slice(5).trim();
+  });
+  if (!data) return null;
+  try { return { id, type, data: JSON.parse(data) }; } catch (e) { return null; }
+}
+async function readStream(response, onEvent){
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;){
+    const step = await reader.read();
+    if (step.done) break;
+    buffer += decoder.decode(step.value, {stream: true});
+    let cut;
+    while ((cut = buffer.indexOf('\n\n')) >= 0){
+      const frame = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      const event = parseFrame(frame);
+      if (event) onEvent(event);
+    }
+  }
+}
+function assistantBubble(){
+  $('chat-empty')?.remove();
+  const el = document.createElement('div');
+  el.className = 'msg assistant';
+  const who = document.createElement('span');
+  who.className = 'who';
+  who.textContent = 'YOUSSEF AI';
+  const body = document.createElement('span');
+  body.className = 'stream-body';
+  body.textContent = '…';           // until the first token lands
+  body.dataset.pending = '1';
+  el.appendChild(who);
+  el.appendChild(body);
+  $('messages').appendChild(el);
+  $('messages').scrollTop = $('messages').scrollHeight;
+  return body;
+}
+function scrollChat(){ $('messages').scrollTop = $('messages').scrollHeight; }
+async function sendStreaming(text){
+  const body = assistantBubble();
+  let wrote = false, ended = false, lastId = 0, cid = state.conversationId;
+  try{
+    const r = await fetch('/api/chat/stream', {method:'POST',
+      headers:{'Content-Type':'application/json','Accept':'text/event-stream'},
+      body: JSON.stringify({message: text, conversation_id: state.conversationId})});
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    await readStream(r, (ev) => {
+      if (ev.id) lastId = ev.id;
+      if (ev.type === 'start'){ if (ev.data.conversation_id) { cid = ev.data.conversation_id; state.conversationId = cid; } }
+      else if (ev.type === 'token'){ wrote = true;
+        if (body.dataset.pending){ body.textContent = ''; delete body.dataset.pending; }
+        if (ev.data.replace) body.textContent = (ev.data.text || '');
+        else body.textContent += (ev.data.text || '');
+        scrollChat(); }
+      else if (ev.type === 'end'){ ended = true; if (ev.data.conversation_id) { cid = ev.data.conversation_id; state.conversationId = cid; } }
+      else if (ev.type === 'partial'){ body.textContent += '\n\n(الرد اتقطع قبل ما يخلص)'; }
+      else if (ev.type === 'error'){ body.textContent += (wrote ? '\n\n' : '') + (ev.data.message || 'حصل خطأ في البث'); }
+    });
+  }catch(err){
+    if (!wrote){ await sendPlain(text, body); return; }
+    body.textContent += '\n\n(انقطع الاتصال بالبث)';
+    if (cid && lastId) await resumeStream(cid, lastId, body);
+  }
+  if (!wrote && !ended) body.textContent = body.textContent || 'مفيش رد وصل.';
+  loadConversations();
+}
+async function resumeStream(cid, after, body){
+  try{
+    const r = await fetch('/api/chat/stream/' + encodeURIComponent(cid) + '?after=' + encodeURIComponent(after),
+      {headers:{'Accept':'text/event-stream'}});
+    if (!r.ok || !r.body) return;
+    await readStream(r, (ev) => {
+      if (ev.type === 'token'){ if (ev.data.replace) body.textContent = (ev.data.text || ''); else body.textContent += (ev.data.text || ''); scrollChat(); }
+      else if (ev.type === 'partial'){ body.textContent += '\n\n(الرد اتقطع قبل ما يخلص)'; }
+      else if (ev.type === 'end'){ scrollChat(); }
+    });
+  }catch(e){ /* the page keeps what it already has */ }
+}
+async function sendPlain(text, body){
+  try{
+    const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({message: text, conversation_id: state.conversationId})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'خطأ في الطلب');
+    state.conversationId = d.conversation_id;
+    body.textContent = d.answer || '';
+    scrollChat();
+  }catch(err){
+    body.textContent = 'تعذر إكمال الطلب: ' + err.message + '\nراجع إعداد النموذج في ملف .env.';
+  }
+}
+
 function bubble(role, text){
   $('chat-empty')?.remove();
   const el = document.createElement('div');
@@ -413,19 +515,11 @@ $('composer').addEventListener('submit', async (e) => {
   if (!text) return;
   bubble('user', text);
   $('prompt').value = ''; $('prompt').style.height = 'auto';
-  $('send').disabled = true; thinking(true);
+  $('send').disabled = true;
   try{
-    const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({message: text, conversation_id: state.conversationId})});
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.detail || 'خطأ في الطلب');
-    state.conversationId = d.conversation_id;
-    thinking(false); bubble('assistant', d.answer);
-    loadConversations();
-  }catch(err){
-    thinking(false);
-    bubble('assistant', 'تعذر إكمال الطلب: ' + err.message + '\nراجع إعداد النموذج في ملف .env.');
+    await sendStreaming(text);
   }finally{
+    thinking(false);
     $('send').disabled = false; $('prompt').focus();
   }
 });
@@ -521,11 +615,11 @@ function tagClass(s){
   if (s === 'completed') return 'done';
   if (s === 'failed' || s === 'rejected') return 'fail';
   if (s === 'canceled' || s === 'interrupted') return 'fail';
-  if (s === 'awaiting_approval' || s === 'running' || s === 'planning') return 'wait';
+  if (s === 'awaiting_approval' || s === 'running' || s === 'planning' || s === 'queued') return 'wait';
   return '';
 }
 const STATUS_AR = {
-  planning: 'تخطيط', running: 'بتشتغل', awaiting_approval: 'مستنية موافقة',
+  queued: 'في الطابور', planning: 'تخطيط', running: 'بتشتغل', awaiting_approval: 'مستنية موافقة',
   completed: 'خلصت', failed: 'فشلت', rejected: 'مرفوضة', canceled: 'ملغية', interrupted: 'متوقفة'
 };
 function statusLabel(s){ return STATUS_AR[s] || s || ''; }
@@ -549,7 +643,7 @@ async function openTask(id){
     const steps = t.steps || [];
     const done = steps.filter(s => s.status === 'done').length;
     const pct = steps.length ? Math.round(done / steps.length * 100) : 0;
-    const canCancel = t.status === 'running' || t.status === 'awaiting_approval';
+    const canCancel = t.status === 'running' || t.status === 'awaiting_approval' || t.status === 'queued';
     const canRetry = t.status === 'failed' || t.status === 'rejected' || t.status === 'canceled';
     const chain = t.retry_of ? `<div class="note">محاولة ${esc(t.attempt || 2)} · بديلة عن المهمة #${esc(t.retry_of)}</div>` : '';
     $('task-detail').innerHTML = `<div class="card pad">
@@ -585,7 +679,7 @@ async function createTask(goal){
   const button = $('task-create');
   const hint = $('task-hint');
   button.disabled = true;
-  hint.textContent = 'بتتخطط وتتنفذ…';
+  hint.textContent = 'بنتسجل المهمة في الطابور…';
   try{
     const r = await fetch('/api/agent/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({goal})});
     const d = await r.json();
@@ -593,11 +687,30 @@ async function createTask(goal){
     $('task-goal').value = '';
     await loadTasks();
     await openTask(d.id);
-    hint.textContent = 'المهمة #' + d.id + ' · ' + statusLabel(d.status);
+    hint.textContent = 'المهمة #' + d.id + ' · ' + statusLabel(d.status) + ' · الـworker بياخدها لوحده';
+    await followTask(d.id);
   }catch(err){
     hint.textContent = 'تعذر إنشاء المهمة: ' + err.message;
   }finally{
     button.disabled = false;
+  }
+}
+/* The task runs in the background, so the page follows it until it rests:
+   done, failed, cancelled, or parked at the approval gate. */
+async function followTask(id){
+  for (let round = 0; round < 150; round++){
+    let t = null;
+    try{ t = await (await fetch('/api/agent/tasks/' + id)).json(); }catch(e){ return; }
+    if (!t || t.detail) return;
+    if (t.status !== 'queued' && t.status !== 'running'){
+      await loadTasks();
+      await openTask(id);
+      const hint = $('task-hint');
+      if (hint) hint.textContent = 'المهمة #' + id + ' · ' + statusLabel(t.status);
+      return;
+    }
+    if (round % 2 === 0){ await loadTasks(); await openTask(id); }
+    await new Promise(resolve => setTimeout(resolve, 600));
   }
 }
 async function cancelTask(id){
