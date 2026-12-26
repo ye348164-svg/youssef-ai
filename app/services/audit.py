@@ -12,6 +12,7 @@ import hashlib
 import json
 import threading
 
+from .. import config
 from ..db import connect
 from .secrets import redact
 
@@ -21,6 +22,36 @@ GENESIS = "genesis"
 # One writer at a time inside this process; BEGIN IMMEDIATE keeps other
 # processes out, so two writers can never chain to the same predecessor.
 _WRITE_LOCK = threading.Lock()
+
+
+class AuditChainError(Exception):
+    """Raised when the log is not a valid chain, so a new row is refused."""
+
+
+def _check_tail(conn) -> None:
+    """Refuse to append to a chain that is already broken.
+
+    Adding a row to a broken chain would hide the break behind a new, valid link.
+    """
+    rows = conn.execute(
+        "SELECT id, prev_hash, row_hash, actor, action, tool, task_id, step_id, "
+        "approval_id, args_hash, decision, outcome, detail "
+        "FROM audit_log ORDER BY id DESC LIMIT 2"
+    ).fetchall()
+    if not rows:
+        return
+    last = rows[0]
+    if not last["row_hash"]:
+        raise AuditChainError(f"audit row {last['id']} has no hash; refusing to append")
+    expected = _row_hash(last["prev_hash"], last["actor"], last["action"], last["tool"], last["task_id"],
+                         last["step_id"], last["approval_id"], last["args_hash"], last["decision"],
+                         last["outcome"], last["detail"])
+    if expected != last["row_hash"]:
+        raise AuditChainError(f"audit row {last['id']} does not match its hash; refusing to append")
+    if len(rows) > 1 and last["prev_hash"] != rows[1]["row_hash"]:
+        raise AuditChainError(
+            f"audit row {last['id']} does not follow row {rows[1]['id']}; refusing to append"
+        )
 
 
 def _row_hash(prev_hash, actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, detail) -> str:
@@ -51,6 +82,7 @@ def record(
         try:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")
+            _check_tail(conn)
             last = conn.execute("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
             prev_hash = (last["row_hash"] if last and last["row_hash"] else GENESIS)
             row_hash = _row_hash(
@@ -63,7 +95,6 @@ def record(
             )
             row_id = cur.lastrowid
             conn.execute("COMMIT")
-            return row_id
         except Exception:
             try:
                 conn.execute("ROLLBACK")
@@ -72,6 +103,14 @@ def record(
             raise
         finally:
             conn.close()
+    if config.AUDIT_ANCHOR_EVERY and row_id % config.AUDIT_ANCHOR_EVERY == 0:
+        try:
+            from . import anchor  # local import: anchor reads this module's table
+
+            anchor.record_checkpoint()
+        except Exception:  # noqa: BLE001 - the log must not fail because of the anchor
+            pass
+    return row_id
 
 
 def backfill() -> int:
