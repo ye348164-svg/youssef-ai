@@ -12,6 +12,7 @@ from . import config
 from .agent import approvals as approvals_store
 from .agent.orchestrator import Orchestrator
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
+from .security import LoopbackOnlyMiddleware
 from .services import audit
 from .tools.executor import ExecutionRequest, ToolExecutor
 from .tools.base import RISK_CONFIRM, ToolError
@@ -25,6 +26,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="YOUSSEF AI", version="0.1.0", lifespan=lifespan)
+# No authentication yet: refuse anything that did not arrive on loopback.
+app.add_middleware(LoopbackOnlyMiddleware)
 BASE = Path(__file__).resolve().parent.parent
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
