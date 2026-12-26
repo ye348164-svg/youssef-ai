@@ -2,34 +2,25 @@
 
 Every decision the executor and the approval gate make is written here. There is
 no update or delete path on purpose: the log is the record of what happened.
+
+Writes are serialised and each row is chained to the row before it, so the log is
+one straight line: a reader can tell that no row was inserted, removed or edited
+after the fact.
 """
 
 import hashlib
 import json
-import re
+import threading
 
 from ..db import connect
+from .secrets import redact
 
 MAX_DETAIL = 500
-# Anything that looks like a credential is masked before it reaches the log.
-_SECRET_PATTERNS = [
-    re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{8,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{8,}"),
-    re.compile(r"AKIA[0-9A-Z]{8,}"),
-    re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}"),
-    re.compile(r"(?i)(?:api[_-]?key|token|password|secret)\s*[=:]\s*\S+"),
-]
+GENESIS = "genesis"
 
-
-def redact(text):
-    """Mask anything that looks like a secret before it is stored."""
-    if text is None:
-        return None
-    cleaned = str(text)
-    for pattern in _SECRET_PATTERNS:
-        cleaned = pattern.sub("***", cleaned)
-    return cleaned
+# One writer at a time inside this process; BEGIN IMMEDIATE keeps other
+# processes out, so two writers can never chain to the same predecessor.
+_WRITE_LOCK = threading.Lock()
 
 
 def _row_hash(prev_hash, actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, detail) -> str:
@@ -55,16 +46,71 @@ def record(
     detail: str | None = None,
 ) -> int:
     text = redact((detail or "")[:MAX_DETAIL]) or None
-    with connect() as c:
-        last = c.execute("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
-        prev_hash = (last["row_hash"] if last and last["row_hash"] else "genesis")
-        row_hash = _row_hash(prev_hash, actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, text)
-        cur = c.execute(
-            "INSERT INTO audit_log(actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, detail, prev_hash, row_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, text, prev_hash, row_hash),
-        )
-        return cur.lastrowid
+    with _WRITE_LOCK:
+        conn = connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            last = conn.execute("SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+            prev_hash = (last["row_hash"] if last and last["row_hash"] else GENESIS)
+            row_hash = _row_hash(
+                prev_hash, actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, text
+            )
+            cur = conn.execute(
+                "INSERT INTO audit_log(actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, detail, prev_hash, row_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (actor, action, tool, task_id, step_id, approval_id, args_hash, decision, outcome, text, prev_hash, row_hash),
+            )
+            row_id = cur.lastrowid
+            conn.execute("COMMIT")
+            return row_id
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001 - a failed rollback must not hide the error
+                pass
+            raise
+        finally:
+            conn.close()
+
+
+def backfill() -> int:
+    """Give rows written before the chain existed their place in it.
+
+    Only rows without a hash are filled. A row that already has one is never
+    rewritten: repairing an edited row here would hide the edit the chain exists
+    to expose.
+    """
+    filled = 0
+    with _WRITE_LOCK:
+        conn = connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+            prev = GENESIS
+            for row in rows:
+                expected = _row_hash(
+                    prev, row["actor"], row["action"], row["tool"], row["task_id"], row["step_id"],
+                    row["approval_id"], row["args_hash"], row["decision"], row["outcome"], row["detail"],
+                )
+                if not row["row_hash"]:
+                    conn.execute(
+                        "UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?",
+                        (prev, expected, row["id"]),
+                    )
+                    filled += 1
+                prev = expected
+            conn.execute("COMMIT")
+            return filled
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        finally:
+            conn.close()
 
 
 def list_entries(limit: int = 50, tool: str | None = None, decision: str | None = None) -> list[dict]:
@@ -86,31 +132,33 @@ def list_entries(limit: int = 50, tool: str | None = None, decision: str | None 
     return [dict(row) for row in rows]
 
 
-def verify_chain(limit: int = 500):
-    """Recompute every row's hash against the link it stored.
+def verify_chain(limit: int | None = None):
+    """Recompute the whole chain and require it to be one straight line.
 
-    Each row records the hash of the row it was chained to. Verification checks
-    that the row's content still hashes to its stored value, so an edit is
-    detectable. Two writers can chain to the same predecessor, which forks the
-    chain: that is a known limit of a hash-linked log with concurrent writers,
-    and it is why the check follows each row's own link rather than one linear
-    spine.
+    Every row must hash to its stored value and must name the hash of the row
+    immediately before it. A fork, an insertion, a deletion or an edit all break
+    one of those two rules.
     """
     with connect() as c:
-        rows = c.execute("SELECT * FROM audit_log ORDER BY id ASC LIMIT ?", (limit,)).fetchall()
-    known = {"genesis"}
+        if limit is None:
+            rows = c.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+        else:
+            rows = c.execute("SELECT * FROM audit_log ORDER BY id ASC LIMIT ?", (int(limit),)).fetchall()
+    prev = GENESIS
+    previous_id = None
     for row in rows:
-        if row["row_hash"] is None:
+        if not row["row_hash"]:
             return False, f"audit row {row['id']} has no hash"
         expected = _row_hash(
-            row["prev_hash"], row["actor"], row["action"], row["tool"], row["task_id"], row["step_id"],
+            prev, row["actor"], row["action"], row["tool"], row["task_id"], row["step_id"],
             row["approval_id"], row["args_hash"], row["decision"], row["outcome"], row["detail"],
         )
         if row["row_hash"] != expected:
-            return False, f"audit row {row['id']} does not match its hash"
-        if row["prev_hash"] not in known:
-            return False, f"audit row {row['id']} links to a row that is not in the log"
-        known.add(row["row_hash"])
+            return False, f"audit row {row['id']} does not match its own hash"
+        if row["prev_hash"] != prev:
+            return False, f"audit row {row['id']} does not follow row {previous_id}"
+        prev = row["row_hash"]
+        previous_id = row["id"]
     return True, f"{len(rows)} audit rows verified"
 
 
