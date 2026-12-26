@@ -44,6 +44,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT,
     row_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS audit_freeze (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    holder TEXT NOT NULL,
+    fence INTEGER NOT NULL,
+    pid INTEGER,
+    host TEXT,
+    started_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_recovery (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reason TEXT NOT NULL,
+    fence INTEGER,
+    at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    cleared_at TEXT
+);
 CREATE TABLE IF NOT EXISTS audit_key_tombstones (
     key_id TEXT PRIMARY KEY,
     reason TEXT,
