@@ -11,6 +11,9 @@ from .llm import chat
 from . import config
 from .agent import approvals as approvals_store
 from .agent.orchestrator import Orchestrator
+from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
+from .services import audit
+from .tools.executor import ExecutionRequest, ToolExecutor
 from .tools.base import RISK_CONFIRM, ToolError
 from .tools.registry import build_default_registry
 
@@ -101,7 +104,8 @@ def delete_memory(memory_id: int):
 # ---------------------------------------------------------------------------
 
 TOOL_REGISTRY = build_default_registry()
-ORCHESTRATOR = Orchestrator(TOOL_REGISTRY)
+TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY)
+ORCHESTRATOR = Orchestrator(TOOL_REGISTRY, executor=TOOL_EXECUTOR)
 
 
 class AgentRunInput(BaseModel):
@@ -125,25 +129,19 @@ def list_tools():
 
 @app.post("/api/tools/{tool_name}/run")
 def run_tool(tool_name: str, body: ToolRunInput):
-    try:
-        tool = TOOL_REGISTRY.get(tool_name)
-    except ToolError:
-        raise HTTPException(404, f"أداة غير معروفة: {tool_name}")
-    if tool.risk == RISK_CONFIRM:
-        approval = approvals_store.create(
-            None, None, tool_name, body.args, reason=f"تشغيل مباشر لأداة {tool_name}"
-        )
+    result = TOOL_EXECUTOR.execute(ExecutionRequest(tool=tool_name, args=body.args, actor="api"))
+    if result.decision == REQUIRE_APPROVAL and result.approval is not None:
         return JSONResponse(
             status_code=409,
             content={
                 "detail": "الأداة دي محتاجة موافقة بشرية قبل ما تنفذ.",
-                "approval": approval,
+                "approval": result.approval,
             },
         )
-    result = tool.run(body.args)
     if not result.ok:
-        raise HTTPException(400, result.error or "فشل تنفيذ الأداة")
-    return {"tool": tool_name, "ok": True, "output": result.output}
+        status = 404 if (result.error or "").startswith("unknown tool") else 400
+        raise HTTPException(status, result.error or "فشل تنفيذ الأداة")
+    return {"tool": tool_name, "ok": True, "decision": result.decision, "output": result.output}
 
 
 @app.get("/api/approvals")
@@ -167,14 +165,20 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
     executed = None
     task = None
     if updated["task_id"] is None:
-        try:
-            tool = TOOL_REGISTRY.get(updated["tool"])
-        except ToolError:
-            tool = None
-        if tool is not None:
-            executed = tool.run(updated["args"] or {}).to_dict()
+        outcome = TOOL_EXECUTOR.execute(
+            ExecutionRequest(
+                tool=updated["tool"],
+                args=updated["args"] or {},
+                approval_id=updated["id"],
+                actor=f"api:{body.decided_by}",
+            )
+        )
+        executed = outcome.to_dict()
+        # Re-read so the response shows the approval as it now is (consumed).
+        updated = approvals_store.get(approval_id) or updated
     else:
         task = ORCHESTRATOR.resume(updated["task_id"])
+        updated = approvals_store.get(approval_id) or updated
     return {"approval": updated, "executed": executed, "task": task}
 
 
@@ -221,3 +225,9 @@ def agent_resume(task_id: int):
     if task["status"] not in ("running", "awaiting_approval"):
         raise HTTPException(409, f"حالة المهمة {task['status']} ومش ممكن تكمل")
     return ORCHESTRATOR.resume(task_id)
+
+
+@app.get("/api/audit")
+def list_audit(limit: int = 50, tool: str | None = None, decision: str | None = None):
+    entries = audit.list_entries(limit=limit, tool=tool, decision=decision)
+    return {"count": len(entries), "entries": entries}
