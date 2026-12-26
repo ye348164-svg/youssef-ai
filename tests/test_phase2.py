@@ -64,7 +64,8 @@ def test_workspace_write_waits_for_approval(client):
 def test_workspace_refuses_path_traversal(client):
     response = _run_tool(client, "workspace_read", {"path": "../../etc/passwd"})
     assert response.status_code == 400
-    assert "escapes the workspace" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "escapes the workspace" in detail or "parent directory references" in detail
 
 
 def test_workspace_refuses_absolute_path(client):
