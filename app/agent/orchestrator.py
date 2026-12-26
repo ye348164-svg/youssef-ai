@@ -14,10 +14,11 @@ import re
 from .. import config
 from ..db import connect
 from ..memory import add_memory
-from ..tools.base import RISK_CONFIRM, ToolError
+from ..tools.executor import ExecutionRequest, ToolExecutor
 from ..tools.registry import build_default_registry
 from . import approvals as approvals_store
 from .planner import BasicPlanner
+from .policy import DENY, REQUIRE_APPROVAL
 
 TOKEN_RE = re.compile(r"\{\{\s*(?:prev|steps?\.(\d+)\.output)\s*\}\}")
 MAX_TOKEN_OUTPUT = 20_000
@@ -30,9 +31,12 @@ REJECTED = "rejected"
 
 
 class Orchestrator:
-    def __init__(self, registry=None, planner=None):
+    def __init__(self, registry=None, planner=None, executor=None):
         self.registry = registry if registry is not None else build_default_registry()
         self.planner = planner if planner is not None else BasicPlanner()
+        # The orchestrator never runs a tool itself: every call goes through the
+        # executor, which enforces policy and the approval gate.
+        self.executor = executor if executor is not None else ToolExecutor(self.registry)
 
     # ------------------------------------------------------------------ tasks
     def run(self, goal: str, max_steps: int | None = None) -> dict:
@@ -112,6 +116,7 @@ class Orchestrator:
                 continue
 
             approved_args = None
+            approval_id = None
             if step["status"] == "awaiting_approval":
                 approval = approvals_store.for_step(step["id"])
                 if approval is None or approval["status"] == approvals_store.PENDING:
@@ -121,6 +126,7 @@ class Orchestrator:
                     self._set_step(step["id"], "rejected", error=reason)
                     self._finish(task_id, REJECTED, error=reason)
                     return self.get_task(task_id)
+                approval_id = approval["id"]
                 if isinstance(approval.get("args"), dict):
                     approved_args = approval["args"]
 
@@ -131,33 +137,35 @@ class Orchestrator:
                 continue
 
             tool_name = step["tool"] or ""
-            try:
-                tool = self.registry.get(tool_name)
-            except ToolError as exc:
-                self._set_step(step["id"], "failed", error=str(exc))
-                self._finish(task_id, FAILED, error=str(exc))
-                return self.get_task(task_id)
-
             raw_args = approved_args if approved_args is not None else (step["args"] or {})
             args = {
                 key: (self._fill(value, outputs) if isinstance(value, str) else value)
                 for key, value in raw_args.items()
             }
 
-            if tool.risk == RISK_CONFIRM and approved_args is None:
-                if approvals_store.for_step(step["id"]) is None:
-                    approvals_store.create(
-                        task_id, step["id"], tool_name, args, reason=step["description"] or ""
-                    )
+            result = self.executor.execute(
+                ExecutionRequest(
+                    tool=tool_name,
+                    args=args,
+                    approval_id=approval_id,
+                    task_id=task_id,
+                    step_id=step["id"],
+                    actor="agent",
+                )
+            )
+
+            if result.decision == REQUIRE_APPROVAL and result.approval is not None:
                 self._set_step(step["id"], "awaiting_approval")
                 self._set_status(task_id, AWAITING)
                 return self.get_task(task_id)
 
-            result = tool.run(args)
             if not result.ok:
-                self._set_step(step["id"], "failed", error=result.error)
-                self._finish(task_id, FAILED, error=result.error)
+                # Fail closed: the task stops here, nothing continues after it.
+                message = result.error or "tool failed"
+                self._set_step(step["id"], "failed", error=message)
+                self._finish(task_id, FAILED, error=message)
                 return self.get_task(task_id)
+
             self._set_step(step["id"], "done", output=result.output)
             outputs[step["step_index"]] = result.output
 
