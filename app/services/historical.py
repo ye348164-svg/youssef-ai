@@ -96,15 +96,45 @@ def backup_before_migration() -> str:
     return str(target)
 
 
-def migrate_plaintext(batch: int = 200) -> dict:
+def _head() -> tuple[int, str | None]:
+    with connect() as c:
+        row = c.execute("SELECT id, row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    return (row["id"], row["row_hash"]) if row else (0, None)
+
+
+def _has_plaintext() -> bool:
+    with connect() as c:
+        row = c.execute(
+            "SELECT id FROM audit_log WHERE detail IS NOT NULL AND detail != '' AND detail NOT LIKE 'enc:v1:%' LIMIT 1"
+        ).fetchone()
+    return row is not None
+
+
+def migrate_plaintext(batch: int = 200, operator: str = "maintenance") -> dict:
     """Seal details that are still plaintext, in resumable stages.
 
-    Each stage seals a batch, rebuilds the chain, and anchors the result, so an
-    interrupted migration can be resumed and every step is recorded.
+    Re-sealing changes a row's hash, so the chain is rebuilt and every older
+    checkpoint stops matching. That is recorded as a signed rebuild in the
+    anchor before the first row is touched and confirmed when the last stage is
+    done, so an older checkpoint is explained rather than unexplained. A crash
+    mid-run leaves the rebuild record in place and the migration resumable.
     """
     from . import audit as audit_module
 
-    backup_before_migration()
+    backup = backup_before_migration()
+    if not _has_plaintext():
+        return {"sealed": 0, "backup": backup}
+
+    old_id, old_hash = _head()
+    anchor.record_transition(
+        "chain_rebuild",
+        {
+            "old_last_id": old_id,
+            "old_last_hash": old_hash,
+            "reason": "plaintext details re-sealed",
+            "operator": operator,
+        },
+    )
     sealed = 0
     while True:
         with connect() as c:
@@ -125,19 +155,155 @@ def migrate_plaintext(batch: int = 200) -> dict:
         if not rows:
             break
         rebuild_chain()
-        anchor.record_checkpoint()
-    return {"sealed": sealed}
+
+    new_id, new_hash = _head()
+    anchor.record_transition(
+        "chain_rebuild_done",
+        {
+            "old_last_id": old_id,
+            "old_last_hash": old_hash,
+            "new_last_id": new_id,
+            "new_last_hash": new_hash,
+            "sealed": sealed,
+            "operator": operator,
+        },
+    )
+    anchor.record_checkpoint()
+    return {"sealed": sealed, "backup": backup}
 
 
-def erase(audit_id: int, reason: str = "redaction") -> dict:
-    """Redact one record by destroying its key. The row and its hash stay put."""
+def _erasure_fields(row, key_id, digest, reason, authorization, operator) -> dict:
+    return {
+        "row_id": row["id"],
+        "key_id": key_id,
+        "ciphertext_sha256": digest,
+        "reason": reason,
+        "authorization": authorization,
+        "operator": operator,
+    }
+
+
+def pending_erasures() -> list[dict]:
+    """Erasures that were begun and never confirmed, read from the anchor.
+
+    The intent is written before any key is destroyed, so an interrupted
+    redaction leaves a record in the anchor instead of a silently half-done
+    state. Until it is confirmed, the application must not serve.
+    """
+    intents = anchor.transitions("erasure_intent")
+    confirmed = {entry.get("intent_seq") for entry in anchor.transitions("erasure_confirmation")}
+    return [entry for entry in intents if entry.get("seq") not in confirmed]
+
+
+def erase(
+    audit_id: int,
+    reason: str = "redaction",
+    authorization: str = "",
+    credential: str | None = None,
+    operator: str = "maintenance",
+) -> dict:
+    """Redact one record by destroying its key, in two signed phases.
+
+    1. The credential is checked and the chain and the anchor are verified, so a
+       redaction never starts on a history that does not add up.
+    2. Writers are frozen, and an erasure intent is signed into the anchor with
+       the operator, the reason, the record and the key.
+    3. The key is destroyed.
+    4. A signed confirmation is written, naming the intent it completes.
+    5. Writes resume, and the erasure is recorded in the log itself so it is
+       reviewable there too.
+
+    A crash between 3 and 4 leaves the intent in the anchor and the key gone, and
+    resume_erasures completes it. A crash between 2 and 3 leaves the intent and a
+    key that still works, and the same recovery destroys it. The row and its hash
+    are never touched, so the chain needs no rebuild.
+    """
+    from . import audit as audit_module
+
+    if not authorization:
+        raise keyvault.KeyError_("a redaction needs an authorization reference")
+    keyvault.check_destroy_credential(credential)
+    ok, detail = audit_module.verify_chain()
+    if not ok:
+        raise keyvault.KeyError_(f"refusing to redact a broken chain: {detail}")
+    ok, detail = anchor.verify_against_anchor()
+    if not ok:
+        raise keyvault.KeyError_(f"refusing to redact while the anchor disagrees: {detail}")
+
     with connect() as c:
         row = c.execute("SELECT id, detail FROM audit_log WHERE id=?", (audit_id,)).fetchone()
     if row is None:
         raise keyvault.KeyError_(f"no audit row {audit_id}")
-    key_id = envelope.key_id_of(row["detail"] or "")
+    sealed = row["detail"] or ""
+    key_id = envelope.key_id_of(sealed)
     if key_id is None:
         raise keyvault.KeyError_("this record is not encrypted, so it has no key to destroy")
-    keyvault.destroy_key(key_id, reason)
+    digest = hashlib.sha256(sealed.encode("utf-8")).hexdigest()
+    fields = _erasure_fields(row, key_id, digest, reason, authorization, operator)
+
+    with audit_module.freeze_writes():
+        intent = anchor.record_transition("erasure_intent", fields)
+        if not keyvault.destroy_key(key_id, reason, credential=credential):
+            raise keyvault.KeyError_(f"the key for row {audit_id} was not in the key store")
+        confirmation = anchor.record_transition(
+            "erasure_confirmation",
+            {**fields, "intent_seq": intent["seq"], "state": "erased"},
+        )
+        anchor.record_checkpoint()
+
+    # Writes resume only now, and the erasure itself is reviewable in the log.
+    log_row = audit_module.record(
+        "audit.erased",
+        actor=operator,
+        decision="erased",
+        detail=f"row {audit_id} erased by destroying its key: {reason} ({authorization})",
+    )
     anchor.record_checkpoint()
-    return {"id": audit_id, "key_id": key_id, "erased": True}
+    return {
+        "id": audit_id,
+        "key_id": key_id,
+        "erased": True,
+        "intent_seq": intent["seq"],
+        "confirmation_seq": confirmation["seq"],
+        "audit_row": log_row,
+    }
+
+
+def resume_erasures(credential: str | None = None, operator: str = "maintenance") -> list[dict]:
+    """Finish erasures that an interrupted run left half-done.
+
+    Each pending intent is completed the same way a fresh erasure is: freeze,
+    destroy the key if it is still there, sign the confirmation, checkpoint, then
+    record it in the log.
+    """
+    from . import audit as audit_module
+
+    keyvault.check_destroy_credential(credential)
+    done = []
+    for intent in pending_erasures():
+        with audit_module.freeze_writes():
+            keyvault.destroy_key(intent["key_id"], intent.get("reason", "redaction"), credential=credential)
+            confirmation = anchor.record_transition(
+                "erasure_confirmation",
+                {
+                    "row_id": intent.get("row_id"),
+                    "key_id": intent.get("key_id"),
+                    "ciphertext_sha256": intent.get("ciphertext_sha256"),
+                    "reason": intent.get("reason"),
+                    "authorization": intent.get("authorization"),
+                    "operator": operator,
+                    "intent_seq": intent["seq"],
+                    "state": "erased",
+                },
+            )
+            anchor.record_checkpoint()
+        log_row = audit_module.record(
+            "audit.erased",
+            actor=operator,
+            decision="erased",
+            detail=f"row {intent.get('row_id')} erased by resuming an interrupted redaction",
+        )
+        done.append({"intent_seq": intent["seq"], "confirmation_seq": confirmation["seq"], "audit_row": log_row})
+    if done:
+        anchor.record_checkpoint()
+    return done
