@@ -44,8 +44,20 @@ AUDIT_ANCHOR_PATH = os.getenv("AUDIT_ANCHOR_PATH", "data/audit_anchor.jsonl")
 # "file" keeps the anchor on this machine; "http" sends it to a store the
 # operator controls, which is what makes a rewritten database visible.
 ANCHOR_PROVIDER = os.getenv("ANCHOR_PROVIDER", "file")
+# Fail the audit write when its checkpoint cannot be anchored.
+ANCHOR_FAIL_CLOSED = os.getenv("ANCHOR_FAIL_CLOSED", "1").strip() not in {"0", "false", "no"}
+# Key used to sign checkpoints. A remote store is useless without it.
+ANCHOR_SIGNING_KEY = os.getenv("ANCHOR_SIGNING_KEY", "")
 ANCHOR_URL = os.getenv("ANCHOR_URL", "")
 ANCHOR_TOKEN = os.getenv("ANCHOR_TOKEN", "")
+# S3 anchor settings. Credentials are never stored here: they come from the AWS
+# environment or an instance role, and the bucket lives in a separate account.
+ANCHOR_S3_BUCKET = os.getenv("ANCHOR_S3_BUCKET", "")
+ANCHOR_S3_PREFIX = os.getenv("ANCHOR_S3_PREFIX", "youssef-ai/anchor/")
+ANCHOR_S3_ENDPOINT = os.getenv("ANCHOR_S3_ENDPOINT", "")
+# Object Lock retention. Start with GOVERNANCE; COMPLIANCE cannot be undone.
+ANCHOR_S3_LOCK_MODE = os.getenv("ANCHOR_S3_LOCK_MODE", "GOVERNANCE")
+ANCHOR_S3_RETENTION_DAYS = _int_env("ANCHOR_S3_RETENTION_DAYS", 30)
 AUDIT_ANCHOR_EVERY = _int_env("AUDIT_ANCHOR_EVERY", 25)
 MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
