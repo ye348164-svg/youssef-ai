@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT,
     row_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_leases (
     task_id INTEGER PRIMARY KEY,
     owner TEXT NOT NULL,
@@ -96,6 +100,29 @@ def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
     existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
     if column not in existing:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
+
+def ensure_database_id() -> str:
+    """A stable identity for this database.
+
+    A file path changes when the database is moved or copied, so it cannot name
+    an anchor's owner. A value written once inside the database does.
+    """
+    import uuid
+
+    with connect() as c:
+        row = c.execute("SELECT value FROM meta WHERE key='database_id'").fetchone()
+        if row:
+            return row["value"]
+        value = uuid.uuid4().hex
+        c.execute("INSERT INTO meta(key, value) VALUES ('database_id', ?)", (value,))
+        return value
+
+
+def database_id() -> str:
+    with connect() as c:
+        row = c.execute("SELECT value FROM meta WHERE key='database_id'").fetchone()
+    return row["value"] if row else ""
 
 
 def _backfill_approval_hashes() -> int:
@@ -162,6 +189,7 @@ def init_db():
 
     audit.backfill()
     _backfill_approval_hashes()
+    ensure_database_id()
     from .agent import recovery  # local import: recovery reads these tables
 
     recovery.reconcile()
