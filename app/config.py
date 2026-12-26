@@ -60,6 +60,14 @@ AUDIT_FREEZE_TTL_SECONDS = _int_env("AUDIT_FREEZE_TTL_SECONDS", 120)
 # local model and validates its answer. The LLM planner never falls back
 # silently: a model that cannot answer fails the task.
 AGENT_PLANNER = os.getenv("AGENT_PLANNER", "basic").strip().lower()
+# Reaching the server from another device needs a pairing token first. Loopback
+# stays the default: LAN mode refuses to start without a token.
+AUTH_MODE = os.getenv("AUTH_MODE", "loopback").strip().lower()
+AUTH_TOKEN = os.getenv("AUTH_TOKEN", "")
+AUTH_SESSION_SECRET = os.getenv("AUTH_SESSION_SECRET", "")
+AUTH_SESSION_HOURS = _int_env("AUTH_SESSION_HOURS", 720)
+AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip() in {"1", "true", "yes"}
+
 AUDIT_LOCK_PATH = os.getenv("AUDIT_LOCK_PATH", "")
 AUDIT_KEK = os.getenv("AUDIT_KEK", "")
 AUDIT_KEK_KMS_KEY_ID = os.getenv("AUDIT_KEK_KMS_KEY_ID", "")
