@@ -359,7 +359,7 @@ async function openConversation(id){
     if (!msgs.length){
       box.innerHTML = '<div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
     } else {
-      msgs.forEach(m => bubble(m.role, m.content));
+      msgs.forEach(m => bubble(m.role, m.content, m.provider, m.model));
     }
     loadConversations();
   }catch{}
@@ -490,11 +490,14 @@ async function sendPlain(text, body){
   }
 }
 
-function bubble(role, text){
+function bubble(role, text, provider, model){
   $('chat-empty')?.remove();
   const el = document.createElement('div');
   el.className = 'msg ' + role;
-  const who = role === 'user' ? 'أنت' : 'YOUSSEF AI';
+  // A saved reply remembers which provider produced it, so a conversation
+  // reloaded tomorrow still names the engine instead of going quiet.
+  const via = (role !== 'user' && provider) ? ' · عبر ' + provider + (model ? ' (' + model + ')' : '') : '';
+  const who = role === 'user' ? 'أنت' : 'YOUSSEF AI' + via;
   const stamp = state.showTime ? ' · ' + new Date().toLocaleTimeString('ar-EG', {hour:'2-digit',minute:'2-digit'}) : '';
   el.innerHTML = `<span class="who">${who}${stamp}</span>${esc(text)}`;
   $('messages').appendChild(el);

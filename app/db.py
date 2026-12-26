@@ -231,6 +231,8 @@ def init_db():
             conversation_id INTEGER NOT NULL,
             role TEXT NOT NULL,
             content TEXT NOT NULL,
+            provider TEXT,
+            model TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(conversation_id) REFERENCES conversations(id)
         );
@@ -260,6 +262,12 @@ def init_db():
         ''')
         # Phase 2 tables. Additive only: the Phase 1 tables above are untouched.
         c.executescript(AGENT_SCHEMA)
+        # Which provider produced a reply is part of the record, not only part of
+        # the live answer: a reloaded conversation must still say who answered.
+        # A database written before these columns existed keeps every row, with
+        # an empty provider, which reads as "not recorded".
+        _ensure_column(c, "messages", "provider", "provider TEXT")
+        _ensure_column(c, "messages", "model", "model TEXT")
         _ensure_column(c, "memories", "kind", "kind TEXT NOT NULL DEFAULT 'note'")
         _ensure_column(c, "memories", "tags", "tags TEXT NOT NULL DEFAULT ''")
         # Phase 3 (MVP): the folded form of a memory, for duplicate detection,

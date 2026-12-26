@@ -58,6 +58,11 @@ def _ollama_base() -> str:
     return (config.OLLAMA_BASE_URL or "").rstrip("/")
 
 
+def model_for(name: str) -> str | None:
+    """The model a provider would run, as configured. None for the built-in one."""
+    return providers.model_for(name)
+
+
 def status(timeout: float = 5.0) -> dict:
     """Is the local engine reachable, and which models does it have?"""
     state = providers.health(providers.OLLAMA, timeout=timeout)

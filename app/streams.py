@@ -252,12 +252,18 @@ def open_turn(conversation_id: int | None, message: str) -> tuple[int, list[dict
     return int(cid), messages
 
 
-def save_answer(conversation_id: int, answer: str) -> None:
-    """The finished answer joins the conversation history, as the plain endpoint does."""
+def save_answer(conversation_id: int, answer: str, provider: str | None = None,
+                model: str | None = None) -> None:
+    """The finished answer joins the conversation history, as the plain endpoint does.
+
+    The provider and the model are saved with it: a reply that is reloaded later
+    must still say which engine produced it, not only the reply on screen now.
+    """
     with connect() as c:
         c.execute(
-            "INSERT INTO messages(conversation_id, role, content) VALUES (?, 'assistant', ?)",
-            (conversation_id, answer),
+            "INSERT INTO messages(conversation_id, role, content, provider, model) "
+            "VALUES (?, 'assistant', ?, ?, ?)",
+            (conversation_id, answer, provider, model),
         )
 
 
@@ -286,12 +292,16 @@ async def stream_reply(
     when a test says it does.
     """
     # Which provider produced this reply. A fallback that is not shown is a
-    # silent one, so the name travels with the end event.
-    answered = {"provider": None}
+    # silent one, so the name travels with the end event and is saved with the
+    # reply.
+    answered = {"provider": None, "model": None}
+
+    def _note_provider(name: str) -> None:
+        answered["provider"] = name
+        answered["model"] = llm.model_for(name)
+
     provider_stream = provider_stream or (
-        lambda messages: llm.chat_stream(
-            messages, on_answer=lambda name: answered.__setitem__("provider", name)
-        )
+        lambda messages: llm.chat_stream(messages, on_answer=_note_provider)
     )
     delay = config.STREAM_TOKEN_DELAY_MS / 1000.0 if delay_seconds is None else delay_seconds
     cid, messages = open_turn(conversation_id, message)
@@ -407,12 +417,17 @@ async def stream_reply(
         return
 
     try:
-        event = append_event(cid, reply_id, END, {"content": sent, "provider": answered["provider"]})
+        event = append_event(
+            cid,
+            reply_id,
+            END,
+            {"content": sent, "provider": answered["provider"], "model": answered["model"]},
+        )
     except StreamError as exc:
         finish_reply(reply_id, ERROR, sent, str(exc))
         return
     finish_reply(reply_id, COMPLETE, sent)
-    save_answer(cid, sent)
+    save_answer(cid, sent, provider=answered["provider"], model=answered["model"])
     yield format_event(event)
 
 

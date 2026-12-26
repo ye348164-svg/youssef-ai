@@ -211,8 +211,14 @@ def conversations():
 
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: int):
+    # The provider travels with a saved reply: a conversation reloaded tomorrow
+    # must say which engine answered, not only a reply that is still on screen.
     with connect() as c:
-        rows = c.execute("SELECT role, content, created_at FROM messages WHERE conversation_id=? ORDER BY id", (conversation_id,)).fetchall()
+        rows = c.execute(
+            "SELECT role, content, provider, model, created_at FROM messages "
+            "WHERE conversation_id=? ORDER BY id",
+            (conversation_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 @app.post("/api/chat")
@@ -244,7 +250,11 @@ async def send_chat(body: ChatInput):
         raise HTTPException(503, "تعذر الوصول إلى نموذج الذكاء الاصطناعي. راجع إعداد المزود في ملف .env.")
     answer = result.text
     with connect() as c:
-        c.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, 'assistant', ?)", (cid, answer))
+        c.execute(
+            "INSERT INTO messages(conversation_id, role, content, provider, model) "
+            "VALUES (?, 'assistant', ?, ?, ?)",
+            (cid, answer, result.provider, result.model),
+        )
     # Which provider answered is part of the answer: a fallback must be visible.
     return {
         "conversation_id": cid,
