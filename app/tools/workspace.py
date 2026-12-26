@@ -199,6 +199,14 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     part_relative = f"{relative}.{part_suffix}.part"
     part_target = target.with_name(f"{target.name}.{part_suffix}.part")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+
+    def _discard_part() -> None:
+        """Remove the temporary file, whatever went wrong after it was created."""
+        try:
+            part_target.unlink()
+        except OSError:
+            pass
+
     try:
         fd = _open_file(workspace_root(), part_relative, part_target, flags, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -207,11 +215,13 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
             os.fsync(handle.fileno())
         os.replace(part_target, target)
     except OSError as exc:
-        try:
-            part_target.unlink()
-        except OSError:
-            pass
+        _discard_part()
         raise ToolError(f"file could not be written safely: {exc.strerror or exc}") from None
+    except BaseException:
+        # A write that fails for any other reason must not leave its temporary
+        # file behind either, and must not touch the file it was replacing.
+        _discard_part()
+        raise
     return {
         "path": str(target.relative_to(workspace_root())).replace("\\", "/"),
         "bytes": len(content.encode("utf-8")),
