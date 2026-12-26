@@ -48,8 +48,10 @@ ANCHOR_PROVIDER = os.getenv("ANCHOR_PROVIDER", "file")
 AUDIT_ENCRYPTION = os.getenv("AUDIT_ENCRYPTION", "off").strip().lower() in {"on", "1", "true", "yes"}
 AUDIT_KEY_DB_PATH = os.getenv("AUDIT_KEY_DB_PATH", "data/audit_keys.db")
 AUDIT_KEK_PROVIDER = os.getenv("AUDIT_KEK_PROVIDER", "env")
-# Destruction is a separate capability: the serving process must not hold it.
-AUDIT_ALLOW_DESTROY = os.getenv("AUDIT_ALLOW_DESTROY", "0").strip() in {"1", "true", "yes"}
+# Destruction is a separate capability with its own credential. The process that
+# serves traffic holds the KEK and can encrypt and decrypt, but it is never given
+# the destroy credential, so it cannot erase a record even if it is asked to.
+AUDIT_DESTROY_CREDENTIAL = os.getenv("AUDIT_DESTROY_CREDENTIAL", "")
 AUDIT_KEK = os.getenv("AUDIT_KEK", "")
 AUDIT_KEK_KMS_KEY_ID = os.getenv("AUDIT_KEK_KMS_KEY_ID", "")
 AUDIT_KEK_KMS_ENDPOINT = os.getenv("AUDIT_KEK_KMS_ENDPOINT", "")
