@@ -82,6 +82,32 @@ def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
+def _backfill_approval_hashes() -> int:
+    """Give approvals written before the fingerprint existed their real hash.
+
+    Without this an old approval looks approved but can never be consumed,
+    because its stored fingerprint is empty and the claim compares it with a
+    freshly computed one. The hash is computed from the approval's own stored
+    tool and arguments, so an old approval still authorises exactly what it was
+    granted for — and nothing else.
+    """
+    import json
+
+    from .agent.approvals import args_hash  # local import: approvals reads this module
+
+    fixed = 0
+    with connect() as c:
+        rows = c.execute("SELECT id, tool, args FROM approvals WHERE args_hash IS NULL OR args_hash=''").fetchall()
+        for row in rows:
+            try:
+                stored = json.loads(row["args"] or "{}")
+            except (TypeError, ValueError):
+                continue  # unreadable arguments stay refused
+            c.execute("UPDATE approvals SET args_hash=? WHERE id=?", (args_hash(row["tool"], stored), row["id"]))
+            fixed += 1
+    return fixed
+
+
 def init_db():
     with connect() as c:
         c.executescript('''
@@ -119,3 +145,4 @@ def init_db():
     from .services import audit  # local import: audit reads this module
 
     audit.backfill()
+    _backfill_approval_hashes()
