@@ -22,6 +22,10 @@ MAX_PLAN_STEPS = 10
 
 STEP_KEYS = {"action", "tool", "args", "description"}
 
+# Arguments a tool will accept a default for, but that a real request always
+# supplies. Leaving them out produces an empty file, which is worse than a refusal.
+SEMANTICALLY_REQUIRED = {"path", "content", "expression"}
+
 PLANNER_SYSTEM = """You are the planner inside YOUSSEF AI.
 You do not answer the user directly and you do not execute anything. You turn one
 request into an ordered plan, as JSON, using only the tools listed below.
@@ -29,9 +33,14 @@ request into an ordered plan, as JSON, using only the tools listed below.
 Rules you must follow:
 - Reply with JSON only. No prose, no markdown, no code fences.
 - The shape is {"steps": [{"action": "tool"|"answer", "tool": name, "args": {...}, "description": text}]}.
-- A tool step uses exactly one tool from the list, with arguments that match its signature exactly. No extra arguments.
+- A tool step uses exactly one tool from the list, with every argument from its "arguments" line and nothing extra.
+- Never put a tool name in the action field: action is always "tool" or "answer", and the tool name goes in "tool".
+- Copy the shape of the example given for the tool you use, and leave optional arguments out unless the request needs them.
+- Match the intent: list files -> workspace_list, read a file -> workspace_read, create or write a file -> workspace_write, arithmetic -> calculator.
+- Use the exact file name and the exact text the user gave. Never copy the file name from the example.
+- Booleans are JSON true/false, never the strings "true"/"false".
 - An answer step has no tool and no args; its description is the text to show the user.
-- Use "answer" alone when no tool is needed.
+- Use "answer" alone when no tool is needed, and never attach a tool or args to an answer step.
 - You cannot run shell commands, python code, or anything that is not in the list.
 - Keep the plan to the smallest number of steps that does the job, never more than <<LIMIT>>.
 - Write descriptions in the language the user used.
@@ -70,12 +79,53 @@ class LLMPlanner:
         self.max_steps = max(1, min(int(max_steps), MAX_PLAN_STEPS))
 
     # ------------------------------------------------------------------ prompt
+    def _tool_block(self) -> list[str]:
+        """One line per tool, with the arguments it will actually accept.
+
+        Required and optional arguments are separated by the tool's own
+        signature, not by guesswork, and every tool gets a literal example of a
+        step that would be accepted. A small model copies an example far more
+        reliably than it reads a description.
+        """
+        import inspect
+
+        lines = []
+        for name in self.registry.names():
+            tool = self.registry.get(name)
+            params = tool.params or {}
+            signature = inspect.signature(tool.func)
+            required, optional = [], []
+            for key, description in params.items():
+                param = signature.parameters.get(key)
+                has_default = param is not None and param.default is not inspect.Parameter.empty
+                # A default does not make an argument optional in meaning: a
+                # write with no content silently creates an empty file.
+                if key in SEMANTICALLY_REQUIRED:
+                    required.append((key, description))
+                elif has_default:
+                    optional.append((key, description))
+                else:
+                    required.append((key, description))
+            risk = "needs human approval" if tool.risk == "confirm" else "safe"
+            lines.append(f"- {name} [{risk}] - {tool.description}")
+            if required:
+                lines.append("  required: " + ", ".join(f"{k} ({d})" for k, d in required))
+            if optional:
+                lines.append("  optional: " + ", ".join(f"{k} ({d})" for k, d in optional))
+            example = {}
+            for key, _ in required:
+                example[key] = "FILE_NAME_FROM_THE_REQUEST" if key == "path" else ("THE_TEXT_FROM_THE_REQUEST" if key == "content" else "...")
+            # Optional arguments are left out on purpose: a small model copies
+            # the example literally, and a boolean in it comes back as a string.
+            lines.append(
+                '  example: {"action": "tool", "tool": "%s", "args": %s, "description": "..."}'
+                % (name, json.dumps(example, ensure_ascii=False))
+            )
+        return lines
+
     def prompt(self, goal: str, limit: int) -> str:
         lines = [PLANNER_SYSTEM.replace("<<LIMIT>>", str(limit)), "", "Available tools:"]
-        for tool in self.registry.describe():
-            params = ", ".join(f"{name}: {spec}" for name, spec in (tool.get("params") or {}).items())
-            risk = "needs human approval" if tool.get("risk") == "confirm" else "safe"
-            lines.append(f"- {tool['name']}({params}) - {tool['description']} [{risk}]")
+        lines += self._tool_block()
         lines += ["", "The request:", goal]
         return "\n".join(lines)
 
@@ -91,12 +141,41 @@ class LLMPlanner:
         except PlanRejected as refused:
             # One corrective attempt, carrying the reason the first answer was
             # refused. The gate itself never loosens: a second refusal fails.
-            correction = (
-                f"{self.prompt(text, limit)}\n\nYour previous answer was refused: {refused}. "
-                "Reply with the JSON object only, in exactly the shape given, using the action "
-                "'tool' with the tool name in the tool field."
+            return self.parse(self.client(self._correction(text, limit, refused, raw)), limit)
+
+    def _correction(self, goal: str, limit: int, refused, raw: str) -> str:
+        """The retry prompt: the refusal, plus the exact shape to copy.
+
+        A small model does not turn a rule into JSON reliably, but it does copy a
+        skeleton. The skeleton is the tool's own example, so this never widens
+        what the gate accepts: the second answer is validated the same way.
+        """
+        mentioned = [name for name in self.registry.names() if name in (raw or "")]
+        skeletons = []
+        for name in mentioned or self.registry.names()[:2]:
+            tool = self.registry.get(name)
+            import inspect
+
+            signature = inspect.signature(tool.func)
+            example = {}
+            for key in (tool.params or {}):
+                param = signature.parameters.get(key)
+                has_default = param is not None and param.default is not inspect.Parameter.empty
+                if has_default and key not in SEMANTICALLY_REQUIRED:
+                    continue
+                example[key] = "FILE_NAME_FROM_THE_REQUEST" if key == "path" else ("THE_TEXT_FROM_THE_REQUEST" if key == "content" else "...")
+            skeletons.append(
+                '{"steps": [{"action": "tool", "tool": "%s", "args": %s, "description": "..."}]}'
+                % (name, json.dumps(example, ensure_ascii=False))
             )
-            return self.parse(self.client(correction), limit)
+        answer_shape = '{"steps": [{"action": "answer", "description": "..."}]}'
+        return (
+            self.prompt(goal, limit)
+            + "\n\nYour previous answer was refused: " + str(refused) + ".\n"
+            + "Reply with the JSON object only, and copy one of these shapes exactly:\n"
+            + "\n".join(skeletons)
+            + "\nAn answer step has no tool and no args: " + answer_shape
+        )
 
     # ------------------------------------------------------------------- parse
     def parse(self, raw: str, limit: int) -> list[PlanStep]:
