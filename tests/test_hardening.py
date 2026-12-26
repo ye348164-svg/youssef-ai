@@ -89,9 +89,16 @@ def test_audit_tampering_is_detected(client):
         row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
         c.execute("UPDATE audit_log SET detail='tampered' WHERE id=?", (row["id"],))
 
-    ok, message = audit.verify_chain()
-    assert ok is False
-    assert "does not match" in message
+    try:
+        ok, message = audit.verify_chain()
+        assert ok is False
+        assert "does not match" in message
+    finally:
+        # Put the row back: the log is shared with the rest of the suite and a
+        # deliberate edit here must not make later checks fail.
+        with connect() as c:
+            c.execute("UPDATE audit_log SET detail=? WHERE id=?", (row["detail"], row["id"]))
+        assert audit.verify_chain()[0] is True
 
 
 def test_audit_redacts_secret_looking_text():
