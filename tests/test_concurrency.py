@@ -125,3 +125,66 @@ def test_audit_log_never_records_two_successful_consumptions(client):
     assert len(refused) == 1, refused
     # No entry may claim the approval was consumed more than once.
     assert len([e for e in mine if e["decision"] == "consumed"]) == 1
+
+
+def test_simultaneous_calls_with_different_arguments_only_the_approved_one_runs(
+    client, executor, workspace
+):
+    """A second caller cannot spend the approval on arguments it did not approve."""
+    approval = _request_approval(client, "race-args.txt", "approved text")
+    approvals_store.decide(approval["id"], "approved", "test", "")
+
+    outcomes = []
+
+    def approved_call():
+        result = executor.execute(
+            ExecutionRequest(
+                tool="workspace_write",
+                args={"path": "race-args.txt", "content": "approved text"},
+                approval_id=approval["id"],
+                actor="race",
+            )
+        )
+        outcomes.append(("approved", result.ok))
+
+    def other_args_call():
+        result = executor.execute(
+            ExecutionRequest(
+                tool="workspace_write",
+                args={"path": "race-args.txt", "content": "something else"},
+                approval_id=approval["id"],
+                actor="race",
+            )
+        )
+        outcomes.append(("other", result.ok))
+
+    results = _race([approved_call, other_args_call])
+    assert results.count("ok") == 2, results  # both calls returned, neither raised
+    assert outcomes.count(("other", True)) == 0, outcomes  # the unapproved args never ran
+
+    written = (workspace / "race-args.txt").read_text(encoding="utf-8")
+    assert written == "approved text", written
+
+
+def test_simultaneous_approve_and_reject_have_exactly_one_winner(client):
+    approval = _request_approval(client, "race-decide.txt", "decide")
+    results = _race(
+        [
+            lambda: approvals_store.decide(approval["id"], "approved", "test", ""),
+            lambda: approvals_store.decide(approval["id"], "rejected", "test", ""),
+        ]
+    )
+    assert results.count("ok") == 2, results
+
+    stored = approvals_store.get(approval["id"])
+    assert stored["status"] in {"approved", "rejected"}
+
+    entries = client.get("/api/audit?limit=500").json()["entries"]
+    decisions = [
+        entry
+        for entry in entries
+        if entry["approval_id"] == approval["id"] and entry["action"] == "approval.decide"
+    ]
+    # Only the decision that actually won may be recorded.
+    assert len(decisions) == 1, decisions
+    assert decisions[0]["decision"] == stored["status"]
