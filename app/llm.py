@@ -65,6 +65,30 @@ def status(timeout: float = 5.0) -> dict:
     return {"ok": True, "reason": "the local engine is reachable", "models": models}
 
 
+def runtime_status(timeout: float = 5.0) -> dict:
+    """What the agent is actually running on, for the UI and for a health check."""
+    provider = (config.AI_PROVIDER or "").strip().lower()
+    if provider != "ollama":
+        return {
+            "provider": provider,
+            "engine": "none",
+            "model": None,
+            "ok": provider == "mock",
+            "reason": "the mock provider is active: no model runs" if provider == "mock"
+            else "no local engine is configured for this provider",
+            "models": [],
+        }
+    engine = status(timeout=timeout)
+    return {
+        "provider": provider,
+        "engine": "ollama",
+        "model": config.OLLAMA_MODEL,
+        "ok": engine["ok"],
+        "reason": engine["reason"],
+        "models": engine["models"],
+    }
+
+
 def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0) -> str:
     """One blocking call to the local model, asking for JSON back.
 
