@@ -448,7 +448,9 @@ async function sendStreaming(text){
         if (ev.data.replace) body.textContent = (ev.data.text || '');
         else body.textContent += (ev.data.text || '');
         scrollChat(); }
-      else if (ev.type === 'end'){ ended = true; if (ev.data.conversation_id) { cid = ev.data.conversation_id; state.conversationId = cid; } }
+      else if (ev.type === 'end'){ ended = true; if (ev.data.conversation_id) { cid = ev.data.conversation_id; state.conversationId = cid; }
+        const who = body.parentElement && body.parentElement.querySelector('.who');
+        if (who && ev.data.provider) who.textContent = 'YOUSSEF AI · عبر ' + ev.data.provider; }
       else if (ev.type === 'partial'){ body.textContent += '\n\n(الرد اتقطع قبل ما يخلص)'; }
       else if (ev.type === 'error'){ body.textContent += (wrote ? '\n\n' : '') + (ev.data.message || 'حصل خطأ في البث'); }
     });
@@ -480,6 +482,8 @@ async function sendPlain(text, body){
     if (!r.ok) throw new Error(d.detail || 'خطأ في الطلب');
     state.conversationId = d.conversation_id;
     body.textContent = d.answer || '';
+    const who = body.parentElement && body.parentElement.querySelector('.who');
+    if (who && d.provider) who.textContent = 'YOUSSEF AI · عبر ' + d.provider;
     scrollChat();
   }catch(err){
     body.textContent = 'تعذر إكمال الطلب: ' + err.message + '\nراجع إعداد النموذج في ملف .env.';
@@ -563,23 +567,44 @@ async function decide(id, action){
 }
 
 /* ---------------------------------------------------------------- engine */
+/* The status is the truth about every provider, not a guess: which ones exist,
+   which the user configured, which answers right now, and how long it took. */
+function providerLine(p, last){
+  const state = !p.configured ? 'مش متظبط' : (p.reachable ? 'متاح' : 'مش متاح');
+  const cls = !p.configured ? 'warn' : (p.reachable ? 'done' : 'fail');
+  const bits = [];
+  if (p.model) bits.push(esc(p.model));
+  if (p.latency_ms != null) bits.push(Math.round(p.latency_ms) + 'ms');
+  if (last && last.provider === p.name) bits.push('آخر رد');
+  if (!p.reachable && p.reason) bits.push(esc(p.reason));
+  return `<div class="item" style="cursor:default;padding:9px 12px;margin-top:6px">
+    <div class="t"><span>${esc(p.name)}</span><span class="tag ${cls}">${state}</span></div>
+    ${bits.length ? `<div class="m">${bits.join(' · ')}</div>` : ''}
+  </div>`;
+}
 async function engineStatus(){
-  let engine = {engine:'none', ok:false, reason:'', model:null, provider:''};
+  let engine = {engine:'none', ok:false, reason:'', model:null, provider:'', providers:[], chain:[]};
   try{ engine = await (await fetch('/api/runtime/status')).json(); }catch{}
   const box = $('dash-engine');
   if (box){
+    const last = engine.last_answer || null;
+    const rows = (engine.providers || []).map(p => providerLine(p, last)).join('');
+    const answer = last ? `<div class="m">آخر رد جه من: ${esc(last.provider)}${last.model ? ' · ' + esc(last.model) : ''}${last.at ? ' · ' + esc(last.at) : ''}</div>` : '';
     if (engine.engine === 'none'){
-      box.innerHTML = `<div class="banner warn">لا يوجد محرك نموذج محلي في هذه النسخة (${esc(engine.provider || 'mock')}). الردود من وضع الاختبار، والمهام لا تُخطط بنموذج. لن يتم التحويل تلقائيًا إلى أي محرك آخر.</div>`;
+      box.innerHTML = `<div class="banner warn">لا يوجد محرك نموذج محلي في هذه النسخة (${esc(engine.provider || 'mock')}). الردود من وضع الاختبار، والمهام لا تُخطط بنموذج. لن يتم التحويل تلقائيًا إلى أي محرك آخر.</div>${rows}${answer}`;
+    } else if (engine.fallback_active && engine.serving){
+      box.innerHTML = `<div class="banner warn">المحرك الأساسي (${esc(engine.engine)}) مش متاح، والردود دلوقتي بتروح من ${esc(engine.serving.provider)}. مفيش تحويل صامت: الاسم ده هو اللي بيظهر مع كل رد.</div>${rows}${answer}`;
     } else if (engine.ok){
-      box.innerHTML = `<div class="banner ok">المحرك المحلي يعمل · ${esc(engine.engine)} · ${esc(engine.model)}</div>`;
+      box.innerHTML = `<div class="banner ok">المحرك اللي بيرد دلوقتي · ${esc(engine.engine)} · ${esc(engine.model || '')}</div>${rows}${answer}`;
     } else {
-      box.innerHTML = `<div class="banner bad">محرك النموذج غير متاح: ${esc(engine.reason || '')}. المهام التي تحتاج تخطيطاً ستفشل بوضوح، ولن يتم التحويل تلقائيًا إلى المخطط القديم.</div>`;
+      box.innerHTML = `<div class="banner bad">محرك النموذج غير متاح: ${esc(engine.reason || '')}. المهام التي تحتاج تخطيطاً ستفشل بوضوح، ولن يتم التحويل تلقائيًا إلى المخطط القديم.</div>${rows}${answer}`;
     }
   }
   const pill = $('chat-engine');
   if (pill){
-    pill.className = 'pill ' + (engine.ok ? 'ok' : (engine.engine === 'none' ? 'warn' : 'bad'));
-    pill.innerHTML = `<span class="led"></span><span>${engine.ok ? 'المحرك: ' + esc(engine.model || '') : (engine.engine === 'none' ? 'بدون محرك' : 'المحرك غير متاح')}</span>`;
+    const serving = engine.serving ? engine.serving.provider : null;
+    pill.className = 'pill ' + (engine.ok ? 'ok' : (engine.fallback_active ? 'warn' : (engine.engine === 'none' ? 'warn' : 'bad')));
+    pill.innerHTML = `<span class="led"></span><span>${engine.fallback_active && serving ? 'بيرد: ' + esc(serving) : (engine.ok ? 'المحرك: ' + esc(engine.model || '') : (engine.engine === 'none' ? 'بدون محرك' : 'المحرك غير متاح'))}</span>`;
   }
   return engine;
 }

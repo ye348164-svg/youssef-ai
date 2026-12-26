@@ -285,7 +285,14 @@ async def stream_reply(
     be tested directly: a fake provider, and a disconnect that happens exactly
     when a test says it does.
     """
-    provider_stream = provider_stream or llm.chat_stream
+    # Which provider produced this reply. A fallback that is not shown is a
+    # silent one, so the name travels with the end event.
+    answered = {"provider": None}
+    provider_stream = provider_stream or (
+        lambda messages: llm.chat_stream(
+            messages, on_answer=lambda name: answered.__setitem__("provider", name)
+        )
+    )
     delay = config.STREAM_TOKEN_DELAY_MS / 1000.0 if delay_seconds is None else delay_seconds
     cid, messages = open_turn(conversation_id, message)
 
@@ -400,7 +407,7 @@ async def stream_reply(
         return
 
     try:
-        event = append_event(cid, reply_id, END, {"content": sent})
+        event = append_event(cid, reply_id, END, {"content": sent, "provider": answered["provider"]})
     except StreamError as exc:
         finish_reply(reply_id, ERROR, sent, str(exc))
         return
