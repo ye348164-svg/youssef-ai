@@ -1,21 +1,46 @@
 """The human approval gate.
 
-A tool marked "confirm" never runs on its own. The orchestrator (or a direct
-tool call) writes a pending approval row, and nothing happens until a person
-approves it. Approvals expire after APPROVAL_TTL_HOURS.
+A tool marked "confirm" never runs on its own. The executor writes a pending
+approval, and nothing happens until a person approves it. An approval:
+
+* is bound to one tool and one exact set of arguments (their hash),
+* is single use (consuming it flips the row atomically, so a replay or a race
+  finds nothing to consume),
+* expires after APPROVAL_TTL_HOURS.
+
+The gate is enforced inside the executor, not in the API layer, so calling a
+tool endpoint directly does not bypass it.
 """
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
 from .. import config
 from ..db import connect
+from ..services import audit
 
 PENDING = "pending"
 APPROVED = "approved"
 REJECTED = "rejected"
 EXPIRED = "expired"
+CONSUMED = "consumed"
 _DECISIONS = (APPROVED, REJECTED)
+
+
+class ApprovalError(Exception):
+    """Raised when an approval cannot authorise the requested operation."""
+
+
+def args_hash(tool: str, args: dict) -> str:
+    """Stable fingerprint of a tool call. Changing any argument changes the hash."""
+    payload = json.dumps(
+        {"tool": tool or "", "args": args or {}},
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _parse_time(value: str):
@@ -40,19 +65,36 @@ def _decorate(row):
         data["args"] = {}
     created = _parse_time(data.get("created_at") or "")
     expired = False
-    if data.get("status") == PENDING and created is not None:
+    # An approval ages from the moment it was requested: a request approved days
+    # ago is still expired, not a standing permission.
+    if data.get("status") in (PENDING, APPROVED) and created is not None:
         expired = datetime.now(timezone.utc) - created > timedelta(hours=config.APPROVAL_TTL_HOURS)
     data["expired"] = expired
+    data["used"] = bool(data.get("consumed_at"))
     return data
 
 
-def create(task_id, step_id, tool, args, reason: str = ""):
+def create(task_id, step_id, tool, args, reason: str = "", requested_by: str = "agent"):
+    fingerprint = args_hash(tool, args)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO approvals(task_id, step_id, tool, args, reason, status) VALUES (?, ?, ?, ?, ?, ?)",
-            (task_id, step_id, tool, json.dumps(args or {}, ensure_ascii=False), reason or "", PENDING),
+            "INSERT INTO approvals(task_id, step_id, tool, args, args_hash, reason, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (task_id, step_id, tool, json.dumps(args or {}, ensure_ascii=False), fingerprint, reason or "", PENDING),
         )
         approval_id = cur.lastrowid
+    audit.record(
+        "approval.create",
+        actor=requested_by,
+        tool=tool,
+        task_id=task_id,
+        step_id=step_id,
+        approval_id=approval_id,
+        args_hash=fingerprint,
+        decision=PENDING,
+        outcome="requested",
+        detail=reason,
+    )
     return get(approval_id)
 
 
@@ -109,6 +151,64 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
             "WHERE id=? AND status=?",
             (status, decided_by or "user", note or "", approval_id, PENDING),
         )
+    updated = get(approval_id)
+    audit.record(
+        "approval.decide",
+        actor=decided_by or "user",
+        tool=current["tool"],
+        task_id=current["task_id"],
+        step_id=current["step_id"],
+        approval_id=approval_id,
+        args_hash=current.get("args_hash"),
+        decision=status,
+        outcome="recorded",
+        detail=note,
+    )
+    return updated
+
+
+def consume(approval_id, tool: str, args: dict):
+    """Atomically spend an approval for exactly this tool call.
+
+    Raises ApprovalError when the approval is missing, not approved, already
+    used, expired, or was granted for a different tool or different arguments.
+    """
+    approval = get(approval_id)
+    if approval is None:
+        raise ApprovalError("approval not found")
+    if approval.get("used") or approval["status"] == CONSUMED:
+        raise ApprovalError("approval was already used")
+    if approval["status"] != APPROVED:
+        raise ApprovalError(f"approval is {approval['status']}, not approved")
+    if approval["expired"]:
+        raise ApprovalError("approval expired")
+    if approval["tool"] != tool:
+        raise ApprovalError("approval is for a different tool")
+    expected = args_hash(tool, args)
+    if approval.get("args_hash") != expected:
+        raise ApprovalError("approval is for different arguments")
+
+    with connect() as c:
+        cur = c.execute(
+            "UPDATE approvals SET status=?, consumed_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND status=? AND consumed_at IS NULL",
+            (CONSUMED, approval_id, APPROVED),
+        )
+        claimed = cur.rowcount
+    if claimed != 1:
+        raise ApprovalError("approval was already used")
+
+    audit.record(
+        "approval.consume",
+        actor="executor",
+        tool=tool,
+        task_id=approval["task_id"],
+        step_id=approval["step_id"],
+        approval_id=approval_id,
+        args_hash=expected,
+        decision=CONSUMED,
+        outcome="consumed",
+    )
     return get(approval_id)
 
 
@@ -122,5 +222,15 @@ def expire_stale():
                     "UPDATE approvals SET status=?, decided_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
                     (EXPIRED, approval["id"], PENDING),
                 )
+            audit.record(
+                "approval.expire",
+                actor="system",
+                tool=approval["tool"],
+                task_id=approval["task_id"],
+                step_id=approval["step_id"],
+                approval_id=approval["id"],
+                decision=EXPIRED,
+                outcome="expired",
+            )
             count += 1
     return count
