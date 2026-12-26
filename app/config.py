@@ -27,6 +27,8 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
 # Folder the workspace tools may read and write. Anything outside it is refused.
 WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "workspace")
 # Hard cap on how many plan steps one agent run may execute.
-AGENT_MAX_STEPS = _int_env("AGENT_MAX_STEPS", 12)
+AGENT_MAX_STEPS = _int_env("AGENT_MAX_STEPS", 10)
+# Nothing may raise that cap from a request: a client cannot buy more autonomy.
+MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
