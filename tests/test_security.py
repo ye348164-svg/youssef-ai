@@ -102,11 +102,13 @@ def test_approval_is_bound_to_one_tool(client):
 
 
 # 4 ---------------------------------------------------------------------------
-def test_approval_cannot_be_used_twice(client, executor, workspace):
+def test_approval_cannot_be_used_twice(client, executor, workspace, settle_job):
     approval = _request_approval(client, "once.txt", "once")
     approved = client.post(f"/api/approvals/{approval['id']}/approve", json={})
     assert approved.status_code == 200
-    assert approved.json()["executed"]["ok"] is True
+    # The worker runs the approved call; the outcome is the job's. The wait is
+    # new and the assertion is the one it always made.
+    assert settle_job(approved)["result"]["ok"] is True
 
     second = executor.execute(
         ExecutionRequest(
@@ -127,7 +129,8 @@ def test_task_cannot_resume_after_rejection(client, settle):
     assert created["status"] == "awaiting_approval"
     approval = created["approvals"][0]
     rejected = client.post(f"/api/approvals/{approval['id']}/reject", json={"note": "no"})
-    assert rejected.json()["task"]["status"] == "rejected"
+    # The worker applies the rejection; the wait is new, the assertion is not.
+    assert settle(rejected.json()["task"])["status"] == "rejected"
 
     resume = client.post(f"/api/agent/tasks/{created['id']}/resume")
     assert resume.status_code == 409
@@ -150,7 +153,7 @@ def test_malformed_arguments_never_reach_the_tool(client):
 
 
 # 7 ---------------------------------------------------------------------------
-def test_symlink_cannot_escape_the_workspace(client, workspace):
+def test_symlink_cannot_escape_the_workspace(client, workspace, settle_job):
     outside = workspace.parent / "outside-secret.txt"
     outside.write_text("secret", encoding="utf-8")
     link = workspace / "escape-link"
@@ -168,12 +171,13 @@ def test_symlink_cannot_escape_the_workspace(client, workspace):
     pending = _run_tool(client, "workspace_write", {"path": "escape-link", "content": "overwritten"})
     assert pending.status_code == 409
     approved = client.post(f"/api/approvals/{pending.json()['approval']['id']}/approve", json={})
-    assert approved.json()["executed"]["ok"] is False
-    assert "symbolic links" in approved.json()["executed"]["error"]
+    finished = settle_job(approved)["result"]
+    assert finished["ok"] is False
+    assert "symbolic links" in finished["error"]
     assert outside.read_text(encoding="utf-8") == "secret"
 
 
-def test_symlinked_directory_cannot_be_used_as_a_way_out(client, workspace):
+def test_symlinked_directory_cannot_be_used_as_a_way_out(client, workspace, settle_job):
     outside_dir = workspace.parent / "outside-dir"
     outside_dir.mkdir(exist_ok=True)
     link = workspace / "escape-dir"
@@ -187,7 +191,7 @@ def test_symlinked_directory_cannot_be_used_as_a_way_out(client, workspace):
     pending = _run_tool(client, "workspace_write", {"path": "escape-dir/file.txt", "content": "x"})
     assert pending.status_code == 409
     approved = client.post(f"/api/approvals/{pending.json()['approval']['id']}/approve", json={})
-    assert approved.json()["executed"]["ok"] is False
+    assert settle_job(approved)["result"]["ok"] is False
     assert not (outside_dir / "file.txt").exists()
 
 

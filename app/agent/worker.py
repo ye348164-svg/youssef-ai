@@ -15,6 +15,13 @@ cancelled, or parked at the approval gate. A task that is still `running` when
 the worker lets go of it stopped because it lost its lease or its task stopped
 being open, so it goes back in the queue and is picked up again later instead of
 being forgotten.
+
+The same loop drains a second queue: `tool_jobs`, which is how a standalone tool
+approval is run once a person approves it. It is a separate table on purpose. A
+standalone approval was granted for one tool call, not for a task, and its
+binding is the exact tool and arguments with no task and no step; writing it
+into the task tables would mean inventing a task the person never asked for and
+re-binding the approval to it. Two queues, one worker, one claim rule.
 """
 
 import asyncio
@@ -23,7 +30,7 @@ import threading
 from .. import config
 from ..db import connect
 from ..services import audit
-from . import leases
+from . import jobs, leases
 from .orchestrator import QUEUED, RUNNING, Orchestrator
 
 
@@ -61,6 +68,50 @@ class TaskWorker:
         with connect() as c:
             row = c.execute("SELECT COUNT(*) AS n FROM tasks WHERE status=?", (QUEUED,)).fetchone()
         return int(row["n"])
+
+    def next_queued_job(self):
+        """The oldest approved tool call waiting for a worker, or None."""
+        return jobs.next_queued()
+
+    def queued_job_count(self) -> int:
+        return jobs.queued_count()
+
+    def run_job_once(self):
+        """Run at most one queued tool job to a resting state. Returns its id.
+
+        A job is one approved tool call that belongs to no task. It runs through
+        the same executor as a step, so the approval is spent under the same
+        atomic guard and a job whose approval was withdrawn or already spent
+        ends failed without the tool ever running.
+        """
+        with self._gate:
+            job_id = self.next_queued_job()
+            if job_id is None:
+                return None
+            try:
+                jobs.run(job_id, self.orchestrator.executor)
+            except Exception as exc:  # noqa: BLE001 - a broken job must not kill the loop
+                self.failures += 1
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                self._fail_job_closed(job_id, self.last_error)
+            self.runs += 1
+            return job_id
+
+    def _fail_job_closed(self, job_id: int, reason: str) -> None:
+        """An unexpected failure fails the job closed: nothing is retried."""
+        with connect() as c:
+            c.execute(
+                "UPDATE tool_jobs SET status='failed', ok=0, error=?, updated_at=CURRENT_TIMESTAMP, "
+                "finished_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('queued','running')",
+                (f"the worker stopped with an unexpected error ({reason[:300]})", job_id),
+            )
+        audit.record(
+            "worker.crash",
+            actor="worker",
+            decision="failed",
+            outcome="failed",
+            detail=f"tool job {job_id}: {reason}",
+        )
 
     def run_once(self):
         """Run at most one queued task to a resting state. Returns its id.
@@ -145,6 +196,10 @@ class TaskWorker:
         while not self._stop_event.is_set():
             try:
                 worked = self.run_once()
+                if worked is None:
+                    # Tasks first, then the approved tool calls waiting for a
+                    # worker. Both queues are drained by this one loop.
+                    worked = self.run_job_once()
             except Exception as exc:  # noqa: BLE001 - the loop outlives a bad tick
                 self.failures += 1
                 self.last_error = f"{type(exc).__name__}: {exc}"
@@ -173,6 +228,7 @@ class TaskWorker:
         return {
             "running": bool(thread is not None and thread.is_alive()),
             "queued": self.queued_count(),
+            "queued_jobs": self.queued_job_count(),
             "runs": self.runs,
             "failures": self.failures,
             "last_error": self.last_error,

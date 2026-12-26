@@ -106,6 +106,27 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TEXT
 );
+-- A standalone tool approval is one tool call with no task behind it. Once a
+-- person approves it, the call is written here and run by the worker, so the
+-- request that approved it never carries the tool. One row per approval: the
+-- unique index is what makes a second approval of the same approval unable to
+-- queue a second run.
+CREATE TABLE IF NOT EXISTS tool_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    approval_id INTEGER NOT NULL UNIQUE,
+    tool TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '{}',
+    actor TEXT NOT NULL DEFAULT 'api',
+    status TEXT NOT NULL DEFAULT 'queued',
+    ok INTEGER,
+    result TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS tool_jobs_queue ON tool_jobs(status, id);
 -- Streaming chat. Every event is stored here before it is sent, and its seq is
 -- the id a client resumes from, so the stream can be replayed exactly.
 CREATE TABLE IF NOT EXISTS stream_events (

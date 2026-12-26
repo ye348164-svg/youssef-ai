@@ -58,3 +58,37 @@ def settle(client):
             time.sleep(0.02)
 
     return _settle
+
+
+@pytest.fixture(scope="session")
+def settle_job(client):
+    """Wait for the worker to finish one approved tool call, and return the job.
+
+    An approved standalone tool call is queued and run by the worker, so a test
+    that wants to look at what it did asks the job for the outcome instead of
+    reading it out of the response of the request that only approved it. Every
+    assertion that follows is exactly the one the test made before: only the
+    wait is new.
+    """
+    import time
+
+    def _settle_job(response_or_job, timeout: float = 30.0) -> dict:
+        job = response_or_job
+        if hasattr(job, "json"):
+            job = job.json()
+        if isinstance(job, dict) and "job" in job:
+            job = job["job"]
+        if not job or job.get("id") is None:
+            raise AssertionError("no job was queued for this approval")
+        deadline = time.time() + timeout
+        while True:
+            current = client.get(f"/api/tools/jobs/{job['id']}").json()
+            if current.get("status") in ("done", "failed"):
+                return current
+            if time.time() > deadline:
+                raise AssertionError(
+                    f"job {job['id']} was still {current.get('status')} after {timeout}s"
+                )
+            time.sleep(0.02)
+
+    return _settle_job

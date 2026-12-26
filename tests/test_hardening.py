@@ -64,14 +64,16 @@ def test_approval_is_bound_to_its_task(client, settle):
     assert "different task" in str(excinfo.value)
 
 
-def test_nested_directories_work_through_the_fd_walk(client, workspace_dir):
+def test_nested_directories_work_through_the_fd_walk(client, workspace_dir, settle_job):
     root = Path(workspace_dir)
     pending = client.post(
         "/api/tools/workspace_write/run",
         json={"args": {"path": "a/b/c.txt", "content": "nested"}},
     )
     approval = pending.json()["approval"]
-    client.post(f"/api/approvals/{approval['id']}/approve", json={})
+    # The approval only queues the call; the worker runs it. The wait is new,
+    # the assertions are unchanged.
+    settle_job(client.post(f"/api/approvals/{approval['id']}/approve", json={}))
 
     assert (root / "a" / "b" / "c.txt").read_text(encoding="utf-8") == "nested"
     read = client.post("/api/tools/workspace_read/run", json={"args": {"path": "a/b/c.txt"}})

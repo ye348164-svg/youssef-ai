@@ -43,7 +43,7 @@ def test_calculator_refuses_huge_power(client):
     assert response.status_code == 400
 
 
-def test_workspace_write_waits_for_approval(client):
+def test_workspace_write_waits_for_approval(client, settle_job):
     pending = _run_tool(client, "workspace_write", {"path": "approval-test.txt", "content": "hello"})
     assert pending.status_code == 409
     approval = pending.json()["approval"]
@@ -54,7 +54,9 @@ def test_workspace_write_waits_for_approval(client):
 
     approved = client.post(f"/api/approvals/{approval['id']}/approve", json={})
     assert approved.status_code == 200
-    assert approved.json()["executed"]["ok"] is True
+    # The approval queues the call and the worker runs it, so the outcome is
+    # read from the job. The assertion is the one it always made.
+    assert settle_job(approved)["result"]["ok"] is True
 
     read = _run_tool(client, "workspace_read", {"path": "approval-test.txt"})
     assert read.status_code == 200
@@ -106,6 +108,7 @@ def test_agent_pauses_then_completes_after_approval(client, settle):
 
 
 def test_agent_rejection_stops_the_task(client, settle):
+    """A rejection is recorded at once and the task is advanced by the worker."""
     response = client.post("/api/agent/run", json={"goal": 'اكتب ملف blocked.txt فيه "x"'})
     task = settle(response)
     assert task["status"] == "awaiting_approval"
@@ -113,7 +116,9 @@ def test_agent_rejection_stops_the_task(client, settle):
 
     rejected = client.post(f"/api/approvals/{approval['id']}/reject", json={"note": "مش عايز"})
     assert rejected.status_code == 200
-    assert rejected.json()["task"]["status"] == "rejected"
+    # The rejection hands the task to the worker, which marks the step and the
+    # task rejected. The wait is new; the assertion is unchanged.
+    assert settle(rejected.json()["task"])["status"] == "rejected"
     assert _run_tool(client, "workspace_read", {"path": "blocked.txt"}).status_code == 400
 
 

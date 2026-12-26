@@ -12,6 +12,7 @@ from .memory import status as memory_status
 from . import config, llm, providers
 from .llm import chat_with_provider
 from .agent import approvals as approvals_store
+from .agent import jobs as jobs_store
 from .agent import recovery as recovery_store
 from .agent.orchestrator import AWAITING, COMPLETED, FAILED, QUEUED, RUNNING, Orchestrator, TaskStateError
 from .agent.worker import TaskWorker
@@ -470,21 +471,14 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
     updated, won = approvals_store.decide_once(approval_id, "approved", body.decided_by, body.note)
     if not won:
         raise HTTPException(409, f"حالة الموافقة {(updated or {}).get('status')} ومش pending")
-    executed = None
+    job = None
     task = None
     if updated["task_id"] is None:
-        # A standalone tool approval: one tool call, bounded by the tool timeout,
-        # so it can run here and the caller sees what it did.
-        outcome = TOOL_EXECUTOR.execute(
-            ExecutionRequest(
-                tool=updated["tool"],
-                args=updated["args"] or {},
-                approval_id=updated["id"],
-                actor=f"api:{body.decided_by}",
-            )
-        )
-        executed = outcome.to_dict()
-        # Re-read so the response shows the approval as it now is (consumed).
+        # A standalone tool approval: one tool call with no task behind it. It is
+        # queued for the worker, exactly as a step is, so this request returns
+        # without running anything. The approval is still `approved` here: the
+        # executor is what spends it, under the same atomic guard as always.
+        job = jobs_store.enqueue(updated, actor=f"api:{body.decided_by}")
         updated = approvals_store.get(approval_id) or updated
     else:
         # The rest of the plan runs in the worker, not in this request: a slow
@@ -492,7 +486,23 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
         # handed to the queue and comes back queued.
         task = ORCHESTRATOR.hand_off_after_approval(updated["task_id"])
         updated = approvals_store.get(approval_id) or updated
-    return {"approval": updated, "executed": executed, "task": _with_state(task)}
+    return {"approval": updated, "executed": None, "job": job, "task": _with_state(task)}
+
+
+@app.get("/api/tools/jobs")
+def list_tool_jobs(status: str | None = None, limit: int = 50):
+    """Every approved tool call the worker has queued, running or finished."""
+    items = jobs_store.list_all(status=status, limit=limit)
+    return {"count": len(items), "jobs": items}
+
+
+@app.get("/api/tools/jobs/{job_id}")
+def get_tool_job(job_id: int):
+    """One approved tool call: queued, running, or finished with its result."""
+    job = jobs_store.get(job_id)
+    if job is None:
+        raise HTTPException(404, "المهمة مش موجودة")
+    return job
 
 
 @app.post("/api/approvals/{approval_id}/reject")
@@ -503,9 +513,18 @@ def reject(approval_id: int, body: ApprovalDecision | None = None):
         raise HTTPException(404, "الموافقة غير موجودة")
     if approval["status"] != "pending":
         raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
-    updated = approvals_store.decide(approval_id, "rejected", body.decided_by, body.note)
-    task = ORCHESTRATOR.resume(updated["task_id"]) if updated["task_id"] else None
-    return {"approval": updated, "executed": None, "task": task}
+    updated, won = approvals_store.decide_once(approval_id, "rejected", body.decided_by, body.note)
+    if not won:
+        raise HTTPException(409, f"حالة الموافقة {(updated or {}).get('status')} ومش pending")
+    task = None
+    if updated["task_id"] is not None:
+        # The rejection is recorded here; the task is advanced by the worker,
+        # which is what marks the step rejected and the task with it. Nothing
+        # about the tool can run: a rejected step never reaches the executor.
+        task = ORCHESTRATOR.hand_off_after_approval(
+            updated["task_id"], reason="approval rejected"
+        )
+    return {"approval": updated, "executed": None, "job": None, "task": _with_state(task)}
 
 
 @app.post("/api/agent/run")
@@ -544,12 +563,21 @@ def worker_status():
 
 @app.post("/api/agent/tasks/{task_id}/resume")
 def agent_resume(task_id: int):
+    """Queue a paused task so the worker continues it.
+
+    Nothing is advanced inside this request: the task goes back to the queue and
+    the worker picks it up, which is the same path every other run takes.
+    """
     task = ORCHESTRATOR.get_task(task_id)
     if task is None:
         raise HTTPException(404, "المهمة غير موجودة")
     if task["status"] not in ("running", "awaiting_approval"):
         raise HTTPException(409, f"حالة المهمة {task['status']} ومش ممكن تكمل")
-    return ORCHESTRATOR.resume(task_id)
+    try:
+        resumed = ORCHESTRATOR.requeue(task_id, actor="api", reason="resume requested")
+    except TaskStateError as exc:
+        raise HTTPException(409, str(exc))
+    return _with_state(resumed)
 
 
 class CancelInput(BaseModel):

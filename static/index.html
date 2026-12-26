@@ -557,11 +557,34 @@ async function loadApprovals(){
     box.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => decide(b.dataset.reject, 'reject'));
   }catch{ /* an approval list that cannot load is not a silent approval */ }
 }
+async function waitForJob(jobId, timeoutMs){
+  // An approved tool call runs in the worker, not in the request that approved
+  // it. The page follows the job until it rests instead of claiming a result it
+  // does not have yet.
+  const deadline = Date.now() + (timeoutMs || 60000);
+  while (Date.now() < deadline){
+    try{
+      const job = await (await fetch('/api/tools/jobs/' + encodeURIComponent(jobId))).json();
+      if (job.status === 'done' || job.status === 'failed') return job;
+    }catch(e){ return null; }
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return null;
+}
 async function decide(id, action){
   try{
     const r = await fetch(`/api/approvals/${id}/${action}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
     const d = await r.json();
-    bubble('assistant', action === 'approve' ? 'تمت الموافقة. النتيجة: ' + (d.result ?? d.status ?? 'تم التنفيذ') : 'تم الرفض، وتوقفت المهمة.');
+    if (action !== 'approve'){ bubble('assistant', 'تم الرفض، وتوقفت المهمة.'); loadApprovals(); return; }
+    if (d.job && d.job.id){
+      bubble('assistant', 'تمت الموافقة. التنفيذ اتحول للعامل في الخلفية…');
+      const job = await waitForJob(d.job.id);
+      if (!job) bubble('assistant', 'الموافقة اتسجلت، والنتيجة لسه ما وصلتش. تابعها من /api/tools/jobs/' + d.job.id);
+      else if (job.ok) bubble('assistant', 'تمت الموافقة. النتيجة: ' + JSON.stringify(job.result && job.result.output !== undefined ? job.result.output : job.result));
+      else bubble('assistant', 'تمت الموافقة، والتنفيذ فشل: ' + ((job.result && job.result.error) || job.error || 'خطأ غير معروف'));
+    } else {
+      bubble('assistant', 'تمت الموافقة. التنفيذ ماشي في العامل في الخلفية.');
+    }
   }catch(err){ bubble('assistant', 'تعذر تنفيذ القرار: ' + err.message); }
   loadApprovals();
 }

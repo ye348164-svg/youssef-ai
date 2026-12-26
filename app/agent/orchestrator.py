@@ -239,6 +239,45 @@ class Orchestrator:
     def resume(self, task_id: int) -> dict:
         return self._advance(task_id)
 
+    def requeue(self, task_id: int, actor: str = "api", reason: str = "") -> dict | None:
+        """Hand a task back to the queue instead of running it in the caller.
+
+        This is what the resume endpoint does. The task goes to `queued` and the
+        worker continues it, so a request never waits for the plan to advance.
+
+        Two states are refused, and both refusals are honest rather than
+        cosmetic. A task that is not open has nothing to continue. A task a live
+        worker still owns is already being run by somebody: queueing it again
+        would be interference, not a resume.
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        if task["status"] not in OPEN_STATUSES:
+            raise TaskStateError(f"حالة المهمة {task['status']} ومش ممكن تكمل")
+        if task_id in leases.live_task_ids():
+            raise TaskStateError("العامل شغال على المهمة دي دلوقتي، فمش محتاجة استئناف")
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status IN ('running','awaiting_approval')",
+                (QUEUED, task_id),
+            )
+            won = cur.rowcount == 1
+        audit.record(
+            "task.requeue",
+            actor=actor,
+            task_id=task_id,
+            decision=QUEUED if won else "raced",
+            outcome="queued" if won else "raced",
+            detail=(reason or "resume requested")[:1000],
+        )
+        if not won:
+            # The status moved between the read and this update (a cancel, a
+            # worker finishing it). Report the task as it now is.
+            return self.get_task(task_id)
+        return self.get_task(task_id)
+
     def cancel(self, task_id: int, actor: str = "user", reason: str = "") -> dict | None:
         """Stop a running or paused task, safely, under the lease rules.
 
@@ -329,7 +368,8 @@ class Orchestrator:
         )
         return fresh
 
-    def hand_off_after_approval(self, task_id: int, wait_seconds: float = 1.0) -> dict | None:
+    def hand_off_after_approval(self, task_id: int, wait_seconds: float = 1.0,
+                                reason: str = "approval granted") -> dict | None:
         """Give an approved task back to the queue, so the worker runs it.
 
         The approval endpoint must not run the plan: a post-approval step can be
@@ -368,7 +408,7 @@ class Orchestrator:
                         task_id=task_id,
                         decision=QUEUED,
                         outcome="queued",
-                        detail="approval granted; the worker resumes the task",
+                        detail=f"{reason}; the worker resumes the task",
                     )
                 return self.get_task(task_id)
             if task["status"] != RUNNING:
@@ -445,6 +485,10 @@ class Orchestrator:
             if step["status"] == "awaiting_approval":
                 approval = approvals_store.for_step(step["id"])
                 if approval is None or approval["status"] == approvals_store.PENDING:
+                    # Still waiting for a person. The task is parked at the gate,
+                    # not running: a resumed task must come back to this state
+                    # instead of staying `running` with nobody working on it.
+                    self._set_status(task_id, AWAITING)
                     return self.get_task(task_id)
                 if approval["status"] != approvals_store.APPROVED:
                     reason = f"approval {approval['status']}"
