@@ -13,7 +13,7 @@ from .agent import approvals as approvals_store
 from .agent.orchestrator import Orchestrator
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
 from .security import LoopbackOnlyMiddleware, RedactResponsesMiddleware
-from .services import audit
+from .services import audit, integrity
 from .services.secrets import redact
 from .tools.executor import ExecutionRequest, ToolExecutor
 from .tools.base import RISK_CONFIRM, ToolError
@@ -22,6 +22,9 @@ from .tools.registry import build_default_registry
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    # Refuse to serve on a log that does not verify: writing new rows on top of
+    # an altered history would make the alteration look legitimate.
+    integrity.enforce()
     approvals_store.expire_stale()
     yield
 
