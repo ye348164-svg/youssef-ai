@@ -748,3 +748,59 @@ def test_every_response_is_scrubbed_not_just_the_tool_path(client):
     assert listed.status_code == 200, listed.text
     assert secret not in listed.text, "a stored secret must not leave through a listing"
     assert "***" in listed.text
+
+
+def test_a_stopped_tool_process_is_verifiably_stopped_and_unconfirmed(tmp_path, monkeypatch):
+    import time
+
+    from app.tools import isolation
+
+    marker = tmp_path / "started.txt"
+
+    def slow_child(tool_name, args, queue):
+        marker.write_text("the tool started", encoding="utf-8")
+        time.sleep(30)
+
+    monkeypatch.setattr(isolation, "_child", slow_child)
+    started = time.monotonic()
+    result = isolation.run_isolated("workspace_write", {}, 1)
+    elapsed = time.monotonic() - started
+
+    assert result["status"] == "killed"
+    assert result["stopped"] is True, "the process must be gone, not merely abandoned"
+    assert elapsed < 10, f"stopping took {elapsed:.1f}s"
+    assert marker.exists()
+
+
+def test_the_executor_records_a_killed_tool_as_unconfirmed(client, monkeypatch):
+    from app.tools import executor as executor_module
+
+    monkeypatch.setattr(config, "ISOLATE_STATE_CHANGING_TOOLS", True)
+    monkeypatch.setattr(
+        executor_module,
+        "run_isolated",
+        lambda tool_name, args, timeout: {"status": "killed", "stopped": True, "exitcode": -15},
+    )
+
+    approval = approvals_store.create(None, None, "workspace_write", {"path": "cancel.txt", "content": "x"}, reason="test")
+    approvals_store.decide(approval["id"], "approved", "test", "")
+    executor = executor_module.ToolExecutor(build_default_registry())
+    result = executor.execute(
+        ExecutionRequest(
+            tool="workspace_write",
+            args={"path": "cancel.txt", "content": "x"},
+            approval_id=approval["id"],
+            actor="test",
+        )
+    )
+
+    assert result.ok is False
+    assert "may or may not" in (result.error or "")
+    with connect() as c:
+        execution = c.execute("SELECT status FROM executions WHERE approval_id=?", (approval["id"],)).fetchone()
+        audit_row = c.execute(
+            "SELECT outcome FROM audit_log WHERE approval_id=? AND action='tool.execute' ORDER BY id DESC LIMIT 1",
+            (approval["id"],),
+        ).fetchone()
+    assert execution["status"] == "unconfirmed"
+    assert audit_row["outcome"] == "unconfirmed"
