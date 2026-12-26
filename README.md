@@ -218,6 +218,52 @@ Every decision, whether allowed, approval requested, approval decided, approval
 consumed, denied or failed, is appended to `audit_log` with the actor, tool, task,
 step, approval, argument fingerprint and outcome. There is no update or delete path.
 
+### Audit anchors and their operating limits
+
+The hash chain alone cannot prove that history was not rewritten, because the
+chain and the rows it protects live in the same SQLite file. The anchor is what
+makes a rewrite visible: `ANCHOR_PROVIDER` decides where checkpoints go.
+
+* `file` (the default) writes checkpoints next to the database. This is an
+  operating limitation, not a guarantee: anyone who can write the database file
+  can also write its checkpoint file, and a rewrite of both is not detectable
+  from inside this process. Treat `file` as a development and single-operator
+  setting.
+* `http` and `s3` send checkpoints to a store the operator controls, over HTTPS,
+  append-only and sequenced, signed with `ANCHOR_SIGNING_KEY`, keyed by the
+  database UUID rather than a path, and fail closed: if the checkpoint cannot be
+  written, the audited action does not happen. This is what makes a rewritten
+  local database visible, because the older checkpoints survive outside it.
+
+The `s3` adapter is covered by tests against a stub only. It has never been
+connected to a real bucket, so the external anchor must not be described as
+active until a real connection succeeds and the checkpoints still verify after
+an application restart.
+
+### Encrypted audit details
+
+`AUDIT_ENCRYPTION` is off by default, so a development database stays readable.
+When it is on, `audit_log.detail` is stored as `enc:v1:<key_id>:<nonce>:<ciphertext>`
+under a per-record key, wrapped by a key that lives outside the database
+(`AUDIT_KEK_PROVIDER`). The row keeps its place and its hash, so the chain needs
+no rebuild. Destroying a record's key makes the detail unreadable for good, which
+is how a redaction is meant to work here.
+
+Destroying a key needs its own credential (`AUDIT_DESTROY_CREDENTIAL`), held by a
+maintenance tool and never given to the process that serves traffic. A redaction
+runs in two signed phases in the anchor: an intent naming the operator, the
+reason, the record and the key, then a confirmation naming the intent it
+completes. Audit writers are frozen for the whole of it, the chain and the anchor
+are verified before it starts, and the erasure is written to the log itself once
+it finishes. An interrupted redaction leaves its intent in the anchor, and the
+application refuses to serve until the maintenance tool confirms or completes it
+(`resume_erasures`).
+
+Re-sealing plaintext rows changes their hashes, so a migration rebuilds the chain.
+Each rebuild is recorded in the anchor as a signed pair (old head, new head)
+before the first row is touched, which is what lets an older checkpoint be read as
+superseded instead of as a rewrite.
+
 ### Loopback only
 
 There is no authentication yet, so the app must not be reachable from another
@@ -267,6 +313,14 @@ Known limits after Phase 2.5, stated plainly: there is no authentication, so any
 - No credentials are stored in the repository. `.env` is git-ignored.
 - `.env.example` contains empty placeholders only.
 - API keys are read from the environment at startup and are never returned by an endpoint.
+
+### Migration at a representative size
+
+`tests/test_migration_volume.py` builds a 5,000-row database with 200 tasks,
+migrates it, interrupts the migration in the middle and resumes it, and restores
+an older key store over a destroyed key. The size is chosen so the suite runs in
+seconds: it is representative of the shape of the data, not of production volume,
+and no production data was used, because there is no production database yet.
 
 ## Verification status
 
