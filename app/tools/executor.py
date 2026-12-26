@@ -261,6 +261,7 @@ class ToolExecutor:
                 approvals_store.consume(
                     request.approval_id, tool_name, args,
                     task_id=request.task_id, step_id=request.step_id,
+                    claim_execution=True,
                 )
             except approvals_store.ApprovalError as exc:
                 slot.release()  # nothing ran, so the capacity goes back
@@ -277,26 +278,6 @@ class ToolExecutor:
                     detail=redact(str(exc)),
                 )
                 return ExecutionResult(ok=False, decision=DENY, error=redact(str(exc)))
-            if not _claim_execution(request.approval_id, tool_name, fingerprint):
-                slot.release()  # nothing ran
-                audit.record(
-                    "tool.execute",
-                    actor=request.actor,
-                    tool=tool_name,
-                    task_id=request.task_id,
-                    step_id=request.step_id,
-                    approval_id=request.approval_id,
-                    args_hash=fingerprint,
-                    decision=DENY,
-                    outcome="already_executed",
-                    detail="this approval was already used to run the tool once",
-                )
-                return ExecutionResult(
-                    ok=False,
-                    decision=DENY,
-                    error="this approval was already used to run the tool once",
-                )
-
         # From here the action is authorised. Any failure is recorded and nothing
         # is retried behind the caller's back.
         tool = self.registry.get(tool_name)
@@ -326,7 +307,50 @@ class ToolExecutor:
             and getattr(tool, "risk", None) == RISK_CONFIRM
             and tool_name in _DEFAULT_TOOLS
         ):
-            isolated = run_isolated(tool_name, args, max(1, int(config.TOOL_TIMEOUT_SECONDS)))
+            try:
+                isolated = run_isolated(tool_name, args, max(1, int(config.TOOL_TIMEOUT_SECONDS)))
+            except Exception as exc:  # noqa: BLE001 - the slot must come back
+                slot.release()
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=decision,
+                    outcome="unconfirmed",
+                    detail=f"the isolated run failed: {type(exc).__name__}",
+                )
+                if request.approval_id is not None:
+                    _finish_execution(request.approval_id, "unconfirmed")
+                return ExecutionResult(
+                    ok=False,
+                    decision=decision,
+                    error="the tool run could not be confirmed; check before retrying",
+                )
+            if isolated["status"] == "stuck":
+                # It is still running, so its capacity stays taken.
+                audit.record(
+                    "tool.execute",
+                    actor=request.actor,
+                    tool=tool_name,
+                    task_id=request.task_id,
+                    step_id=request.step_id,
+                    approval_id=request.approval_id,
+                    args_hash=fingerprint,
+                    decision=decision,
+                    outcome="unconfirmed",
+                    detail="the tool process could not be stopped and may still be running",
+                )
+                if request.approval_id is not None:
+                    _finish_execution(request.approval_id, "unconfirmed")
+                return ExecutionResult(
+                    ok=False,
+                    decision=decision,
+                    error="the tool process could not be stopped and may still be running",
+                )
             slot.release()
             if isolated["status"] == "killed":
                 audit.record(
