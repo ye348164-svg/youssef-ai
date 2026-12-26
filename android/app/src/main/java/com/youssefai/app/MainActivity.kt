@@ -245,7 +245,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        web.destroy()
+        // onCreate returns early when no address is saved yet, so `web` may be
+        // uninitialised: touching it blindly would crash on that path.
+        if (::web.isInitialized) {
+            web.destroy()
+        }
         super.onDestroy()
     }
 
