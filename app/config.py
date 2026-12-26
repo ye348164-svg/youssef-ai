@@ -33,12 +33,19 @@ AGENT_MAX_STEPS = min(_int_env("AGENT_MAX_STEPS", 10), 10)
 MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
 # One tool call may not run longer than this, and only this many may run at once.
 TOOL_TIMEOUT_SECONDS = _int_env("TOOL_TIMEOUT_SECONDS", 15)
+# How long a worker owns a task before another worker may take it over.
+LEASE_TTL_SECONDS = _int_env("LEASE_TTL_SECONDS", 120)
 # A tool that changes something runs in its own process so it can really be
 # stopped. Tests may turn this off to exercise the thread path.
 ISOLATE_STATE_CHANGING_TOOLS = os.getenv("ISOLATE_STATE_CHANGING_TOOLS", "1").strip() not in {"0", "false", "no"}
 # The audit anchor lives outside the database on purpose: a rewrite of the chain
 # inside the database then stops matching the head recorded here.
 AUDIT_ANCHOR_PATH = os.getenv("AUDIT_ANCHOR_PATH", "data/audit_anchor.jsonl")
+# "file" keeps the anchor on this machine; "http" sends it to a store the
+# operator controls, which is what makes a rewritten database visible.
+ANCHOR_PROVIDER = os.getenv("ANCHOR_PROVIDER", "file")
+ANCHOR_URL = os.getenv("ANCHOR_URL", "")
+ANCHOR_TOKEN = os.getenv("ANCHOR_TOKEN", "")
 AUDIT_ANCHOR_EVERY = _int_env("AUDIT_ANCHOR_EVERY", 25)
 MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
