@@ -120,3 +120,37 @@ def test_the_executor_is_still_the_only_execution_path():
     registry = build_default_registry()
     assert not hasattr(registry, "execute")
     assert not hasattr(LLMPlanner(registry=registry), "execute")
+
+
+def test_the_runtime_status_says_what_is_running(client):
+    response = client.get("/api/runtime/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert "provider" in body and "ok" in body and "reason" in body
+    assert "models" in body
+    # In the test environment the provider is the mock, so nothing pretends a
+    # model is running.
+    assert body["engine"] in {"none", "ollama"}
+
+
+def test_a_refused_plan_gets_one_corrective_attempt():
+    replies = [
+        json.dumps({"steps": [{"action": "calculator", "args": {"expression": "1+1"}}]}),
+        json.dumps({"steps": [{"action": "tool", "tool": "calculator", "args": {"expression": "1+1"}}]}),
+    ]
+    prompts = []
+
+    def client(prompt):
+        prompts.append(prompt)
+        return replies[min(len(prompts), 2) - 1]
+
+    steps = LLMPlanner(client=client).plan("احسب 1+1")
+    assert steps[0].tool == "calculator"
+    assert len(prompts) == 2, "exactly one corrective attempt, never a loop"
+    assert "refused" in prompts[1]
+
+
+def test_two_refusals_fail_the_plan():
+    bad = json.dumps({"steps": [{"action": "calculator", "args": {"expression": "1+1"}}]})
+    with pytest.raises(Exception):
+        LLMPlanner(client=lambda prompt: bad).plan("احسب 1+1")
