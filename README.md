@@ -249,6 +249,15 @@ under a per-record key, wrapped by a key that lives outside the database
 no rebuild. Destroying a record's key makes the detail unreadable for good, which
 is how a redaction is meant to work here.
 
+The freeze that stops writes during a redaction holds across processes, not only
+threads: an exclusive `flock` on `data/audit.lock` is the barrier, and a single
+`audit_freeze` row carries the visible state and a monotonic fence. A freeze lasts
+`AUDIT_FREEZE_TTL_SECONDS` (120 by default) and the holder renews it by a
+conditional update on its fence, so a holder whose ownership ended cannot keep
+writing. If the holder dies, the freeze expires and the service does **not**
+resume: it records `freeze_expired`, enters a recovery state, and stays there
+until the erasure state has been checked and cleared.
+
 Destroying a key needs its own credential (`AUDIT_DESTROY_CREDENTIAL`), held by a
 maintenance tool and never given to the process that serves traffic. A redaction
 runs in two signed phases in the anchor: an intent naming the operator, the
