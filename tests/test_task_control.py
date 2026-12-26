@@ -266,14 +266,16 @@ def test_retry_of_a_completed_task_is_refused(client):
     assert response.status_code == 409, "retrying a finished task would run its effects twice"
 
 
-def test_retry_of_a_cancelled_task_is_a_fresh_task_with_its_own_approval(client):
+def test_retry_of_a_cancelled_task_is_a_fresh_task_with_its_own_approval(client, settle):
     task = _awaiting_task(client, _unique("retried"))
     old_approval = task["approvals"][0]["id"]
     _cancel(client, task["id"])
 
     response = client.post(f"/api/agent/tasks/{task['id']}/retry")
     assert response.status_code == 200, response.text
-    fresh = response.json()
+    # The retry is queued now and run by the worker; the wait is new and every
+    # assertion below is the one it always made.
+    fresh = settle(response)
     assert fresh["id"] != task["id"]
     assert fresh["retry_of"] == task["id"]
     assert fresh["attempt"] == 2

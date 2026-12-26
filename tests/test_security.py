@@ -287,5 +287,7 @@ def test_agent_task_fails_closed_when_the_write_fails(client, workspace, settle)
     approval = created["approvals"][0]
 
     approved = client.post(f"/api/approvals/{approval['id']}/approve", json={})
-    task = approved.json()["task"]
+    # The post-approval step runs in the worker now, so the wait is new and the
+    # assertion is the one it always made.
+    task = settle(approved.json()["task"])
     assert task["status"] == "failed"

@@ -123,7 +123,9 @@ def test_a_queued_task_parks_at_the_approval_gate_and_writes_nothing(client, set
     approval = task["approvals"][0]
     approved = client.post(f"/api/approvals/{approval['id']}/approve", json={})
     assert approved.status_code == 200, approved.text
-    finished = approved.json()["task"]
+    # The approval only hands the task to the worker; the wait is new, the
+    # assertion is unchanged.
+    finished = settle(approved.json()["task"])
     assert finished["status"] == COMPLETED
     assert target.read_text(encoding="utf-8") == "مرحبا"
 

@@ -96,7 +96,9 @@ def test_agent_pauses_then_completes_after_approval(client, settle):
 
     approved = client.post(f"/api/approvals/{approval['id']}/approve", json={})
     assert approved.status_code == 200
-    finished = approved.json()["task"]
+    # The approval hands the task to the worker, so the wait is new and the
+    # assertion is the one it always made.
+    finished = settle(approved.json()["task"])
     assert finished["status"] == "completed"
 
     read = _run_tool(client, "workspace_read", {"path": "note.txt"})

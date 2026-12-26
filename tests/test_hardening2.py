@@ -394,6 +394,9 @@ def test_two_resumes_cannot_run_the_same_step(client, monkeypatch, settle):
     approval = task["approvals"][0]
     decided = client.post(f"/api/approvals/{approval['id']}/approve", json={})
     assert decided.status_code == 200, decided.text
+    # The approval hands the task to the worker, so let the worker run the step
+    # first; the two resumes below are then racing for a step that is already done.
+    settle(decided.json()["task"])
 
     orchestrator = Orchestrator()
     outcomes = []
@@ -666,7 +669,15 @@ def test_a_crash_leaves_work_unresolved_and_never_reruns_it(client, settle):
     created = client.post("/api/agent/run", json={"goal": 'اكتب ملف crashed.txt فيه "x"'})
     task = settle(created)
     approval = task["approvals"][0]
-    client.post(f"/api/approvals/{approval['id']}/approve", json={})
+    approved = client.post(f"/api/approvals/{approval['id']}/approve", json={})
+    # Wait for the worker to finish the approved step before making the task look
+    # like it died in the middle of it, and let the worker finish that whole tick:
+    # it requeues a task it finds still running when it lets go, which would race
+    # with the state this test is about to write by hand.
+    import time
+
+    settle(approved.json()["task"])
+    time.sleep(0.25)
 
     with connect() as c:
         c.execute("UPDATE task_steps SET status='running' WHERE task_id=?", (task["id"],))
