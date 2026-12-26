@@ -241,10 +241,18 @@ def erase(
     digest = hashlib.sha256(sealed.encode("utf-8")).hexdigest()
     fields = _erasure_fields(row, key_id, digest, reason, authorization, operator)
 
-    with audit_module.freeze_writes():
+    with audit_module.freeze_writes(holder=operator) as freeze:
         intent = anchor.record_transition("erasure_intent", fields)
+        if not freeze.renew():
+            raise keyvault.KeyError_(
+                "this process no longer owns the freeze; the redaction stopped before the key was destroyed"
+            )
         if not keyvault.destroy_key(key_id, reason, credential=credential):
             raise keyvault.KeyError_(f"the key for row {audit_id} was not in the key store")
+        if not freeze.renew():
+            raise keyvault.KeyError_(
+                "this process lost the freeze after the key was destroyed; recovery will confirm it"
+            )
         confirmation = anchor.record_transition(
             "erasure_confirmation",
             {**fields, "intent_seq": intent["seq"], "state": "erased"},
@@ -281,7 +289,9 @@ def resume_erasures(credential: str | None = None, operator: str = "maintenance"
     keyvault.check_destroy_credential(credential)
     done = []
     for intent in pending_erasures():
-        with audit_module.freeze_writes():
+        with audit_module.freeze_writes(holder=operator) as freeze:
+            if not freeze.renew():
+                raise keyvault.KeyError_("recovery lost the freeze before it could finish")
             keyvault.destroy_key(intent["key_id"], intent.get("reason", "redaction"), credential=credential)
             confirmation = anchor.record_transition(
                 "erasure_confirmation",
@@ -306,4 +316,6 @@ def resume_erasures(credential: str | None = None, operator: str = "maintenance"
         done.append({"intent_seq": intent["seq"], "confirmation_seq": confirmation["seq"], "audit_row": log_row})
     if done:
         anchor.record_checkpoint()
+    if not pending_erasures() and anchor.verify_against_anchor()[0]:
+        audit_module.clear_recovery()
     return done
