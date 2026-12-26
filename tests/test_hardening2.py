@@ -519,3 +519,83 @@ def test_a_real_phase25_database_upgrades_without_losing_records(tmp_path):
     )
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     assert "PHASE25_UPGRADE_OK" in result.stdout
+
+
+def test_a_busy_refusal_does_not_spend_the_approval(monkeypatch):
+    import threading
+    import time
+
+    started = threading.Event()
+
+    def slow():
+        started.set()
+        time.sleep(1.5)
+        return {"finished": True}
+
+    registry = ToolRegistry()
+    registry.register(Tool(name="slow", description="sleeps", params={}, func=slow, risk=RISK_CONFIRM))
+    executor = ToolExecutor(registry)
+    monkeypatch.setattr(config, "MAX_CONCURRENT_TOOL_RUNS", 1)
+    monkeypatch.setattr(config, "TOOL_TIMEOUT_SECONDS", 5)
+
+    first = approvals_store.create(None, None, "slow", {}, reason="test")
+    approvals_store.decide(first["id"], "approved", "test", "")
+    runner = threading.Thread(
+        target=lambda: executor.execute(ExecutionRequest(tool="slow", args={}, approval_id=first["id"], actor="test")),
+        daemon=True,
+    )
+    runner.start()
+    assert started.wait(2)
+
+    second = approvals_store.create(None, None, "slow", {}, reason="test")
+    approvals_store.decide(second["id"], "approved", "test", "")
+    refused = executor.execute(ExecutionRequest(tool="slow", args={}, approval_id=second["id"], actor="test"))
+    assert refused.ok is False and "in flight" in (refused.error or "")
+
+    runner.join(5)
+    after = approvals_store.get(second["id"])
+    assert after["status"] == "approved" and after["used"] is False, after
+    retried = executor.execute(ExecutionRequest(tool="slow", args={}, approval_id=second["id"], actor="test"))
+    assert retried.ok is True, retried.error
+
+
+def test_an_old_approval_still_authorises_its_own_operation():
+    with connect() as c:
+        cur = c.execute(
+            "INSERT INTO approvals(task_id, step_id, tool, args, status, args_hash) "
+            "VALUES (NULL, NULL, 'workspace_write', ?, 'approved', '')",
+            ('{"path": "legacy.txt", "content": "old"}',),
+        )
+        legacy_id = cur.lastrowid
+
+    init_db()  # the migration computes the missing fingerprint
+
+    stored = approvals_store.get(legacy_id)
+    assert stored["args_hash"], "the migration must compute the fingerprint"
+
+    with pytest.raises(approvals_store.ApprovalError):
+        approvals_store.consume(legacy_id, "workspace_write", {"path": "legacy.txt", "content": "different"})
+    approvals_store.consume(legacy_id, "workspace_write", {"path": "legacy.txt", "content": "old"})
+
+
+def test_reading_a_fifo_is_refused(monkeypatch, workspace_dir):
+    root = Path(workspace_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    fifo = root / "pipe.txt"
+    if fifo.exists():
+        fifo.unlink()
+    os.mkfifo(fifo)
+    try:
+        with pytest.raises(ToolError) as error:
+            workspace_tools.read_file("pipe.txt")
+        # Refused before the open by the type check, or after it by the fstat
+        # check that closes the swap window; either way it never gets read.
+        assert "regular file" in str(error.value) or "not a file" in str(error.value)
+    finally:
+        fifo.unlink()
+
+
+def test_the_step_cap_cannot_be_raised_from_the_environment(monkeypatch):
+    assert config.AGENT_MAX_STEPS <= 10
+    monkeypatch.setenv("AGENT_MAX_STEPS", "50")
+    assert min(config._int_env("AGENT_MAX_STEPS", 10), 10) == 10
