@@ -14,6 +14,7 @@ tool endpoint directly does not bypass it.
 
 import hashlib
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config
@@ -172,31 +173,54 @@ def consume(approval_id, tool: str, args: dict):
 
     Raises ApprovalError when the approval is missing, not approved, already
     used, expired, or was granted for a different tool or different arguments.
+    Every refusal is audited, so the log shows one winner and why the others lost.
     """
     approval = get(approval_id)
-    if approval is None:
-        raise ApprovalError("approval not found")
-    if approval.get("used") or approval["status"] == CONSUMED:
-        raise ApprovalError("approval was already used")
-    if approval["status"] != APPROVED:
-        raise ApprovalError(f"approval is {approval['status']}, not approved")
-    if approval["expired"]:
-        raise ApprovalError("approval expired")
-    if approval["tool"] != tool:
-        raise ApprovalError("approval is for a different tool")
     expected = args_hash(tool, args)
-    if approval.get("args_hash") != expected:
-        raise ApprovalError("approval is for different arguments")
 
-    with connect() as c:
-        cur = c.execute(
-            "UPDATE approvals SET status=?, consumed_at=CURRENT_TIMESTAMP "
-            "WHERE id=? AND status=? AND consumed_at IS NULL",
-            (CONSUMED, approval_id, APPROVED),
+    def refuse(message: str):
+        audit.record(
+            "approval.consume",
+            actor="executor",
+            tool=tool,
+            task_id=(approval or {}).get("task_id"),
+            step_id=(approval or {}).get("step_id"),
+            approval_id=approval_id,
+            args_hash=expected,
+            decision="deny",
+            outcome="refused",
+            detail=message,
         )
-        claimed = cur.rowcount
+        raise ApprovalError(message)
+
+    if approval is None:
+        refuse("approval not found")
+    if approval.get("used") or approval["status"] == CONSUMED:
+        refuse("approval was already used")
+    if approval["status"] != APPROVED:
+        refuse(f"approval is {approval['status']}, not approved")
+    if approval["expired"]:
+        refuse("approval expired")
+    if approval["tool"] != tool:
+        refuse("approval is for a different tool")
+    if approval.get("args_hash") != expected:
+        refuse("approval is for different arguments")
+
+    try:
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE approvals SET status=?, consumed_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status=? AND consumed_at IS NULL",
+                (CONSUMED, approval_id, APPROVED),
+            )
+            claimed = cur.rowcount
+    except sqlite3.Error as exc:
+        # A locked database under contention is a refusal, never a retry loop.
+        refuse(f"approval could not be claimed: {exc}")
+        return None
+
     if claimed != 1:
-        raise ApprovalError("approval was already used")
+        refuse("approval was already used")
 
     audit.record(
         "approval.consume",
