@@ -37,10 +37,11 @@ def _verify_write(args: dict, output) -> tuple[bool, str]:
     if not Path(target).exists():
         return False, "the write reported success but the file is not there"
     expected = args.get("content")
-    if isinstance(expected, str):
-        on_disk = Path(target).read_text(encoding="utf-8", errors="replace")
-        if on_disk != expected:
-            return False, "the file on disk does not match what was written"
+    if not isinstance(expected, str) or expected == "":
+        return False, "the write carried no content, so the file would be empty"
+    on_disk = Path(target).read_text(encoding="utf-8", errors="replace")
+    if on_disk != expected:
+        return False, "the file on disk does not match what was written"
     return True, "the file is there with the expected content"
 
 
@@ -51,9 +52,14 @@ def _verify_read(output) -> tuple[bool, str]:
 
 
 def _verify_list(output) -> tuple[bool, str]:
-    if not isinstance(output, list):
-        return False, "the listing did not return a list"
-    return True, "the listing returned a list"
+    if isinstance(output, dict):
+        entries = output.get("entries")
+        if isinstance(entries, list) and output.get("count") == len(entries):
+            return True, "the listing returned entries that match its own count"
+        return False, "the listing did not return a consistent entries list"
+    if isinstance(output, list):
+        return True, "the listing returned a list"
+    return False, "the listing did not return a list"
 
 
 def _verify_calculation(output) -> tuple[bool, str]:
