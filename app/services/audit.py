@@ -13,10 +13,16 @@ import json
 import threading
 
 from .. import config
-from ..db import connect
+from ..db import connect, database_id
+from . import envelope
 from .secrets import redact
 
 MAX_DETAIL = 500
+
+
+def _aad(action, actor, tool, task_id, step_id, approval_id) -> bytes:
+    """Bind a sealed value to this database and to its own row's identity."""
+    return f"{database_id()}|{action}|{actor}|{tool}|{task_id}|{step_id}|{approval_id}".encode("utf-8")
 GENESIS = "genesis"
 
 # One writer at a time inside this process; BEGIN IMMEDIATE keeps other
@@ -77,6 +83,8 @@ def record(
     detail: str | None = None,
 ) -> int:
     text = redact((detail or "")[:MAX_DETAIL]) or None
+    if text and config.AUDIT_ENCRYPTION:
+        text = envelope.seal(text, _aad(action, actor, tool, task_id, step_id, approval_id))
     with _WRITE_LOCK:
         conn = connect()
         try:
@@ -184,7 +192,22 @@ def list_entries(limit: int = 50, tool: str | None = None, decision: str | None 
     params.append(max(1, min(int(limit), 500)))
     with connect() as c:
         rows = c.execute(query, params).fetchall()
-    return [dict(row) for row in rows]
+    entries = []
+    for row in rows:
+        entry = dict(row)
+        entry["erased"] = False
+        if envelope.is_sealed(entry.get("detail")):
+            try:
+                entry["detail"] = envelope.open_sealed(
+                    entry["detail"],
+                    _aad(entry["action"], entry["actor"], entry["tool"], entry["task_id"],
+                         entry["step_id"], entry["approval_id"]),
+                )
+            except Exception:  # noqa: BLE001 - a destroyed key is a normal state
+                entry["detail"] = None
+                entry["erased"] = True
+        entries.append(entry)
+    return entries
 
 
 def verify_chain(limit: int | None = None):
