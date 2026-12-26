@@ -275,8 +275,10 @@ superseded instead of as a rewrite.
 
 ### Loopback only
 
-There is no authentication yet, so the app must not be reachable from another
-machine. Two independent guards enforce that:
+Loopback is the default. The app is not reachable from another machine unless
+LAN mode is switched on and a pairing token exists; that path is described under
+*Pairing a phone on the LAN*. In the default mode, two independent guards enforce
+that nothing else can reach it:
 
 * `run.py` (and `START_WINDOWS.bat`) refuses to bind anything that is not a
   loopback address — `python run.py --host 0.0.0.0` exits with code 2 and prints
@@ -284,6 +286,26 @@ machine. Two independent guards enforce that:
 * `LoopbackOnlyMiddleware` rejects any request whose `Host` header is not a
   loopback name, so a public bind cannot serve traffic even if the launcher is
   bypassed.
+
+### Pairing a phone on the LAN
+
+Loopback stays the default. To let a phone on the same Wi-Fi reach the server:
+
+1. Set `AUTH_MODE=lan` in `.env`.
+2. Run `python -m app.auth pair`. It prints a token once and stores only its
+   hash, so reading the database does not hand out the token.
+3. Start the server on the LAN: `python run.py --host 0.0.0.0 --port 8000`. The
+   launcher allows a non-loopback bind only in LAN mode with a token present;
+   otherwise it exits with code 2 and prints the reason.
+4. On the phone, open `http://<laptop-ip>:8000/pair?t=<token>`. A correct token
+   sets an HttpOnly `SameSite=Strict` session cookie for `AUTH_SESSION_HOURS`
+   (720 by default). A wrong one returns 401 and sets nothing.
+5. `python -m app.auth status` and `GET /api/auth/status` report the mode, whether
+   a token exists, and whether this device is paired.
+
+Running `pair` again rotates the token, and every paired device has to pair
+again. There is no per-device revocation in this version. What this protects is
+the network path; it does not protect against someone who holds the token.
 
 ### Concurrency
 
@@ -379,11 +401,11 @@ A write request goes the same way, except the executor returns
 
 ## What this version does not do
 
-It does not control the computer, run shell commands, browse the web, publish apps, or reach any of your accounts. There is no Android integration, no Workspace Mode, no authentication and no multi-user support.
+It does not control the computer, run shell commands, browse the web, publish apps, or reach any of your accounts. There is no Android app: the phone reaches the same server through its browser after pairing, which is described below. There is no Workspace Mode and no multi-user support, and the pairing token is not a user system: it has no roles, and it protects the network path, not the person holding the token.
 
-Phase 2 specifically does **not** include: an LLM-driven planner (the planner is rule-based), a shell or code-execution tool, a browser tool, long-term semantic memory (retrieval is still keyword matching), a Phase 2 screen in the web UI (Phase 2 is API-only for now), retries, or parallel steps. Those are later phases and each needs its own scoped tool plus the approval gate.
+Phase 2 shipped with the rule-based planner. Phase 3 adds the local model planner, off by default (`AGENT_PLANNER=llm`). Neither phase includes: a shell or code-execution tool, a browser tool, long-term semantic memory (retrieval is still keyword matching), retries, or parallel steps. Those are later phases and each needs its own scoped tool plus the approval gate. The interface now has chat, dashboard, tasks, memory and settings screens, so the earlier note that Phase 2 was API-only no longer applies.
 
-Known limits after Phase 2.5, stated plainly: there is no authentication, so anyone who can reach the port can request approvals and approve them; the launcher refuses a public bind and the app rejects non-loopback requests, but that is a guard rail, not authentication; the audit log lives in the same SQLite file as the rest of the data, so a local administrator can edit it; approvals are bound to arguments but not to a person; and there is no rate limiting.
+Known limits, stated plainly: on the default loopback mode there is no authentication, so any local process that can reach the port can request approvals and approve them. LAN mode does exist and needs a pairing token, but it is a single shared secret with no roles, so anyone who holds the token has the same power as the owner, and there is no way to revoke one device without re-pairing all of them. The launcher refuses a public bind unless LAN mode is on and a token exists, and the app rejects a non-loopback `Host` header, but that is a guard rail, not a user system. The audit log lives in the same SQLite file as the rest of the data, so a local administrator can edit it (the Ed25519 signing and anchoring make that visible). Approvals are bound to arguments but not to a person, and there is no rate limiting.
 
 ## Security notes
 
