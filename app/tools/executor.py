@@ -8,6 +8,7 @@ fails closed: nothing runs and the failure is audited.
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,7 +17,7 @@ from ..agent import approvals as approvals_store
 from ..db import connect
 from ..services import audit
 from ..services.secrets import redact, redact_tree
-from .base import ToolError
+from .base import ToolError, set_deadline
 from .registry import ToolRegistry
 from ..agent.policy import ALLOW, DENY, REQUIRE_APPROVAL, PolicyEngine
 
@@ -47,6 +48,48 @@ class ExecutionResult:
             "error": self.error,
             "approval": self.approval,
         }
+
+
+_SLOTS_LOCK = threading.Lock()
+_SLOTS: dict[int, threading.BoundedSemaphore] = {}
+
+
+def _slot() -> threading.BoundedSemaphore:
+    """The process-wide limit on how many tools may run at the same moment."""
+    size = max(1, int(config.MAX_CONCURRENT_TOOL_RUNS))
+    with _SLOTS_LOCK:
+        if size not in _SLOTS:
+            _SLOTS[size] = threading.BoundedSemaphore(size)
+        return _SLOTS[size]
+
+
+def _run_tool(tool, args):
+    """Run a tool with a wall-clock budget.
+
+    The tool gets a deadline it can check while it works (the workspace reader
+    does). A tool that ignores it is abandoned: the caller is told the call timed
+    out and its result is thrown away, never returned late.
+    """
+    seconds = max(1, int(config.TOOL_TIMEOUT_SECONDS))
+    box: dict = {}
+
+    def worker():
+        set_deadline(seconds)
+        try:
+            box["result"] = tool.run(args)
+        except Exception as exc:  # noqa: BLE001 - reported to the caller below
+            box["error"] = exc
+        finally:
+            set_deadline(None)
+
+    thread = threading.Thread(target=worker, name="tool-run", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        return None, "timeout"
+    if "error" in box:
+        raise box["error"]
+    return box["result"], None
 
 
 def _claim_execution(approval_id: int, tool: str, fingerprint: str) -> bool:
@@ -225,7 +268,53 @@ class ToolExecutor:
         # From here the action is authorised. Any failure is recorded and nothing
         # is retried behind the caller's back.
         tool = self.registry.get(tool_name)
-        result = tool.run(args)
+        slot = _slot()
+        if not slot.acquire(blocking=False):
+            audit.record(
+                "tool.execute",
+                actor=request.actor,
+                tool=tool_name,
+                task_id=request.task_id,
+                step_id=request.step_id,
+                approval_id=request.approval_id,
+                args_hash=fingerprint,
+                decision=DENY,
+                outcome="busy",
+                detail="too many tool runs are already in flight",
+            )
+            if request.approval_id is not None:
+                _finish_execution(request.approval_id, "busy")
+            return ExecutionResult(
+                ok=False,
+                decision=DENY,
+                error="too many tool runs are already in flight; try again",
+            )
+        try:
+            result, timed_out = _run_tool(tool, args)
+        finally:
+            slot.release()
+
+        if timed_out:
+            audit.record(
+                "tool.execute",
+                actor=request.actor,
+                tool=tool_name,
+                task_id=request.task_id,
+                step_id=request.step_id,
+                approval_id=request.approval_id,
+                args_hash=fingerprint,
+                decision=decision,
+                outcome="timeout",
+                detail="the tool did not finish inside its time budget",
+            )
+            if request.approval_id is not None:
+                _finish_execution(request.approval_id, "timeout")
+            return ExecutionResult(
+                ok=False,
+                decision=decision,
+                error="the tool did not finish inside its time budget and was stopped",
+            )
+
         if request.approval_id is not None:
             _finish_execution(request.approval_id, "ok" if result.ok else "failed")
         if not result.ok:
