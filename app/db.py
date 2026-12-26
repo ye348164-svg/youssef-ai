@@ -193,11 +193,42 @@ def init_db():
             content TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            id TEXT PRIMARY KEY,
+            secret_hash TEXT NOT NULL,
+            device TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_seen INTEGER,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            revoked_reason TEXT
+        );
+        CREATE INDEX IF NOT EXISTS auth_sessions_open ON auth_sessions(revoked_at, expires_at);
+        CREATE TABLE IF NOT EXISTS auth_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            identity TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            outcome TEXT NOT NULL DEFAULT 'failure'
+        );
+        CREATE INDEX IF NOT EXISTS auth_attempts_identity ON auth_attempts(identity, at);
         ''')
         # Phase 2 tables. Additive only: the Phase 1 tables above are untouched.
         c.executescript(AGENT_SCHEMA)
         _ensure_column(c, "memories", "kind", "kind TEXT NOT NULL DEFAULT 'note'")
         _ensure_column(c, "memories", "tags", "tags TEXT NOT NULL DEFAULT ''")
+        # Phase 3 (MVP): the folded form of a memory, for duplicate detection,
+        # and the time it was last edited. Old rows keep working: an empty key is
+        # filled by memory.migrate() below.
+        _ensure_column(c, "memories", "content_key", "content_key TEXT NOT NULL DEFAULT ''")
+        # The folded copy that the search index holds; the original stays in
+        # `content` and is what every caller reads back.
+        _ensure_column(c, "memories", "search_text", "search_text TEXT NOT NULL DEFAULT ''")
+        _ensure_column(c, "memories", "updated_at", "updated_at TEXT")
+        # Phase 3 (MVP): a retry is a fresh attempt that points at the task it
+        # replaces, so a consumed approval can never be spent twice.
+        _ensure_column(c, "tasks", "retry_of", "retry_of INTEGER")
+        _ensure_column(c, "tasks", "attempt", "attempt INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(c, "tasks", "canceled_at", "canceled_at TEXT")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")
@@ -211,6 +242,12 @@ def init_db():
     audit.backfill()
     _backfill_approval_hashes()
     ensure_database_id()
+    # The memory index is a migration of its own: it creates the FTS5 table and
+    # its triggers only when they are missing, and backfills rows written before
+    # they existed. Running it twice adds nothing.
+    from .memory import migrate as migrate_memory
+
+    migrate_memory()
     from .agent import recovery  # local import: recovery reads these tables
 
     recovery.reconcile()
