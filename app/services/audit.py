@@ -8,6 +8,7 @@ one straight line: a reader can tell that no row was inserted, removed or edited
 after the fact.
 """
 
+import contextlib
 import hashlib
 import json
 import threading
@@ -32,6 +33,40 @@ _WRITE_LOCK = threading.Lock()
 
 class AuditChainError(Exception):
     """Raised when the log is not a valid chain, so a new row is refused."""
+
+
+class WritesFrozen(Exception):
+    """Raised when a write arrives while a redaction is in progress."""
+
+
+# A redaction is only meaningful if nothing appends to the log while it runs.
+_FREEZE = threading.Lock()
+_freeze_depth = 0
+
+
+def _frozen() -> bool:
+    with _FREEZE:
+        return _freeze_depth > 0
+
+
+@contextlib.contextmanager
+def freeze_writes():
+    """Stop new audit writes while a redaction is recorded.
+
+    The freeze takes the write lock, so a writer already inside finishes before
+    the redaction starts, and every writer that arrives during it is refused
+    instead of quietly landing in the middle of it.
+    """
+    global _freeze_depth
+    with _FREEZE:
+        _freeze_depth += 1
+    _WRITE_LOCK.acquire()
+    try:
+        yield
+    finally:
+        _WRITE_LOCK.release()
+        with _FREEZE:
+            _freeze_depth -= 1
 
 
 def _check_tail(conn) -> None:
@@ -82,6 +117,8 @@ def record(
     outcome: str | None = None,
     detail: str | None = None,
 ) -> int:
+    if _frozen():
+        raise WritesFrozen("audit writes are frozen while a redaction is recorded")
     text = redact((detail or "")[:MAX_DETAIL]) or None
     if text and config.AUDIT_ENCRYPTION:
         text = envelope.seal(text, _aad(action, actor, tool, task_id, step_id, approval_id))
