@@ -96,8 +96,21 @@ def runtime_status():
 
 @app.get("/api/conversations")
 def conversations():
+    # Ordered by the last message, not by when the conversation was created: a
+    # conversation continued today belongs at the top, and the interface opens
+    # the first one, so the newest created would open the wrong thread.
     with connect() as c:
-        rows = c.execute("SELECT id, title, created_at FROM conversations ORDER BY id DESC LIMIT 30").fetchall()
+        rows = c.execute(
+            # Ordered by the highest message id, which is monotonic. A timestamp
+            # ties when two messages land in the same second, and the newest
+            # created conversation would then win over the one used last.
+            "SELECT c.id, c.title, c.created_at,"
+            " COALESCE(MAX(m.created_at), c.created_at) AS last_at,"
+            " COALESCE(MAX(m.id), 0) AS last_message_id"
+            " FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id"
+            " GROUP BY c.id, c.title, c.created_at"
+            " ORDER BY last_message_id DESC, c.id DESC LIMIT 30"
+        ).fetchall()
     return [dict(r) for r in rows]
 
 @app.get("/api/conversations/{conversation_id}")

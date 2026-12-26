@@ -8,6 +8,7 @@ with O_NOFOLLOW so a link cannot be swapped in between the check and the write.
 
 import os
 import stat
+import uuid
 from pathlib import Path
 
 from .. import config
@@ -192,8 +193,11 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     # Written beside the target and moved into place, so a failure half way
     # through cannot leave a truncated file or change an existing one.
     relative = path.strip().replace("\\", "/")
-    part_relative = relative + ".part"
-    part_target = target.with_name(target.name + ".part")
+    # A unique suffix per write: two writes to the same file at the same moment
+    # must not share one temporary name, or one of them moves the other's file.
+    part_suffix = uuid.uuid4().hex[:12]
+    part_relative = f"{relative}.{part_suffix}.part"
+    part_target = target.with_name(f"{target.name}.{part_suffix}.part")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     try:
         fd = _open_file(workspace_root(), part_relative, part_target, flags, 0o644)
