@@ -1,0 +1,234 @@
+"""The agent orchestrator: plan, run tools, stop at the approval gate.
+
+A task moves through these states:
+    running -> completed | failed | awaiting_approval | rejected
+
+When a step uses a tool that changes something (risk "confirm"), the task stops
+at "awaiting_approval" and nothing else runs until a person approves or rejects
+it through the approvals API. After an approval, resume() continues the plan.
+"""
+
+import json
+import re
+
+from .. import config
+from ..db import connect
+from ..memory import add_memory
+from ..tools.base import RISK_CONFIRM, ToolError
+from ..tools.registry import build_default_registry
+from . import approvals as approvals_store
+from .planner import BasicPlanner
+
+TOKEN_RE = re.compile(r"\{\{\s*(?:prev|steps?\.(\d+)\.output)\s*\}\}")
+MAX_TOKEN_OUTPUT = 20_000
+
+RUNNING = "running"
+AWAITING = "awaiting_approval"
+COMPLETED = "completed"
+FAILED = "failed"
+REJECTED = "rejected"
+
+
+class Orchestrator:
+    def __init__(self, registry=None, planner=None):
+        self.registry = registry if registry is not None else build_default_registry()
+        self.planner = planner if planner is not None else BasicPlanner()
+
+    # ------------------------------------------------------------------ tasks
+    def run(self, goal: str, max_steps: int | None = None) -> dict:
+        text = (goal or "").strip()
+        if not text:
+            raise ValueError("goal is empty")
+        limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), 50))
+        steps = self.planner.plan(text, max_steps=limit)[:limit]
+        with connect() as c:
+            cur = c.execute(
+                "INSERT INTO tasks(goal, status, plan) VALUES (?, ?, ?)",
+                (text, RUNNING, json.dumps([s.to_dict() for s in steps], ensure_ascii=False)),
+            )
+            task_id = cur.lastrowid
+            for step in steps:
+                c.execute(
+                    "INSERT INTO task_steps(task_id, step_index, action, tool, args, description, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'pending')",
+                    (
+                        task_id,
+                        step.index,
+                        step.action,
+                        step.tool,
+                        json.dumps(step.args, ensure_ascii=False),
+                        step.description,
+                    ),
+                )
+        return self._advance(task_id)
+
+    def resume(self, task_id: int) -> dict:
+        return self._advance(task_id)
+
+    def get_task(self, task_id: int):
+        with connect() as c:
+            row = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            steps = c.execute(
+                "SELECT * FROM task_steps WHERE task_id=? ORDER BY step_index", (task_id,)
+            ).fetchall()
+        task = dict(row)
+        task["plan"] = self._load_json(task.get("plan"), [])
+        task["steps"] = []
+        for step in steps:
+            item = dict(step)
+            item["args"] = self._load_json(item.get("args"), {})
+            task["steps"].append(item)
+        task["approvals"] = [
+            approval for approval in approvals_store.list_all(limit=500) if approval["task_id"] == task_id
+        ]
+        return task
+
+    def list_tasks(self, limit: int = 20) -> list[dict]:
+        with connect() as c:
+            rows = c.execute(
+                "SELECT id, goal, status, result, error, created_at, updated_at "
+                "FROM tasks ORDER BY id DESC LIMIT ?",
+                (max(1, min(int(limit), 200)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # -------------------------------------------------------------- internals
+    def _advance(self, task_id: int):
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        if task["status"] not in (RUNNING, AWAITING):
+            return task
+
+        outputs: dict[int, object] = {}
+        for step in task["steps"]:
+            if step["status"] == "done" and step["output"] is not None:
+                outputs[step["step_index"]] = step["output"]
+
+        for step in task["steps"]:
+            if step["status"] in ("done", "failed", "rejected"):
+                continue
+
+            approved_args = None
+            if step["status"] == "awaiting_approval":
+                approval = approvals_store.for_step(step["id"])
+                if approval is None or approval["status"] == approvals_store.PENDING:
+                    return self.get_task(task_id)
+                if approval["status"] != approvals_store.APPROVED:
+                    reason = f"approval {approval['status']}"
+                    self._set_step(step["id"], "rejected", error=reason)
+                    self._finish(task_id, REJECTED, error=reason)
+                    return self.get_task(task_id)
+                if isinstance(approval.get("args"), dict):
+                    approved_args = approval["args"]
+
+            if step["action"] == "answer":
+                text = self._fill(str(step["description"] or ""), outputs)
+                self._set_step(step["id"], "done", output=text)
+                outputs[step["step_index"]] = text
+                continue
+
+            tool_name = step["tool"] or ""
+            try:
+                tool = self.registry.get(tool_name)
+            except ToolError as exc:
+                self._set_step(step["id"], "failed", error=str(exc))
+                self._finish(task_id, FAILED, error=str(exc))
+                return self.get_task(task_id)
+
+            raw_args = approved_args if approved_args is not None else (step["args"] or {})
+            args = {
+                key: (self._fill(value, outputs) if isinstance(value, str) else value)
+                for key, value in raw_args.items()
+            }
+
+            if tool.risk == RISK_CONFIRM and approved_args is None:
+                if approvals_store.for_step(step["id"]) is None:
+                    approvals_store.create(
+                        task_id, step["id"], tool_name, args, reason=step["description"] or ""
+                    )
+                self._set_step(step["id"], "awaiting_approval")
+                self._set_status(task_id, AWAITING)
+                return self.get_task(task_id)
+
+            result = tool.run(args)
+            if not result.ok:
+                self._set_step(step["id"], "failed", error=result.error)
+                self._finish(task_id, FAILED, error=result.error)
+                return self.get_task(task_id)
+            self._set_step(step["id"], "done", output=result.output)
+            outputs[step["step_index"]] = result.output
+
+        finished = self.get_task(task_id)
+        result_value = None
+        for step in finished["steps"]:
+            if step["status"] == "done" and step["output"] not in (None, ""):
+                result_value = step["output"]
+        self._finish(task_id, COMPLETED, result=result_value)
+        if result_value is not None:
+            add_memory(f"مهمة الوكيل: {finished['goal']} → {result_value}", kind="task")
+        return self.get_task(task_id)
+
+    @staticmethod
+    def _render(value) -> str:
+        """Turn a step output into a short readable line."""
+        if isinstance(value, str):
+            return value[:MAX_TOKEN_OUTPUT]
+        if isinstance(value, dict):
+            if "path" in value and "bytes" in value:
+                return f"{value['path']} ({value['bytes']} بايت)"
+            if "count" in value and "entries" in value:
+                return f"{value['count']} عنصر"
+            if "path" in value:
+                return str(value["path"])
+            if "expression" in value:
+                return str(value["expression"])
+        return json.dumps(value, ensure_ascii=False)[:MAX_TOKEN_OUTPUT]
+
+    def _fill(self, value: str, outputs: dict[int, object]) -> str:
+        def replace(match):
+            index = int(match.group(1)) if match.group(1) else (max(outputs) if outputs else None)
+            if index is None or index not in outputs:
+                return ""
+            return self._render(outputs[index])
+
+        return TOKEN_RE.sub(replace, value)
+
+    @staticmethod
+    def _load_json(raw, default):
+        try:
+            return json.loads(raw) if raw else default
+        except (TypeError, json.JSONDecodeError):
+            return default
+
+    def _set_step(self, step_id: int, status: str, output=None, error: str | None = None) -> None:
+        with connect() as c:
+            if output is not None:
+                value = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+                c.execute(
+                    "UPDATE task_steps SET status=?, output=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (status, value, error, step_id),
+                )
+            else:
+                c.execute(
+                    "UPDATE task_steps SET status=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (status, error, step_id),
+                )
+
+    def _set_status(self, task_id: int, status: str) -> None:
+        with connect() as c:
+            c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, task_id)
+            )
+
+    def _finish(self, task_id: int, status: str, result=None, error: str | None = None) -> None:
+        value = None
+        if result is not None:
+            value = self._render(result)
+        with connect() as c:
+            c.execute(
+                "UPDATE tasks SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (status, value, error, task_id),
+            )
