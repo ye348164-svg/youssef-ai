@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
     args_hash TEXT,
     decision TEXT,
     outcome TEXT,
-    detail TEXT
+    detail TEXT,
+    prev_hash TEXT,
+    row_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,3 +103,6 @@ def init_db():
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")
+        # Phase 2.5: the audit log is a hash chain, so edits are detectable.
+        _ensure_column(c, "audit_log", "prev_hash", "prev_hash TEXT")
+        _ensure_column(c, "audit_log", "row_hash", "row_hash TEXT")
