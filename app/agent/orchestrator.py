@@ -266,6 +266,10 @@ class Orchestrator:
         with connect() as c:
             if output is not None:
                 value = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+                if config.AUDIT_ENCRYPTION and value:
+                    from ..services import envelope
+
+                    value = envelope.seal(value, f"step:{step_id}".encode("utf-8"))
                 c.execute(
                     "UPDATE task_steps SET status=?, output=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                     (status, value, error, step_id),
