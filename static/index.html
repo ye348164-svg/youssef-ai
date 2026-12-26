@@ -11,8 +11,14 @@
 .panel{background:#111522df;border:1px solid var(--line);border-radius:20px;overflow:hidden;box-shadow:0 20px 80px #0005}.messages{height:390px;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:12px}.msg{max-width:85%;padding:12px 15px;border-radius:16px;line-height:1.7;white-space:pre-wrap}.user{align-self:flex-start;background:#29254c;border:1px solid #494079}.assistant{align-self:flex-end;background:#1a2232;border:1px solid #2b3950}.empty{text-align:center;color:var(--muted);margin:auto}.inputrow{display:flex;gap:10px;padding:14px;border-top:1px solid var(--line)}textarea{flex:1;resize:vertical;min-height:50px;max-height:140px;background:#090e19;color:white;border:1px solid var(--line);border-radius:13px;padding:13px;font:inherit}button{background:linear-gradient(135deg,#8875ff,#5a48c7);border:0;color:white;padding:0 22px;border-radius:13px;font-weight:700;cursor:pointer}button:disabled{opacity:.5}.tools{display:flex;gap:9px;flex-wrap:wrap;margin-top:15px}.chip{font-size:12px;color:#c6cbe0;border:1px solid var(--line);padding:8px 11px;border-radius:99px}.foot{text-align:center;color:#7f8aa2;font-size:12px;margin-top:18px}
 @media(max-width:600px){.messages{height:55vh}.hero{padding-top:28px}.hero h1{font-size:25px}.msg{max-width:94%}.inputrow{padding:10px}button{padding:0 14px}}
 </style></head>
-<body><main class="wrap">
+<body><style>
+.engine{margin:0.8rem 0;padding:0.9rem 1rem;border-radius:12px;font-size:0.95rem;line-height:1.6;border:1px solid}
+.engine.warn{background:#fff7e6;border-color:#f0c36d;color:#7a5b00}
+.engine.bad{background:#fdecec;border-color:#e08b8b;color:#8a1f1f}
+.engine.ok{background:#eaf7ee;border-color:#8fce9f;color:#1f6b35}
+</style><main class="wrap">
 <header class="top"><div class="brand">YOUSSEF <span>AI</span></div><div class="status" id="status">جاري فحص النظام...</div></header>
+<div id="engine" class="engine" hidden></div>
 <section class="hero"><div class="orb"></div><h1>مساعدك الذكي، تحت أمرك</h1><p>خطط. فكّر. أنجز. وتأكد من النتيجة.</p>
 <div class="tools"><span class="chip">ذاكرة محلية</span><span class="chip">مدير مهام</span><span class="chip">نموذج قابل للتبديل</span><span class="chip">خصوصية محلية افتراضياً</span></div></section>
 <section class="panel"><div class="messages" id="messages"><div class="empty" id="empty">اكتب أول مهمة لـ YOUSSEF AI<br>مثلاً: اشرح لي فكرة مشروع أو ساعدني في كتابة خطة.</div></div>
@@ -23,6 +29,29 @@ let conversationId=null;
 const messages=document.getElementById('messages'), form=document.getElementById('form'), promptBox=document.getElementById('prompt'), send=document.getElementById('send');
 function add(role,text){const empty=document.getElementById('empty');if(empty)empty.remove();const d=document.createElement('div');d.className='msg '+role;d.textContent=text;messages.appendChild(d);messages.scrollTop=messages.scrollHeight}
 async function health(){try{const r=await fetch('/api/health');const d=await r.json();document.getElementById('status').textContent='متصل · '+d.provider}catch{document.getElementById('status').textContent='الخادم غير متاح'}}
+async function engine(){
+  const box=document.getElementById('engine');
+  box.hidden=false;box.className='engine';box.textContent='جاري فحص محرك النموذج...';
+  try{
+    const r=await fetch('/api/runtime/status');
+    const d=await r.json();
+    if(d.engine==='none'){
+      box.className='engine warn';
+      box.textContent='لا يوجد محرك نموذج محلي في هذه النسخة ('+d.provider+'). الردود تأتي من وضع الاختبار، والمهام لا تُخطط بنموذج.';
+      return;
+    }
+    if(d.ok){
+      box.className='engine ok';
+      box.textContent='المحرك المحلي يعمل · '+d.engine+' · '+d.model;
+      return;
+    }
+    box.className='engine bad';
+    box.textContent='محرك النموذج المحلي غير متاح: '+d.reason+'. المهام التي تحتاج تخطيطًا ستفشل بوضوح، ولن يتم التحويل تلقائيًا إلى المخطط القديم. شغّل Ollama ثم أعد تحميل الصفحة.';
+  }catch(err){
+    box.className='engine bad';
+    box.textContent='تعذر فحص محرك النموذج: '+err.message;
+  }
+}
 form.addEventListener('submit',async e=>{e.preventDefault();const message=promptBox.value.trim();if(!message)return;add('user',message);promptBox.value='';send.disabled=true;send.textContent='...';try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,conversation_id:conversationId})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'حدث خطأ');conversationId=d.conversation_id;add('assistant',d.answer)}catch(err){add('assistant','تعذر إكمال الطلب: '+err.message+'\nراجع إعداد النموذج في ملف .env.')}finally{send.disabled=false;send.textContent='إرسال';promptBox.focus()}});
-health();
+health();engine();setInterval(engine,30000);
 </script></body></html>
