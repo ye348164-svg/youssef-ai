@@ -173,7 +173,7 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
     return updated
 
 
-def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None):
+def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, claim_execution: bool = False):
     """Atomically spend an approval for exactly this tool call.
 
     Raises ApprovalError when the approval is missing, not approved, already
@@ -229,6 +229,17 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None):
                 (CONSUMED, approval_id, APPROVED, f"-{config.APPROVAL_TTL_HOURS} hours"),
             )
             claimed = cur.rowcount
+            if claimed == 1 and claim_execution:
+                # Same transaction as the claim: either the approval is spent and
+                # its execution has started, or neither happened. A duplicate
+                # execution row rolls the claim back instead of burning the
+                # approval.
+                c.execute(
+                    "INSERT INTO executions(approval_id, tool, args_hash, status) VALUES (?, ?, ?, 'started')",
+                    (approval_id, tool, expected),
+                )
+    except sqlite3.IntegrityError:
+        raise ApprovalError("this approval was already used to run the tool once") from None
     except sqlite3.Error as exc:
         # A locked database under contention is a refusal, never a retry loop.
         refuse(f"approval could not be claimed: {exc}")
