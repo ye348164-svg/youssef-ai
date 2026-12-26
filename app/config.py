@@ -15,6 +15,17 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _float_env(name: str, default: float) -> float:
+    """Read a float setting without crashing the app on a bad value."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
@@ -110,6 +121,20 @@ STREAM_TOKEN_DELAY_MS = max(0, _int_env("STREAM_TOKEN_DELAY_MS", 0))
 WORKER_ENABLED = os.getenv("WORKER_ENABLED", "1").strip() not in {"0", "false", "no"}
 # How long the worker waits before it looks for queued work again.
 WORKER_POLL_SECONDS = max(0.05, _int_env("WORKER_POLL_MS", 250) / 1000.0)
+
+
+# --- Memory retrieval: how much of the question a memory must answer ---------
+# A memory that shares no topic with the question is not neutral: the model reads
+# it as context and answers the wrong thing. The gate is the fraction of the
+# question's content words (stopwords already stripped) that a memory has to
+# contain. 0.5 keeps a memory that shares half of the question and refuses one
+# that shares a single common word out of many.
+MEMORY_MIN_COVERAGE = min(1.0, max(0.0, _float_env("MEMORY_MIN_COVERAGE", 0.5)))
+# How many memories may reach the prompt at once, and how many characters they
+# may take together. The user-context section cap in prompt_assembly is the
+# backstop; these are the numbers that decide it first.
+MEMORY_RETRIEVAL_LIMIT = max(1, min(_int_env("MEMORY_RETRIEVAL_LIMIT", 3), 10))
+MEMORY_MAX_CHARS = max(0, _int_env("MEMORY_MAX_CHARS", 600))
 
 
 # --- Model routing -----------------------------------------------------------

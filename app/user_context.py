@@ -17,15 +17,13 @@ item can never be read as a permission (see ``app/agent/policy.py``, which reads
 neither of these tables).
 """
 
-from . import memory
+from . import config, memory
 
 # The closed set. "note" stays because memory written before this module existed
 # uses it; the rest name what the user told the agent.
 KINDS = ("fact", "preference", "decision", "project", "note")
 DEFAULT_KIND = "fact"
 MAX_ITEM_CHARS = 240
-# How many candidates a render looks at before the character cap trims them.
-CANDIDATES = 8
 
 
 class ContextKindError(ValueError):
@@ -72,20 +70,25 @@ def _line(row: dict) -> str:
 def render(query: str, char_cap: int) -> dict:
     """The user context worth putting in front of the model for this message.
 
-    Relevance first: FTS5 over the user's own words, then the newest items when
-    the query matches nothing. The result is cut to ``char_cap`` characters, and
-    the report says how many items were dropped, so a small model never gets a
-    context it cannot afford.
+    Only memories that actually bear on the message reach the prompt: retrieval
+    is gated on content words and on a coverage floor (memory.find_relevant),
+    so a question about the capital of Japan gets no memory section at all
+    rather than the newest four rows. An empty section is correct; an unrelated
+    one changes the answer.
+
+    The block is cut to ``char_cap`` characters and to config.MEMORY_MAX_CHARS,
+    whichever is smaller, and the report says how many memories were considered
+    and how many were kept, so the gate is checkable from the API.
     """
-    found = memory.search_memories(query, limit=CANDIDATES)
-    rows = found.get("results") or memory.recent_memories(limit=4)
+    cap = min(max(0, int(char_cap)), config.MEMORY_MAX_CHARS)
+    found = memory.find_relevant(query)
     lines: list[str] = []
     used: list[int] = []
     chars = 0
     dropped = 0
-    for row in rows:
+    for row in found["results"]:
         line = _line(row)
-        if chars + len(line) + 1 > char_cap:
+        if chars + len(line) + 1 > cap:
             dropped += 1
             continue
         lines.append(line)
@@ -94,10 +97,13 @@ def render(query: str, char_cap: int) -> dict:
     return {
         "text": "\n".join(lines),
         "chars": chars,
-        "cap": char_cap,
+        "cap": cap,
         "used_ids": used,
         "dropped": dropped,
-        "engine": found.get("engine", "recent"),
+        "considered": found["considered"],
+        "kept": len(used),
+        "min_coverage": found["min_coverage"],
+        "engine": found["engine"],
     }
 
 
