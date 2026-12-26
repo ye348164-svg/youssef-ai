@@ -67,6 +67,11 @@ AUTH_TOKEN = os.getenv("AUTH_TOKEN", "")
 AUTH_SESSION_SECRET = os.getenv("AUTH_SESSION_SECRET", "")
 AUTH_SESSION_HOURS = _int_env("AUTH_SESSION_HOURS", 720)
 AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip() in {"1", "true", "yes"}
+# A client that keeps failing is locked out for a while. The count is stored in
+# the database, so a restart or a second process does not reset it.
+AUTH_MAX_FAILURES = max(1, _int_env("AUTH_MAX_FAILURES", 10))
+AUTH_FAILURE_WINDOW_SECONDS = max(1, _int_env("AUTH_FAILURE_WINDOW_SECONDS", 300))
+AUTH_LOCKOUT_SECONDS = max(1, _int_env("AUTH_LOCKOUT_SECONDS", 900))
 
 AUDIT_LOCK_PATH = os.getenv("AUDIT_LOCK_PATH", "")
 AUDIT_KEK = os.getenv("AUDIT_KEK", "")
