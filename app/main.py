@@ -14,6 +14,7 @@ from .agent.orchestrator import Orchestrator
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
 from .security import LoopbackOnlyMiddleware
 from .services import audit
+from .services.secrets import redact
 from .tools.executor import ExecutionRequest, ToolExecutor
 from .tools.base import RISK_CONFIRM, ToolError
 from .tools.registry import build_default_registry
@@ -81,7 +82,7 @@ async def send_chat(body: ChatInput):
     except Exception as e:  # noqa: BLE001
         # The provider message can carry a URL, a key fragment or internal
         # detail, so it goes to the server log and the client gets a short text.
-        print(f"provider error: {type(e).__name__}: {e}", flush=True)
+        print(f"provider error: {type(e).__name__}: {redact(e)}", flush=True)
         raise HTTPException(503, "تعذر الوصول إلى نموذج الذكاء الاصطناعي. راجع إعداد المزود في ملف .env.")
     with connect() as c:
         c.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, 'assistant', ?)", (cid, answer))
