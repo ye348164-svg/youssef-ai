@@ -7,6 +7,7 @@ with O_NOFOLLOW so a link cannot be swapped in between the check and the write.
 """
 
 import os
+import stat
 from pathlib import Path
 
 from .. import config
@@ -132,6 +133,13 @@ def read_file(path: str):
         fd = _open_file(workspace_root(), path.strip().replace("\\", "/"), target, os.O_RDONLY)
     except OSError as exc:
         raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ToolError("path is not a regular file")
+    except OSError as exc:
+        os.close(fd)
+        raise ToolError(f"file could not be inspected safely: {exc.strerror or exc}") from None
     chunks = []
     total = 0
     try:
