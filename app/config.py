@@ -33,6 +33,9 @@ AGENT_MAX_STEPS = min(_int_env("AGENT_MAX_STEPS", 10), 10)
 MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
 # One tool call may not run longer than this, and only this many may run at once.
 TOOL_TIMEOUT_SECONDS = _int_env("TOOL_TIMEOUT_SECONDS", 15)
+# A tool that changes something runs in its own process so it can really be
+# stopped. Tests may turn this off to exercise the thread path.
+ISOLATE_STATE_CHANGING_TOOLS = os.getenv("ISOLATE_STATE_CHANGING_TOOLS", "1").strip() not in {"0", "false", "no"}
 # The audit anchor lives outside the database on purpose: a rewrite of the chain
 # inside the database then stops matching the head recorded here.
 AUDIT_ANCHOR_PATH = os.getenv("AUDIT_ANCHOR_PATH", "data/audit_anchor.jsonl")
