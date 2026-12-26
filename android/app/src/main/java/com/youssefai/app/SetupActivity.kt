@@ -83,7 +83,13 @@ class SetupActivity : Activity() {
     }
 
     private fun copyTermuxCommand() {
-        val command = "pkg install python\ncd ~/youssef-ai\npip install -r requirements.txt\npython run.py"
+        val command = """
+            pkg install -y git python
+            git clone https://github.com/ye348164-svg/youssef-ai
+            cd youssef-ai
+            pip install -r requirements.txt
+            python run.py
+        """.trimIndent()
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("YOUSSEF AI", command))
         Toast.makeText(this, R.string.copy_hint, Toast.LENGTH_SHORT).show()
