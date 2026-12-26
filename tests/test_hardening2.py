@@ -634,7 +634,8 @@ def test_the_anchor_detects_a_deleted_tail_and_a_rewritten_head(tmp_path, monkey
     with connect() as c:
         c.execute("UPDATE audit_log SET row_hash='rewritten' WHERE id=?", (last["id"],))
     ok, message = anchor.verify_against_anchor()
-    assert ok is False and "no longer hashes" in message, message
+    assert ok is False, message
+    assert "signature" in message or "no longer hashes" in message, message
     with connect() as c:
         c.execute("UPDATE audit_log SET row_hash=? WHERE id=?", (last["row_hash"], last["id"]))
     assert anchor.verify_against_anchor()[0] is True
@@ -1039,11 +1040,13 @@ def test_a_replayed_older_checkpoint_is_detected(monkeypatch):
         def __exit__(self, *args):
             return False
 
+    monkeypatch.setattr(config, "ANCHOR_SIGNING_KEY", "test-key")
     db = anchor.database_id()
-    entries = [
-        {"db": db, "last_id": 5, "last_hash": "x", "count": 10},
-        {"db": db, "last_id": 2, "last_hash": "y", "count": 3},  # older, replayed after
-    ]
+    first = {"db": db, "seq": 1, "last_id": 5, "last_hash": "x", "count": 10}
+    second = {"db": db, "seq": 2, "last_id": 2, "last_hash": "y", "count": 3}
+    first["sig"] = anchor._sign(first)
+    second["sig"] = anchor._sign(second)
+    entries = [first, second]
     import json as _json
 
     monkeypatch.setattr(anchor_store.request, "urlopen", lambda req, timeout=10: FakeResponse(_json.dumps(entries).encode()))
@@ -1052,3 +1055,126 @@ def test_a_replayed_older_checkpoint_is_detected(monkeypatch):
 
     ok, message = anchor.verify_against_anchor()
     assert ok is False and "replayed" in message, message
+
+
+# ------------------------------------------------- 17. the S3 anchor store
+class FakeS3:
+    """A stub S3 client: enough of the API to test the store's contract."""
+
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+        self.puts: list[dict] = []
+        self.fail_put = False
+        self.fail_list = False
+
+    def put_object(self, **kwargs):
+        if self.fail_put:
+            raise RuntimeError("the bucket refused the write")
+        self.puts.append(kwargs)
+        if kwargs["Key"] in self.objects:
+            raise RuntimeError("this stub never overwrites: key already exists")
+        self.objects[kwargs["Key"]] = kwargs["Body"]
+        return {"ETag": "stub"}
+
+    def list_objects_v2(self, Bucket, Prefix=""):
+        if self.fail_list:
+            raise RuntimeError("the bucket is unreachable")
+        keys = sorted(key for key in self.objects if key.startswith(Prefix))
+        return {"Contents": [{"Key": key} for key in keys]}
+
+    def get_object(self, Bucket, Key):
+        class Body:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self):
+                return self.data
+
+        return {"Body": Body(self.objects[Key])}
+
+
+def test_the_s3_anchor_never_overwrites_and_locks_when_asked():
+    from app.services.s3_anchor_store import S3AnchorStore
+
+    client = FakeS3()
+    store = S3AnchorStore("youssef-ai-anchor", prefix="anchor/", client=client,
+                          retention_days=30, lock_mode="GOVERNANCE")
+    store.append({"db": "d", "last_id": 1, "last_hash": "abc", "count": 1})
+    store.append({"db": "d", "last_id": 2, "last_hash": "def", "count": 2})
+
+    assert len(client.objects) == 2, "each checkpoint must be a new object"
+    for call in client.puts:
+        assert call["ObjectLockMode"] == "GOVERNANCE"
+        assert call["ObjectLockRetainUntilDate"] > __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        )
+    entries = store.read()
+    assert [entry["last_id"] for entry in entries] == [1, 2], "checkpoints come back in order"
+
+
+def test_an_s3_outage_is_a_failure_not_a_pass():
+    from app.services.s3_anchor_store import S3AnchorStore
+
+    client = FakeS3()
+    client.fail_put = True
+    store = S3AnchorStore("bucket", client=client)
+    with pytest.raises(Exception) as error:
+        store.append({"db": "d", "last_id": 1, "last_hash": "x", "count": 1})
+    assert "could not be written" in str(error.value)
+
+    client.fail_put = False
+    client.fail_list = True
+    with pytest.raises(Exception) as error:
+        store.read()
+    assert "could not be listed" in str(error.value)
+
+
+def test_a_checkpoint_that_was_edited_in_the_bucket_is_detected(monkeypatch):
+    from app.services import anchor
+    from app.services.s3_anchor_store import S3AnchorStore
+
+    client = FakeS3()
+    store = S3AnchorStore("bucket", client=client)
+    monkeypatch.setattr(config, "ANCHOR_PROVIDER", "s3")
+    monkeypatch.setattr(config, "ANCHOR_S3_BUCKET", "bucket")
+    monkeypatch.setattr(anchor, "_store", lambda: store)
+
+    audit.record("s3.probe", actor="test", detail="one")
+    entry = anchor.record_checkpoint()
+    assert anchor.verify_against_anchor()[0] is True
+
+    key = next(iter(client.objects))
+    tampered = dict(entry)
+    tampered["last_hash"] = "0" * 64
+    client.objects[key] = __import__("json").dumps(tampered).encode()
+
+    ok, message = anchor.verify_against_anchor()
+    assert ok is False, message
+    assert "signature" in message or "no longer hashes" in message, message
+
+
+def test_a_worker_that_lost_its_lease_cannot_write_results(client):
+    from app.agent import leases
+    from app.agent.orchestrator import Orchestrator
+
+    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف stale.txt فيه "x"'})
+    task = created.json()
+    with connect() as c:
+        c.execute("UPDATE tasks SET status='running' WHERE id=?", (task["id"],))
+        c.execute("UPDATE task_steps SET status='pending' WHERE task_id=?", (task["id"],))
+
+    worker = Orchestrator()
+    stale = leases.acquire(task["id"], worker.owner)
+    assert stale
+    worker._lease = stale
+
+    # Another worker takes the task over: the lease expires and is re-acquired.
+    with connect() as c:
+        c.execute("UPDATE task_leases SET expires_at='2000-01-01 00:00:00' WHERE task_id=?", (task["id"],))
+    taken = leases.acquire(task["id"], "worker-new")
+    assert taken and taken["token"] == stale["token"] + 1
+
+    worker._set_status(task["id"], "completed")
+    with connect() as c:
+        stored = c.execute("SELECT status FROM tasks WHERE id=?", (task["id"],)).fetchone()
+    assert stored["status"] != "completed", "a stale worker must not write a result"
