@@ -804,3 +804,105 @@ def test_the_executor_records_a_killed_tool_as_unconfirmed(client, monkeypatch):
         ).fetchone()
     assert execution["status"] == "unconfirmed"
     assert audit_row["outcome"] == "unconfirmed"
+
+
+# ------------------------------------------- 14. startup integrity and gaps
+def test_startup_refuses_to_serve_on_a_broken_chain():
+    from app.services import integrity
+
+    assert integrity.enforce()["chain_ok"] is True
+
+    with connect() as c:
+        row = c.execute("SELECT id, outcome FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        c.execute("UPDATE audit_log SET outcome='rewritten' WHERE id=?", (row["id"],))
+    try:
+        with pytest.raises(integrity.IntegrityError):
+            integrity.enforce()
+    finally:
+        with connect() as c:
+            c.execute("UPDATE audit_log SET outcome=? WHERE id=?", (row["outcome"], row["id"]))
+    assert integrity.enforce()["chain_ok"] is True
+
+
+def test_startup_refuses_when_the_log_does_not_match_its_anchor(tmp_path, monkeypatch):
+    from app.services import anchor, integrity
+
+    monkeypatch.setattr(config, "AUDIT_ANCHOR_PATH", str(tmp_path / "anchor.jsonl"))
+    audit.record("integrity.probe", actor="test", detail="one")
+    anchor.record_checkpoint()
+
+    with connect() as c:
+        row = c.execute("SELECT id, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        c.execute("UPDATE audit_log SET detail='rewritten after the checkpoint' WHERE id=?", (row["id"],))
+    from app.services import historical
+
+    historical.rebuild_chain()  # the chain now verifies again; the anchor still remembers
+    try:
+        with pytest.raises(integrity.IntegrityError) as error:
+            integrity.enforce()
+        assert "anchor" in str(error.value)
+    finally:
+        with connect() as c:
+            c.execute("UPDATE audit_log SET detail=? WHERE id=?", (row["detail"], row["id"]))
+        historical.rebuild_chain()
+        anchor.record_checkpoint()
+    assert integrity.enforce()["anchor_ok"] is True
+
+
+def test_a_response_too_large_to_inspect_is_not_sent(client, monkeypatch):
+    from app.security import RedactResponsesMiddleware
+
+    monkeypatch.setattr(RedactResponsesMiddleware, "MAX_BYTES", 10)
+    response = client.get("/api/memories")
+    assert response.status_code == 500, response.text
+    assert "too large" in response.text
+
+
+def test_an_approval_cannot_be_spent_without_its_execution_starting():
+    """The claim and the execution row are one transaction, or neither happens."""
+    approval = approvals_store.create(None, None, "workspace_write", {"path": "atomic.txt", "content": "x"}, reason="t")
+    approvals_store.decide(approval["id"], "approved", "test", "")
+    with connect() as c:
+        c.execute(
+            "INSERT INTO executions(approval_id, tool, status) VALUES (?, 'workspace_write', 'started')",
+            (approval["id"],),
+        )
+    with pytest.raises(approvals_store.ApprovalError):
+        approvals_store.consume(
+            approval["id"], "workspace_write", {"path": "atomic.txt", "content": "x"}, claim_execution=True
+        )
+    stored = approvals_store.get(approval["id"])
+    assert stored["used"] is False and stored["status"] == "approved", stored
+
+
+def test_a_process_that_will_not_stop_keeps_its_capacity(client, monkeypatch):
+    from app.tools import executor as executor_module
+
+    monkeypatch.setattr(config, "ISOLATE_STATE_CHANGING_TOOLS", True)
+    monkeypatch.setattr(config, "MAX_CONCURRENT_TOOL_RUNS", 1)
+    monkeypatch.setattr(
+        executor_module,
+        "run_isolated",
+        lambda tool_name, args, timeout: {"status": "stuck", "stopped": False},
+    )
+
+    executor = executor_module.ToolExecutor(build_default_registry())
+    first = approvals_store.create(None, None, "workspace_write", {"path": "stuck.txt", "content": "x"}, reason="t")
+    approvals_store.decide(first["id"], "approved", "test", "")
+    result = executor.execute(
+        ExecutionRequest(tool="workspace_write", args={"path": "stuck.txt", "content": "x"},
+                         approval_id=first["id"], actor="test")
+    )
+    assert result.ok is False
+    assert "could not be stopped" in (result.error or "")
+
+    # The capacity was not handed back, so the next call is refused as busy.
+    second = approvals_store.create(None, None, "workspace_write", {"path": "stuck2.txt", "content": "x"}, reason="t")
+    approvals_store.decide(second["id"], "approved", "test", "")
+    refused = executor.execute(
+        ExecutionRequest(tool="workspace_write", args={"path": "stuck2.txt", "content": "x"},
+                         approval_id=second["id"], actor="test")
+    )
+    assert refused.ok is False and "in flight" in (refused.error or "")
+    # Give the capacity back so later tests are not starved.
+    executor_module._slot().release()
