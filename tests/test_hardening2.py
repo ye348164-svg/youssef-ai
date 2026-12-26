@@ -87,20 +87,115 @@ def test_verification_covers_every_row_not_just_the_first_page():
     assert message.startswith(str(audit.count())), message
 
 
-def test_legacy_rows_are_chained_on_startup():
+def test_a_hash_removed_after_the_chain_is_not_re_signed():
+    """A hole in the middle of the chain is evidence, so it is never filled."""
+    audit.record("chain.probe", actor="test", detail="row before the hole")
+    audit.record("chain.probe2", actor="test", detail="row whose hash is removed")
     with connect() as c:
-        c.execute("INSERT INTO audit_log(action, actor, detail) VALUES ('legacy.row', 'old', 'before the chain')")
-        legacy_id = c.execute("SELECT MAX(id) AS id FROM audit_log").fetchone()["id"]
-        row = c.execute("SELECT row_hash FROM audit_log WHERE id=?", (legacy_id,)).fetchone()
-        assert row["row_hash"] is None
+        row = c.execute("SELECT id, row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        c.execute("UPDATE audit_log SET prev_hash=NULL, row_hash=NULL WHERE id=?", (row["id"],))
 
-    init_db()
+    try:
+        assert audit.backfill() == -1
+        with connect() as c:
+            after = c.execute("SELECT row_hash FROM audit_log WHERE id=?", (row["id"],)).fetchone()
+        assert after["row_hash"] is None, "a hole after the chain must not be re-signed"
+        assert audit.verify_chain()[0] is False
+    finally:
+        with connect() as c:
+            before = c.execute(
+                "SELECT row_hash FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT 1", (row["id"],)
+            ).fetchone()
+            c.execute(
+                "UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?",
+                (before["row_hash"], row["row_hash"], row["id"]),
+            )
+        assert audit.verify_chain()[0] is True
 
+
+def test_a_legacy_prefix_is_chained_on_first_start(tmp_path):
+    """Rows that predate the chain (a leading run without hashes) get filled."""
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    db_path = str(tmp_path / "legacy.db")
+    script = (
+        "import os, sys\n"
+        "sys.path.insert(0, os.environ['ROOT'])\n"
+        "from app.db import init_db, connect\n"
+        "init_db()\n"
+        "c = connect()\n"
+        "c.execute(\"INSERT INTO audit_log(action, actor, detail) VALUES ('old.one','a','first')\")\n"
+        "c.execute(\"INSERT INTO audit_log(action, actor, detail) VALUES ('old.two','a','second')\")\n"
+        "c.commit()\n"
+        "from app.services import audit\n"
+        "filled = audit.backfill()\n"
+        "ok, message = audit.verify_chain()\n"
+        "print(filled, ok, message)\n"
+        "assert filled == 2 and ok, message\n"
+    )
+    env = dict(os.environ, ROOT=str(root), DATABASE_PATH=db_path, AI_PROVIDER="mock",
+               WORKSPACE_DIR=str(tmp_path / "ws"))
+    result = subprocess.run([sys.executable, "-c", script], cwd=str(root), env=env,
+                            capture_output=True, text=True, timeout=100)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "2 True" in result.stdout
+
+
+def test_an_edited_row_breaks_the_chain():
     with connect() as c:
-        row = c.execute("SELECT prev_hash, row_hash FROM audit_log WHERE id=?", (legacy_id,)).fetchone()
-    assert row["row_hash"] and row["prev_hash"]
-    ok, message = audit.verify_chain()
-    assert ok, message
+        row = c.execute("SELECT id, outcome FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        c.execute("UPDATE audit_log SET outcome='edited' WHERE id=?", (row["id"],))
+    try:
+        ok, message = audit.verify_chain()
+        assert ok is False and "does not match" in message
+    finally:
+        with connect() as c:
+            c.execute("UPDATE audit_log SET outcome=? WHERE id=?", (row["outcome"], row["id"]))
+        assert audit.verify_chain()[0] is True
+
+
+def test_redaction_covers_json_quoted_and_private_key_shapes():
+    samples = (
+        '{"api_key": "abcd1234secret"}',
+        '{"Authorization": "Bearer abcdef12345678"}',
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+    )
+    for text in samples:
+        cleaned = redact(text)
+        assert cleaned != text
+        assert "abcd1234secret" not in cleaned
+        assert "MIIEow" not in cleaned
+
+
+def test_tool_errors_and_output_are_redacted_before_they_reach_a_caller():
+    def leaky():
+        return {"note": 'token: "ghp_abcdefgh12345678"', "ok": 1}
+
+    def broken():
+        raise ToolError("failed while using api_key=sk-live-abcdef123456")
+
+    registry = ToolRegistry()
+    registry.register(Tool(name="leaky", description="leaks", params={}, func=leaky, risk=RISK_CONFIRM))
+    registry.register(Tool(name="broken", description="breaks", params={}, func=broken, risk=RISK_CONFIRM))
+    executor = ToolExecutor(registry)
+
+    # The leak is real at the tool boundary: the raw value carries the token.
+    assert "ghp_abcdefgh12345678" in str(leaky())
+
+    approval = approvals_store.create(None, None, "leaky", {}, reason="test")
+    approvals_store.decide(approval["id"], "approved", "test", "")
+    good = executor.execute(ExecutionRequest(tool="leaky", args={}, approval_id=approval["id"], actor="test"))
+    assert good.ok is True
+    assert "ghp_abcdefgh12345678" not in str(good.output)
+    assert "***" in str(good.output)
+
+    approval = approvals_store.create(None, None, "broken", {}, reason="test")
+    approvals_store.decide(approval["id"], "approved", "test", "")
+    bad = executor.execute(ExecutionRequest(tool="broken", args={}, approval_id=approval["id"], actor="test"))
+    assert bad.ok is False
+    assert "sk-live-abcdef123456" not in (bad.error or "")
 
 
 def test_redaction_covers_the_shapes_that_leak():
