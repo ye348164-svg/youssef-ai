@@ -118,6 +118,9 @@ a{color:var(--blue);text-decoration:none}
 .item:hover{border-color:var(--line-strong);transform:translateY(-1px)}
 .item .t{display:flex;justify-content:space-between;gap:10px;align-items:center;font-weight:600}
 .item .m{color:var(--muted);font-size:12.5px;margin-top:6px;line-height:1.7}
+/* action buttons inside a list row stay on one line and stay small */
+.item .acts{display:flex;gap:6px;align-items:center;flex-shrink:0}
+.item .acts .btn{padding:6px 10px;font-size:12.5px;border-radius:10px}
 .tag{font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--line-strong);color:var(--muted)}
 .tag.done{color:var(--green);border-color:rgba(73,211,160,.4)}
 .tag.fail{color:var(--red);border-color:rgba(255,107,127,.4)}
@@ -227,13 +230,40 @@ a{color:var(--blue);text-decoration:none}
     <!-- ============================ TASKS =========================== -->
     <section class="view" id="view-tasks">
       <div class="head"><div><h1>المهام</h1><p>كل مهمة، خطواتها، ونتيجتها.</p></div><div class="pill" id="tasks-count"><span class="led"></span><span>—</span></div></div>
+      <div class="card pad" style="margin-bottom:14px">
+        <strong>مهمة جديدة</strong>
+        <form id="task-form" style="margin-top:10px">
+          <div class="field" style="margin-bottom:10px">
+            <label for="task-goal">الهدف</label>
+            <input id="task-goal" maxlength="4000" placeholder="مثال: اكتب ملف note.txt فيه مرحبا">
+          </div>
+          <div class="row">
+            <button class="btn primary" id="task-create" type="submit">إنشاء المهمة</button>
+            <span class="note" id="task-hint" style="margin:0">المهمة تتخطط وتتنفذ على جهازك، وأي أداة تغيّر حاجة بتوقف عند بوابة الموافقة.</span>
+          </div>
+        </form>
+      </div>
       <div class="list" id="tasks-list"><div class="empty">لا توجد مهام بعد<small>اطلب مهمة من المحادثة وستظهر هنا</small></div></div>
       <div id="task-detail" style="margin-top:14px"></div>
     </section>
 
     <!-- ============================ MEMORY ========================== -->
     <section class="view" id="view-memory">
-      <div class="head"><div><h1>الذاكرة</h1><p>ما يتذكره الوكيل عنك، ويمكنك حذفه.</p></div></div>
+      <div class="head"><div><h1>الذاكرة</h1><p>ما يتذكره الوكيل عنك، ويمكنك تعديله أو حذفه.</p></div></div>
+      <div class="card pad" style="margin-bottom:14px">
+        <form id="mem-search">
+          <div class="field" style="margin-bottom:10px">
+            <label for="mem-q">بحث في الذاكرة</label>
+            <input id="mem-q" maxlength="400" placeholder="اكتب كلمة أو جملة…">
+          </div>
+          <div class="row">
+            <button class="btn primary" type="submit">بحث</button>
+            <button class="btn ghost" id="mem-clear" type="button">كل الذكريات</button>
+          </div>
+        </form>
+        <div class="note" id="mem-engine"></div>
+        <div class="note" id="mem-note"></div>
+      </div>
       <div class="list" id="memory-list"><div class="empty">لا توجد ذكريات بعد<small>تُحفظ الذكريات محلياً عندما تكتمل مهمة</small></div></div>
     </section>
 
@@ -260,9 +290,13 @@ a{color:var(--blue);text-decoration:none}
           <div class="switch"><div><div>عرض أوقات الرسائل</div><div class="note">يظهر وقت كل رسالة في المحادثة.</div></div><div class="toggle" id="tg-time"><i></i></div></div>
         </div>
         <div class="card pad">
-          <strong>الجلسة</strong>
-          <div class="field" style="margin-top:14px"><label>الأجهزة المرتبطة</label><div class="pill" id="set-paired"><span class="led"></span><span>—</span></div></div>
-          <div class="note">لإبطال كل الأجهزة: نفّذ <code>python -m app.auth pair</code> على الخادم، ثم اربط الهاتف من جديد. هذا يُنهي كل الجلسات القائمة.</div>
+          <strong>الجلسة والأجهزة</strong>
+          <div class="field" style="margin-top:14px"><label>هذا الجهاز</label><div class="pill" id="set-paired"><span class="led"></span><span>—</span></div></div>
+          <div class="list" id="set-sessions" style="margin-top:10px"></div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn danger" id="logout-all" type="button">إنهاء كل الجلسات</button>
+          </div>
+          <div class="note">إنهاء كل الجلسات يقطع كل الأجهزة، ومنها هذا الجهاز. لإعادة الربط: <code>python -m app.auth pair</code> على الخادم، ثم افتح رابط الربط على الهاتف.</div>
         </div>
       </div>
     </section>
@@ -486,9 +520,15 @@ async function loadDashboard(){
 function tagClass(s){
   if (s === 'completed') return 'done';
   if (s === 'failed' || s === 'rejected') return 'fail';
+  if (s === 'canceled' || s === 'interrupted') return 'fail';
   if (s === 'awaiting_approval' || s === 'running' || s === 'planning') return 'wait';
   return '';
 }
+const STATUS_AR = {
+  planning: 'تخطيط', running: 'بتشتغل', awaiting_approval: 'مستنية موافقة',
+  completed: 'خلصت', failed: 'فشلت', rejected: 'مرفوضة', canceled: 'ملغية', interrupted: 'متوقفة'
+};
+function statusLabel(s){ return STATUS_AR[s] || s || ''; }
 
 /* ------------------------------------------------------------------ tasks */
 async function loadTasks(){
@@ -498,53 +538,164 @@ async function loadTasks(){
   const list = $('tasks-list');
   if (!tasks.length){ list.innerHTML = '<div class="empty">لا توجد مهام بعد<small>اطلب مهمة من المحادثة وستظهر هنا</small></div>'; return; }
   list.innerHTML = tasks.map(t => `<div class="item" data-task="${esc(t.id)}">
-    <div class="t"><span>${esc(t.goal || '')}</span><span class="tag ${tagClass(t.status)}">${esc(t.status || '')}</span></div>
-    <div class="m">#${esc(t.id)} · ${esc(t.created_at || '')}${t.error ? ' · ' + esc(t.error) : ''}</div></div>`).join('');
+    <div class="t"><span>${esc(t.goal || '')}</span><span class="tag ${tagClass(t.status)}" title="${esc(t.status || '')}">${esc(statusLabel(t.status))}</span></div>
+    <div class="m">#${esc(t.id)}${t.retry_of ? ' · محاولة ' + esc(t.attempt || 2) + ' بديلة عن #' + esc(t.retry_of) : ''} · ${esc(t.created_at || '')}${t.error ? ' · ' + esc(t.error) : ''}</div></div>`).join('');
   list.querySelectorAll('[data-task]').forEach(el => el.onclick = () => openTask(el.dataset.task));
 }
 async function openTask(id){
   try{
     const t = await (await fetch('/api/agent/tasks/' + id)).json();
+    if (t.detail) throw new Error(t.detail);
     const steps = t.steps || [];
     const done = steps.filter(s => s.status === 'done').length;
     const pct = steps.length ? Math.round(done / steps.length * 100) : 0;
+    const canCancel = t.status === 'running' || t.status === 'awaiting_approval';
+    const canRetry = t.status === 'failed' || t.status === 'rejected' || t.status === 'canceled';
+    const chain = t.retry_of ? `<div class="note">محاولة ${esc(t.attempt || 2)} · بديلة عن المهمة #${esc(t.retry_of)}</div>` : '';
     $('task-detail').innerHTML = `<div class="card pad">
       <div class="t" style="display:flex;justify-content:space-between;align-items:center">
-        <strong>#${esc(t.id)} · ${esc(t.goal || '')}</strong><span class="tag ${tagClass(t.status)}">${esc(t.status || '')}</span>
+        <strong>#${esc(t.id)} · ${esc(t.goal || '')}</strong><span class="tag ${tagClass(t.status)}" title="${esc(t.status || '')}">${esc(statusLabel(t.status))}</span>
       </div>
+      ${chain}
       <div class="progress"><i style="width:${pct}%"></i></div>
       <div class="note">${done} من ${steps.length} خطوة · ${pct}%</div>
       <div class="list" style="margin-top:12px">
         ${steps.map(s => `<div class="item" style="cursor:default">
-          <div class="t"><span>${esc(s.step_index)}. ${esc(s.description || s.action || '')}</span><span class="tag ${tagClass(s.status)}">${esc(s.status || '')}</span></div>
+          <div class="t"><span>${esc(s.step_index)}. ${esc(s.description || s.action || '')}</span><span class="tag ${tagClass(s.status)}" title="${esc(s.status || '')}">${esc(statusLabel(s.status))}</span></div>
           <div class="m">${s.tool ? 'أداة: ' + esc(s.tool) : 'إجابة'}${s.error ? ' · ' + esc(s.error) : ''}</div>
         </div>`).join('') || '<div class="empty">لا خطوات بعد</div>'}
       </div>
       ${t.error ? `<div class="banner bad" style="margin-top:12px">${esc(t.error)}</div>` : ''}
       ${t.result ? `<div class="banner ok" style="margin-top:12px">${esc(t.result)}</div>` : ''}
+      <div class="row" style="margin-top:14px">
+        ${canCancel ? `<button class="btn danger" id="task-cancel" type="button">إلغاء المهمة</button>` : ''}
+        ${canRetry ? `<button class="btn primary" id="task-retry" type="button">إعادة المحاولة</button>` : ''}
+      </div>
+      <div class="note" id="task-action-note"></div>
     </div>`;
+    const cancelBtn = $('task-cancel');
+    if (cancelBtn) cancelBtn.onclick = () => cancelTask(t.id);
+    const retryBtn = $('task-retry');
+    if (retryBtn) retryBtn.onclick = () => retryTask(t.id);
   }catch(err){
     $('task-detail').innerHTML = `<div class="banner bad">تعذر تحميل المهمة: ${esc(err.message)}</div>`;
   }
 }
+async function createTask(goal){
+  const button = $('task-create');
+  const hint = $('task-hint');
+  button.disabled = true;
+  hint.textContent = 'بتتخطط وتتنفذ…';
+  try{
+    const r = await fetch('/api/agent/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({goal})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل إنشاء المهمة');
+    $('task-goal').value = '';
+    await loadTasks();
+    await openTask(d.id);
+    hint.textContent = 'المهمة #' + d.id + ' · ' + statusLabel(d.status);
+  }catch(err){
+    hint.textContent = 'تعذر إنشاء المهمة: ' + err.message;
+  }finally{
+    button.disabled = false;
+  }
+}
+async function cancelTask(id){
+  const note = $('task-action-note');
+  if (note) note.textContent = 'بنسحب المهمة…';
+  try{
+    const r = await fetch(`/api/agent/tasks/${id}/cancel`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({reason:'أُلغي من الواجهة'})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل الإلغاء');
+    await loadTasks();
+    await openTask(id);
+  }catch(err){
+    if (note) note.textContent = 'تعذر الإلغاء: ' + err.message;
+  }
+}
+async function retryTask(id){
+  const note = $('task-action-note');
+  if (note) note.textContent = 'بنبدأ محاولة جديدة…';
+  try{
+    const r = await fetch(`/api/agent/tasks/${id}/retry`, {method:'POST'});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشلت إعادة المحاولة');
+    await loadTasks();
+    await openTask(d.id);
+  }catch(err){
+    if (note) note.textContent = 'تعذرت إعادة المحاولة: ' + err.message;
+  }
+}
 
 /* ----------------------------------------------------------------- memory */
-async function loadMemory(){
-  let rows = [];
-  try{ rows = await (await fetch('/api/memories')).json(); }catch{}
+async function loadMemory(query){
   const list = $('memory-list');
-  if (!Array.isArray(rows) || !rows.length){
-    list.innerHTML = '<div class="empty">لا توجد ذكريات بعد<small>تُحفظ الذكريات محلياً عندما تكتمل مهمة</small></div>';
+  const engine = $('mem-engine');
+  let rows = [];
+  try{
+    if (query){
+      const d = await (await fetch('/api/memories/search?q=' + encodeURIComponent(query))).json();
+      rows = d.results || [];
+      engine.textContent = rows.length
+        ? `نتائج البحث (${d.count}) · ${d.engine === 'fts5' ? 'فهرس FTS5' : 'بحث نصي'}`
+        : 'مفيش نتائج للبحث ده.';
+    } else {
+      rows = await (await fetch('/api/memories')).json();
+      engine.textContent = '';
+    }
+  }catch(err){
+    list.innerHTML = `<div class="banner bad">تعذر تحميل الذاكرة: ${esc(err.message)}</div>`;
     return;
   }
-  list.innerHTML = rows.map(m => `<div class="item" style="cursor:default">
-    <div class="t"><span>${esc(m.content)}</span><button class="btn danger" data-del="${esc(m.id)}">حذف</button></div>
-    <div class="m">#${esc(m.id)} · ${esc(m.created_at || '')}</div></div>`).join('');
+  if (!Array.isArray(rows) || !rows.length){
+    list.innerHTML = query
+      ? '<div class="empty">مفيش نتائج<small>جرّب كلمة تانية</small></div>'
+      : '<div class="empty">لا توجد ذكريات بعد<small>تُحفظ الذكريات محلياً عندما تكتمل مهمة</small></div>';
+    return;
+  }
+  list.innerHTML = rows.map(m => `<div class="item" style="cursor:default" data-mem="${esc(m.id)}">
+    <div class="t"><span>${esc(m.content)}</span>
+      <span class="acts">
+        <button class="btn ghost" data-edit="${esc(m.id)}" type="button">تعديل</button>
+        <button class="btn danger" data-del="${esc(m.id)}" type="button">حذف</button>
+      </span>
+    </div>
+    <div class="m">#${esc(m.id)}${m.kind && m.kind !== 'note' ? ' · ' + esc(m.kind) : ''} · ${esc(m.created_at || '')}${m.updated_at ? ' · اتعدلت ' + esc(m.updated_at) : ''}</div></div>`).join('');
   list.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     b.disabled = true;
     await fetch('/api/memories/' + b.dataset.del, {method:'DELETE'});
-    loadMemory();
+    loadMemory($('mem-q').value.trim());
   });
+  list.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => beginEdit(b.dataset.edit));
+}
+function beginEdit(id){
+  const row = document.querySelector(`[data-mem="${id}"]`);
+  if (!row) return;
+  const text = row.querySelector('.t span').textContent;
+  row.innerHTML = `<div class="field" style="margin:0">
+      <label>تعديل الذاكرة #${esc(id)}</label>
+      <input id="mem-edit-input" value="${esc(text)}">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" id="mem-save" type="button">حفظ</button>
+      <button class="btn ghost" id="mem-cancel" type="button">إلغاء</button>
+    </div>`;
+  const input = $('mem-edit-input');
+  input.focus();
+  $('mem-save').onclick = () => saveEdit(id, input.value);
+  $('mem-cancel').onclick = () => loadMemory($('mem-q').value.trim());
+}
+async function saveEdit(id, value){
+  const note = $('mem-note');
+  try{
+    const r = await fetch('/api/memories/' + id, {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({content: value})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل التعديل');
+    if (note) note.textContent = 'اتحفظت.';
+    await loadMemory($('mem-q').value.trim());
+  }catch(err){
+    if (note) note.textContent = 'تعذر التعديل: ' + err.message;
+  }
 }
 
 /* --------------------------------------------------------------- settings */
@@ -567,6 +718,26 @@ async function loadSettings(){
     $('set-model').value = e.model || '—';
     $('set-planner').value = e.engine === 'none' ? 'قواعد (basic)' : 'محلي (llm)';
   }catch{}
+  loadSessions();
+}
+async function loadSessions(){
+  const box = $('set-sessions');
+  if (!box) return;
+  try{
+    const d = await (await fetch('/api/auth/sessions')).json();
+    const rows = d.sessions || [];
+    if (!rows.length){
+      box.innerHTML = '<div class="note" style="margin:0">مفيش جلسات مسجلة. الوضع المحلي (loopback) مش محتاج ربط جهاز.</div>';
+      return;
+    }
+    box.innerHTML = rows.map(s => `<div class="item" style="cursor:default">
+      <div class="t"><span>${esc(s.device || 'جهاز')}${s.id === d.current ? ' · الجهاز الحالي' : ''}</span>
+        <span class="tag ${s.active ? 'done' : 'fail'}">${s.active ? 'شغالة' : 'منتهية'}</span></div>
+      <div class="m">اتعملت ${esc(s.created_at || '')}${s.expires_at ? ' · تنتهي ' + esc(new Date(s.expires_at * 1000).toLocaleString('ar-EG')) : ''}</div>
+    </div>`).join('');
+  }catch{
+    box.innerHTML = '<div class="note" style="margin:0">تعذر تحميل الجلسات.</div>';
+  }
 }
 function bindToggle(id, key){
   const el = $(id);
@@ -583,6 +754,31 @@ function bindToggle(id, key){
 }
 
 /* ------------------------------------------------------------------- boot */
+$('task-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const goal = $('task-goal').value.trim();
+  if (goal) createTask(goal);
+});
+$('mem-search').addEventListener('submit', (e) => {
+  e.preventDefault();
+  $('mem-note').textContent = '';
+  loadMemory($('mem-q').value.trim());
+});
+$('mem-clear').onclick = () => {
+  $('mem-q').value = '';
+  $('mem-note').textContent = '';
+  loadMemory('');
+};
+$('logout-all').onclick = async () => {
+  if (!confirm('إنهاء كل الجلسات على كل الأجهزة؟ هتحتاج تربط كل جهاز من جديد.')) return;
+  try{
+    const d = await (await fetch('/api/auth/logout-all', {method:'POST'})).json();
+    alert('اتقفلت ' + (d.revoked || 0) + ' جلسة.');
+  }catch(err){
+    alert('تعذر إنهاء الجلسات: ' + err.message);
+  }
+  loadSettings();
+};
 bindToggle('tg-motion','reduceMotion');
 bindToggle('tg-time','showTime');
 engineStatus();
