@@ -1,5 +1,7 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pathlib import Path
@@ -7,8 +9,19 @@ from .db import init_db, connect
 from .memory import add_memory, retrieve_memories
 from .llm import chat
 from . import config
+from .agent import approvals as approvals_store
+from .agent.orchestrator import Orchestrator
+from .tools.base import RISK_CONFIRM, ToolError
+from .tools.registry import build_default_registry
 
-app = FastAPI(title="YOUSSEF AI", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    approvals_store.expire_stale()
+    yield
+
+
+app = FastAPI(title="YOUSSEF AI", version="0.1.0", lifespan=lifespan)
 BASE = Path(__file__).resolve().parent.parent
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
@@ -18,10 +31,6 @@ class ChatInput(BaseModel):
 
 class MemoryInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
-
-@app.on_event("startup")
-def startup():
-    init_db()
 
 @app.get("/", response_class=HTMLResponse)
 def home():
@@ -85,3 +94,130 @@ def delete_memory(memory_id: int):
     with connect() as c:
         cur = c.execute("DELETE FROM memories WHERE id=?", (memory_id,))
     return {"deleted": cur.rowcount > 0}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: tools, agent and the human approval gate
+# ---------------------------------------------------------------------------
+
+TOOL_REGISTRY = build_default_registry()
+ORCHESTRATOR = Orchestrator(TOOL_REGISTRY)
+
+
+class AgentRunInput(BaseModel):
+    goal: str = Field(min_length=1, max_length=4000)
+    max_steps: int | None = Field(default=None, ge=1, le=50)
+
+
+class ToolRunInput(BaseModel):
+    args: dict = Field(default_factory=dict)
+
+
+class ApprovalDecision(BaseModel):
+    note: str = Field(default="", max_length=1000)
+    decided_by: str = Field(default="user", max_length=100)
+
+
+@app.get("/api/tools")
+def list_tools():
+    return {"count": len(TOOL_REGISTRY.names()), "tools": TOOL_REGISTRY.describe()}
+
+
+@app.post("/api/tools/{tool_name}/run")
+def run_tool(tool_name: str, body: ToolRunInput):
+    try:
+        tool = TOOL_REGISTRY.get(tool_name)
+    except ToolError:
+        raise HTTPException(404, f"أداة غير معروفة: {tool_name}")
+    if tool.risk == RISK_CONFIRM:
+        approval = approvals_store.create(
+            None, None, tool_name, body.args, reason=f"تشغيل مباشر لأداة {tool_name}"
+        )
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "الأداة دي محتاجة موافقة بشرية قبل ما تنفذ.",
+                "approval": approval,
+            },
+        )
+    result = tool.run(body.args)
+    if not result.ok:
+        raise HTTPException(400, result.error or "فشل تنفيذ الأداة")
+    return {"tool": tool_name, "ok": True, "output": result.output}
+
+
+@app.get("/api/approvals")
+def list_approvals(status: str | None = None, limit: int = 50):
+    approvals_store.expire_stale()
+    items = approvals_store.list_all(status=status, limit=limit)
+    return {"count": len(items), "approvals": items}
+
+
+@app.post("/api/approvals/{approval_id}/approve")
+def approve(approval_id: int, body: ApprovalDecision | None = None):
+    body = body or ApprovalDecision()
+    approval = approvals_store.get(approval_id)
+    if approval is None:
+        raise HTTPException(404, "الموافقة غير موجودة")
+    if approval["status"] != "pending":
+        raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
+    if approval["expired"]:
+        raise HTTPException(409, "الموافقة انتهت صلاحيتها")
+    updated = approvals_store.decide(approval_id, "approved", body.decided_by, body.note)
+    executed = None
+    task = None
+    if updated["task_id"] is None:
+        try:
+            tool = TOOL_REGISTRY.get(updated["tool"])
+        except ToolError:
+            tool = None
+        if tool is not None:
+            executed = tool.run(updated["args"] or {}).to_dict()
+    else:
+        task = ORCHESTRATOR.resume(updated["task_id"])
+    return {"approval": updated, "executed": executed, "task": task}
+
+
+@app.post("/api/approvals/{approval_id}/reject")
+def reject(approval_id: int, body: ApprovalDecision | None = None):
+    body = body or ApprovalDecision()
+    approval = approvals_store.get(approval_id)
+    if approval is None:
+        raise HTTPException(404, "الموافقة غير موجودة")
+    if approval["status"] != "pending":
+        raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
+    updated = approvals_store.decide(approval_id, "rejected", body.decided_by, body.note)
+    task = ORCHESTRATOR.resume(updated["task_id"]) if updated["task_id"] else None
+    return {"approval": updated, "executed": None, "task": task}
+
+
+@app.post("/api/agent/run")
+def agent_run(body: AgentRunInput):
+    try:
+        return ORCHESTRATOR.run(body.goal, body.max_steps)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/agent/tasks")
+def agent_tasks(limit: int = 20):
+    tasks = ORCHESTRATOR.list_tasks(limit=limit)
+    return {"count": len(tasks), "tasks": tasks}
+
+
+@app.get("/api/agent/tasks/{task_id}")
+def agent_task(task_id: int):
+    task = ORCHESTRATOR.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "المهمة غير موجودة")
+    return task
+
+
+@app.post("/api/agent/tasks/{task_id}/resume")
+def agent_resume(task_id: int):
+    task = ORCHESTRATOR.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "المهمة غير موجودة")
+    if task["status"] not in ("running", "awaiting_approval"):
+        raise HTTPException(409, f"حالة المهمة {task['status']} ومش ممكن تكمل")
+    return ORCHESTRATOR.resume(task_id)
