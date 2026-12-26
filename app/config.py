@@ -27,7 +27,8 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
 # Folder the workspace tools may read and write. Anything outside it is refused.
 WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "workspace")
 # Hard cap on how many plan steps one agent run may execute.
-AGENT_MAX_STEPS = _int_env("AGENT_MAX_STEPS", 10)
+# Ten is the ceiling: an environment variable may lower it, never raise it.
+AGENT_MAX_STEPS = min(_int_env("AGENT_MAX_STEPS", 10), 10)
 # Nothing may raise that cap from a request: a client cannot buy more autonomy.
 MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
 # One tool call may not run longer than this, and only this many may run at once.
