@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -12,7 +12,7 @@ from . import config, llm
 from .agent import approvals as approvals_store
 from .agent.orchestrator import Orchestrator
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
-from .security import LoopbackOnlyMiddleware, RedactResponsesMiddleware
+from .security import LoopbackOnlyMiddleware, PairingAuthMiddleware, RedactResponsesMiddleware
 from .services import audit, integrity
 from .services.secrets import redact
 from .tools.executor import ExecutionRequest, ToolExecutor
@@ -32,6 +32,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="YOUSSEF AI", version="0.1.0", lifespan=lifespan)
 # No authentication yet: refuse anything that did not arrive on loopback.
 app.add_middleware(LoopbackOnlyMiddleware)
+app.add_middleware(PairingAuthMiddleware)
 app.add_middleware(RedactResponsesMiddleware)
 BASE = Path(__file__).resolve().parent.parent
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -51,6 +52,41 @@ def home():
 def health():
     return {"status": "ok", "app": "YOUSSEF AI", "provider": config.AI_PROVIDER,
             "cloud_key_configured": bool(config.CLOUD_API_KEY)}
+
+@app.get("/pair")
+def pair(request: Request, t: str = ""):
+    """One-time pairing: a correct token sets the session cookie for this device."""
+    from fastapi.responses import JSONResponse as _JSON
+    from fastapi.responses import Response as _Response
+
+    from . import auth
+
+    if not auth.lan_mode():
+        raise HTTPException(status_code=404, detail="pairing is only used in lan mode")
+    if not auth.token_configured():
+        raise HTTPException(status_code=409, detail="no pairing token has been created")
+    if not auth.check_token(t):
+        return _JSON({"detail": "the pairing token is not correct"}, status_code=401)
+    response = _Response(status_code=200)
+    response.headers["set-cookie"] = auth.session_cookie(t)
+    response.headers["content-type"] = "text/html; charset=utf-8"
+    response.body = (
+        "<html><body dir=rtl style='font-family:sans-serif;padding:2rem'>"
+        "<h3>تم ربط الجهاز</h3><p>ارجع للتطبيق. الجلسة صالحة لهذا الجهاز.</p></body></html>"
+    ).encode("utf-8")
+    return response
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    from . import auth
+
+    return {
+        "mode": "lan" if auth.lan_mode() else "loopback",
+        "token_configured": auth.token_configured(),
+        "paired": auth.read_session(request.cookies.get(auth.cookie_name())) is not None,
+    }
+
 
 @app.get("/api/runtime/status")
 def runtime_status():
