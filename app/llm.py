@@ -18,22 +18,25 @@ from . import config, providers
 from .providers import MOCK_REPLY, SYSTEM_PROMPT  # noqa: F401 - re-exported for callers
 
 
-async def chat(messages):
+async def chat(messages, system: str | None = None):
     """The reply, from the first configured provider that answers.
+
+    ``system`` is the assembled prompt from ``prompt_assembly``: base rules, then
+    what is known about the user, then lessons. None means the built-in prompt.
 
     Raises ``providers.ProviderUnavailable`` when none can. Nothing is invented
     and nothing is sent to a provider the user did not configure.
     """
-    answer = await providers.chat(messages)
+    answer = await providers.chat(messages, system=system)
     return answer.text
 
 
-async def chat_with_provider(messages):
+async def chat_with_provider(messages, system: str | None = None):
     """The reply together with the provider that produced it."""
-    return await providers.chat(messages)
+    return await providers.chat(messages, system=system)
 
 
-async def chat_stream(messages, on_answer=None):
+async def chat_stream(messages, on_answer=None, system: str | None = None):
     """The same reply as chat(), produced in pieces.
 
     The provider is asked to stream; the mock provider answers in words so a
@@ -41,7 +44,7 @@ async def chat_stream(messages, on_answer=None):
     produced anything is replaced by the next configured one; one that fails
     after text has been sent stops the stream instead of starting over.
     """
-    async for piece in providers.chat_stream(messages, on_answer=on_answer):
+    async for piece in providers.chat_stream(messages, on_answer=on_answer, system=system):
         yield piece
 
 

@@ -434,19 +434,41 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
 
 
 # --------------------------------------------------------------- request shape
-def _payload(name: str, messages: list[dict], *, stream: bool) -> tuple[str, dict, dict]:
-    """The URL, headers and body for one provider."""
+def _split_system(messages: list[dict], system: str | None) -> tuple[str, list[dict]]:
+    """Which system prompt goes out, and which messages follow it.
+
+    An explicit ``system`` wins. Otherwise a caller that already put a system
+    message at the head of its list (the streaming path does) has it used as the
+    one system prompt, not sent twice. A caller with neither gets the built-in
+    prompt, exactly as before.
+    """
+    if system:
+        return system, list(messages)
+    if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
+        return str(messages[0].get("content") or ""), list(messages[1:])
+    return SYSTEM_PROMPT, list(messages)
+
+
+def _payload(name: str, messages: list[dict], *, stream: bool,
+             system: str | None = None) -> tuple[str, dict, dict]:
+    """The URL, headers and body for one provider.
+
+    ``system`` is the assembled prompt (base rules, then what is known about the
+    user, then lessons). When it is None the built-in SYSTEM_PROMPT is used, so a
+    caller that has nothing assembled behaves exactly as before.
+    """
+    head, rest = _split_system(messages, system)
     if name == OLLAMA:
         body = {
             "model": config.OLLAMA_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+            "messages": [{"role": "system", "content": head}, *rest],
             "stream": bool(stream),
         }
         return f"{config.OLLAMA_BASE_URL}/api/chat", {}, body
     if name == OPENAI:
         body = {
             "model": config.CLOUD_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+            "messages": [{"role": "system", "content": head}, *rest],
             "stream": bool(stream),
         }
         return (
@@ -498,13 +520,13 @@ def _classify(name: str, exc: Exception) -> ProviderError:
     return ProviderError(name, f"{type(exc).__name__}", transient=False)
 
 
-async def _attempt(name: str, messages: list[dict]) -> tuple[str, str | None]:
+async def _attempt(name: str, messages: list[dict], system: str | None = None) -> tuple[str, str | None]:
     """One non-streaming call to one provider. Returns (text, model)."""
     if name == MOCK:
         return MOCK_REPLY, None
     if not is_configured(name):
         raise ProviderError(name, "not configured", transient=False)
-    url, headers, body = _payload(name, messages, stream=False)
+    url, headers, body = _payload(name, messages, stream=False, system=system)
     async with httpx.AsyncClient(timeout=_timeout(), transport=TRANSPORT) as client:
         response = await client.post(url, headers=headers, json=body)
         response.raise_for_status()
@@ -521,7 +543,7 @@ async def _attempt(name: str, messages: list[dict]) -> tuple[str, str | None]:
     return text, model
 
 
-async def _attempt_stream(name: str, messages: list[dict]):
+async def _attempt_stream(name: str, messages: list[dict], system: str | None = None):
     """One streaming call to one provider, yielding text as it arrives."""
     if name == MOCK:
         for index, word in enumerate(MOCK_REPLY.split(" ")):
@@ -529,7 +551,7 @@ async def _attempt_stream(name: str, messages: list[dict]):
         return
     if not is_configured(name):
         raise ProviderError(name, "not configured", transient=False)
-    url, headers, body = _payload(name, messages, stream=True)
+    url, headers, body = _payload(name, messages, stream=True, system=system)
     async with httpx.AsyncClient(timeout=_timeout(), transport=TRANSPORT) as client:
         async with client.stream("POST", url, headers=headers, json=body) as response:
             response.raise_for_status()
@@ -571,7 +593,7 @@ def _backoff(attempt_number: int) -> float:
     return base * attempt_number
 
 
-async def chat(messages: list[dict]) -> Answer:
+async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
     """Ask the configured providers in order until one answers.
 
     Raises ProviderUnavailable when every configured provider failed. It never
@@ -585,7 +607,7 @@ async def chat(messages: list[dict]) -> Answer:
         tries = max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         for number in range(1, tries + 1):
             try:
-                text, model = await _attempt(name, messages)
+                text, model = await _attempt(name, messages, system)
             except ProviderError as exc:
                 attempts.append(
                     {
@@ -621,7 +643,7 @@ async def chat(messages: list[dict]) -> Answer:
     raise ProviderUnavailable(attempts)
 
 
-async def chat_stream(messages: list[dict], *, on_answer=None):
+async def chat_stream(messages: list[dict], *, on_answer=None, system: str | None = None):
     """The same reply as chat(), produced in pieces, from whichever provider answers.
 
     A provider that fails before it produced anything is replaced by the next
@@ -640,7 +662,7 @@ async def chat_stream(messages: list[dict], *, on_answer=None):
         while number <= tries:
             emitted = False
             try:
-                async for piece in _attempt_stream(name, messages):
+                async for piece in _attempt_stream(name, messages, system):
                     if not emitted:
                         emitted = True
                         _remember(name, model_for(name), streamed=True)

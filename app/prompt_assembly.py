@@ -1,0 +1,173 @@
+"""The prompt, assembled in a fixed order, with a budget that is stated.
+
+The model never receives a pile of everything the app knows. It receives four
+sections, always in this order, each with its own character cap:
+
+    1. base rules   - identity, hard rules, limits (versioned, pinned, fixed)
+    2. user context - what the agent knows about its user, relevant to this message
+    3. lessons      - advice from past mistakes, relevant to this message
+    4. conversation - the trimmed history, then the current message
+
+Why characters and why these numbers: the agent runs on a small model on a
+phone. Arabic costs roughly one token per 2 characters on a small tokenizer, so
+a 2,600-character system prompt is about 1,300 tokens: it prefills in about a
+second on a phone CPU and leaves most of a 4k context for the conversation. A
+larger prompt on a 0.5B model is slower and measurably dumber, so the caps are
+enforced here, not left to the caller's good intentions. Every assembly returns
+a report with each section's size, its cap and what was dropped, so the numbers
+are checkable from the API instead of being folklore.
+
+The order is fixed on purpose. Rules first, then who the user is, then what went
+wrong before, then the conversation. Learned material is always in the middle,
+below the rules, and marked as advisory: it can change how the agent talks, never
+what it is allowed to do.
+"""
+
+from . import base_layer, lessons, user_context
+
+# Per-section caps, in characters.
+CAPS = {
+    "base": 1200,
+    "user_context": 800,
+    "lessons": 600,
+    "history": 4000,
+    "message": 2000,
+}
+# The system prompt (base + user context + lessons) as a whole.
+TOTAL_SYSTEM_CAP = 2600
+
+ORDER = ("base", "user_context", "lessons", "conversation")
+
+USER_HEADER = "[[SECTION:user-context]]"
+LESSONS_HEADER = "[[SECTION:lessons|advisory-only]]"
+
+
+def _cut(text: str, cap: int) -> tuple[str, bool]:
+    if len(text) <= cap:
+        return text, False
+    return text[: max(0, cap - 1)].rstrip() + "…", True
+
+
+def assemble(
+    message: str,
+    history: list[dict] | None = None,
+    *,
+    caps: dict | None = None,
+    with_context: bool = True,
+    with_lessons: bool = True,
+) -> dict:
+    """Build the system prompt and the message list for one turn.
+
+    Returns ``{"system", "messages", "report"}``. The report is what makes the
+    budget provable: section sizes, caps, what was dropped, and the base layer's
+    version and digest.
+    """
+    limits = dict(CAPS)
+    limits.update(caps or {})
+    text = (message or "").strip()
+
+    sections: list[dict] = []
+
+    base_text, base_cut = _cut(base_layer.text(), limits["base"])
+    sections.append(
+        {
+            "name": "base",
+            "chars": len(base_text),
+            "cap": limits["base"],
+            "dropped": 1 if base_cut else 0,
+            "version": base_layer.version(),
+            "sha256": base_layer.digest(),
+        }
+    )
+
+    context = {"text": "", "chars": 0, "cap": limits["user_context"], "dropped": 0, "used_ids": []}
+    if with_context:
+        context = user_context.render(text, limits["user_context"])
+        sections.append(
+            {
+                "name": "user_context",
+                "chars": len(context["text"]) + (len(USER_HEADER) + 1 if context["text"] else 0),
+                "cap": limits["user_context"],
+                "dropped": context["dropped"],
+                "items": len(context["used_ids"]),
+            }
+        )
+    else:
+        sections.append({"name": "user_context", "chars": 0, "cap": limits["user_context"],
+                         "dropped": 0, "items": 0})
+
+    lesson_block = {"text": "", "chars": 0, "cap": limits["lessons"], "dropped": 0, "used_ids": []}
+    if with_lessons:
+        lesson_block = lessons.render(text, limits["lessons"])
+        sections.append(
+            {
+                "name": "lessons",
+                "chars": lesson_block["chars"],
+                "cap": limits["lessons"],
+                "dropped": lesson_block["dropped"],
+                "items": len(lesson_block["used_ids"]),
+                "ids": lesson_block["used_ids"],
+            }
+        )
+    else:
+        sections.append({"name": "lessons", "chars": 0, "cap": limits["lessons"],
+                         "dropped": 0, "items": 0, "ids": []})
+
+    parts = [base_text]
+    if context["text"]:
+        parts.append(USER_HEADER + "\n" + context["text"])
+    if lesson_block["text"]:
+        parts.append(lesson_block["text"])
+    system = "\n\n".join(parts)
+    system_cut = False
+    if len(system) > TOTAL_SYSTEM_CAP:
+        # The section caps already add up below the total; this is the backstop
+        # for a base layer that grew. Cutting here is reported, never silent.
+        system, system_cut = _cut(system, TOTAL_SYSTEM_CAP)
+
+    # --- conversation: newest messages first, then the current one
+    kept: list[dict] = []
+    used = 0
+    dropped_history = 0
+    for item in reversed(history or []):
+        content = str(item.get("content") or "")
+        role = item.get("role") or "user"
+        if used + len(content) + 1 > limits["history"]:
+            dropped_history += 1
+            continue
+        kept.append({"role": role, "content": content})
+        used += len(content) + 1
+    kept.reverse()
+    current, message_cut = _cut(text, limits["message"])
+    kept.append({"role": "user", "content": current})
+    sections.append(
+        {
+            "name": "conversation",
+            "chars": used + len(current),
+            "cap": limits["history"] + limits["message"],
+            "dropped": dropped_history + (1 if message_cut else 0),
+            "messages": len(kept),
+        }
+    )
+
+    report = {
+        "order": list(ORDER),
+        "sections": sections,
+        "system_chars": len(system),
+        "system_cap": TOTAL_SYSTEM_CAP,
+        "system_truncated": system_cut,
+        "caps": {**limits, "total_system": TOTAL_SYSTEM_CAP},
+    }
+    return {"system": system, "messages": kept, "report": report}
+
+
+def preview(message: str, history: list[dict] | None = None) -> dict:
+    """The exact prompt plus the report, for a person who wants to check it."""
+    built = assemble(message, history)
+    return {
+        "system": built["system"],
+        "messages": built["messages"],
+        "report": built["report"],
+        "base_version": base_layer.version(),
+        "base_sha256": base_layer.digest(),
+    }
