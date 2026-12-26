@@ -31,7 +31,9 @@ def test_registry_has_no_execute_method():
 def test_only_the_executor_calls_tool_run():
     offenders = []
     for path in APP_DIR.rglob("*.py"):
-        if path.name in {"executor.py", "base.py"}:
+        # executor.py owns the boundary; isolation.py is the same boundary in a
+        # child process, and base.py is where a tool runs its own function.
+        if path.name in {"executor.py", "base.py", "isolation.py"}:
             continue
         source = path.read_text(encoding="utf-8")
         if "tool.run(" in source or ".run(args" in source or ".run(cleaned" in source:
