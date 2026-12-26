@@ -1040,12 +1040,11 @@ def test_a_replayed_older_checkpoint_is_detected(monkeypatch):
         def __exit__(self, *args):
             return False
 
-    monkeypatch.setattr(config, "ANCHOR_SIGNING_KEY", "test-key")
     db = anchor.database_id()
     first = {"db": db, "seq": 1, "last_id": 5, "last_hash": "x", "count": 10}
     second = {"db": db, "seq": 2, "last_id": 2, "last_hash": "y", "count": 3}
-    first["sig"] = anchor._sign(first)
-    second["sig"] = anchor._sign(second)
+    anchor._seal(first)
+    anchor._seal(second)
     entries = [first, second]
     import json as _json
 
