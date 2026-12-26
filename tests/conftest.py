@@ -10,6 +10,7 @@ _TMP = Path(tempfile.mkdtemp(prefix="youssef-ai-tests-"))
 os.environ["AI_PROVIDER"] = "mock"
 os.environ["DATABASE_PATH"] = str(_TMP / "test.db")
 os.environ["WORKSPACE_DIR"] = str(_TMP / "workspace")
+os.environ["AUDIT_ANCHOR_PATH"] = str(_TMP / "audit_anchor.jsonl")
 
 
 @pytest.fixture(scope="session")
