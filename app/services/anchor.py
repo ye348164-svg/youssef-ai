@@ -28,10 +28,12 @@ def anchor_path() -> Path:
 def database_id() -> str:
     """Which database these checkpoints belong to.
 
-    An anchor store can serve several databases (a test run and the real one, for
-    example). A checkpoint only means something for the database that wrote it.
+    A database UUID, not a path: moving or copying the file must not change who
+    the checkpoints belong to, and a copied database must not inherit them.
     """
-    return str(Path(config.DATABASE_PATH).resolve())
+    from ..db import database_id as stored_id
+
+    return stored_id() or f"unidentified:{config.DATABASE_PATH}"
 
 
 def _store():
@@ -48,16 +50,32 @@ def _tail() -> tuple[int, str | None, int]:
     return row["id"], row["row_hash"], count
 
 
+def _sign(entry: dict) -> str:
+    """HMAC over the checkpoint, so a store that is only partly trusted cannot
+    invent or edit one."""
+    import hashlib
+    import hmac
+
+    key = (config.ANCHOR_SIGNING_KEY or "").encode("utf-8")
+    payload = json.dumps({k: v for k, v in entry.items() if k != "sig"}, sort_keys=True, ensure_ascii=False)
+    return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def record_checkpoint() -> dict:
-    """Write the current head of the chain to the anchor file."""
+    """Write the current head of the chain to the anchor store."""
     last_id, last_hash, count = _tail()
+    previous = checkpoints()
+    highest = max((entry.get("seq") or 0) for entry in previous) if previous else 0
+    seq = highest + 1
     entry = {
         "db": database_id(),
+        "seq": seq,
         "at": datetime.now(timezone.utc).isoformat(),
         "last_id": last_id,
         "last_hash": last_hash,
         "count": count,
     }
+    entry["sig"] = _sign(entry)
     _store().append(entry)
     return entry
 
@@ -79,6 +97,12 @@ def verify_against_anchor() -> tuple[bool, str]:
         return False, f"the anchor is unavailable: {exc}"
     if not entries:
         return True, "no anchor checkpoints yet"
+
+    for entry in entries:
+        if not entry.get("sig"):
+            return False, "a checkpoint carries no signature"
+        if _sign(entry) != entry["sig"]:
+            return False, "a checkpoint signature does not verify"
 
     previous_count = -1
     for entry in entries:
