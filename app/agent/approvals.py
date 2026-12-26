@@ -190,10 +190,12 @@ def decide_once(approval_id, status: str, decided_by: str = "user", note: str = 
         # A person saying no is a correction: it becomes a lesson, so the same
         # call is not proposed again as if nothing had happened. It is a hint,
         # not a rule, until it repeats or the person confirms it.
+        from ..services.secrets import redact
+
         lessons.safe_capture(
             f"a person rejected {current['tool']}",
             "ask before proposing this call again; a person said no",
-            wrong=(note or "")[:200],
+            wrong=redact(note or "")[:200],
             source_kind="approval_rejected",
             source_ref=f"approval:{approval_id}",
         )

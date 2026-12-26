@@ -715,8 +715,10 @@ class Orchestrator:
         if status == FAILED and error:
             # A task that ended badly is a lesson: what was attempted, what it
             # said, and that it failed. Capture only; it changes no decision.
+            from ..services.secrets import redact
+
             lessons.safe_capture(
-                f"the task failed: {error}",
+                f"the task failed: {redact(str(error))}",
                 "do not repeat the same steps; the failure above names what stopped it",
                 wrong="",
                 source_kind="task_error",

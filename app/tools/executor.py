@@ -177,8 +177,10 @@ def _capture_tool_failure(tool_name: str, args: dict, error: str, request: "Exec
     already run, and no lesson is ever read by the policy engine.
     """
     hint = f" ({description})" if description else ""
+    # The error string is redacted before it is stored: a lesson is text that is
+    # later put in front of the model, so it must not carry a token or a key.
     lessons.safe_capture(
-        f"{tool_name} failed: {error}",
+        f"{tool_name} failed: {redact(str(error))}",
         f"before calling {tool_name} again, fix what the error names{hint}",
         wrong=_args_summary(args),
         source_kind="tool_failure",
