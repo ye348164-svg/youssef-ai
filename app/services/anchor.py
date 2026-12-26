@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .. import config
 from ..db import connect
+from .anchor_store import AnchorUnavailable, get_store
 
 
 def anchor_path() -> Path:
@@ -21,18 +22,21 @@ def anchor_path() -> Path:
     path = Path(raw)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
-    path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def database_id() -> str:
     """Which database these checkpoints belong to.
 
-    An anchor file can be shared by several databases (a test run and the real
-    one, for example). A checkpoint only means something for the database that
-    wrote it.
+    An anchor store can serve several databases (a test run and the real one, for
+    example). A checkpoint only means something for the database that wrote it.
     """
     return str(Path(config.DATABASE_PATH).resolve())
+
+
+def _store():
+    """A fresh adapter each time: configuration may change between runs."""
+    return get_store()
 
 
 def _tail() -> tuple[int, str | None, int]:
@@ -54,27 +58,12 @@ def record_checkpoint() -> dict:
         "last_hash": last_hash,
         "count": count,
     }
-    with anchor_path().open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    _store().append(entry)
     return entry
 
 
 def checkpoints() -> list[dict]:
-    path = anchor_path()
-    if not path.exists():
-        return []
-    entries = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entries.append(json.loads(line))
-        except ValueError:
-            continue
-    return entries
+    return _store().read()
 
 
 def verify_against_anchor() -> tuple[bool, str]:
@@ -83,9 +72,20 @@ def verify_against_anchor() -> tuple[bool, str]:
     A missing row, an edited row, a reordered row or a deleted tail all show up
     here as a mismatch with a head that was recorded when it was correct.
     """
-    entries = [entry for entry in checkpoints() if entry.get("db") == database_id()]
+    try:
+        entries = [entry for entry in checkpoints() if entry.get("db") == database_id()]
+    except AnchorUnavailable as exc:
+        # An anchor that cannot be read cannot vouch for anything.
+        return False, f"the anchor is unavailable: {exc}"
     if not entries:
         return True, "no anchor checkpoints yet"
+
+    previous_count = -1
+    for entry in entries:
+        count = entry.get("count") or 0
+        if count < previous_count:
+            return False, "the anchor entries are out of order, which is a replayed checkpoint"
+        previous_count = count
 
     with connect() as c:
         rows = {row["id"]: row["row_hash"] for row in c.execute("SELECT id, row_hash FROM audit_log")}
