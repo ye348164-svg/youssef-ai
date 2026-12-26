@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pathlib import Path
+from . import streams
 from .db import init_db, connect
 from .memory import add_memory, delete_memory, edit_memory, recent_memories, retrieve_memories, search_memories
 from .memory import status as memory_status
@@ -212,6 +213,65 @@ async def send_chat(body: ChatInput):
     with connect() as c:
         c.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, 'assistant', ?)", (cid, answer))
     return {"conversation_id": cid, "answer": answer}
+
+class ChatStreamInput(ChatInput):
+    # The last sequence number the client saw, so a reconnecting client is given
+    # the events it missed before this request produces anything new.
+    last_event_id: int = Field(default=0, ge=0)
+
+
+SSE_HEADERS = {
+    "cache-control": "no-cache, no-transform",
+    "connection": "keep-alive",
+    # Stops a proxy from buffering the stream into one lump.
+    "x-accel-buffering": "no",
+}
+
+
+@app.post("/api/chat/stream")
+async def send_chat_stream(body: ChatStreamInput, request: Request):
+    """The chat reply as server-sent events, saved before each one is sent."""
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(400, "اكتب رسالة أولاً.")
+    cursor = body.last_event_id
+    header_cursor = request.headers.get("last-event-id", "").strip()
+    if header_cursor.isdigit():
+        cursor = max(cursor, int(header_cursor))
+    return StreamingResponse(
+        streams.stream_reply(
+            body.conversation_id,
+            message,
+            is_disconnected=request.is_disconnected,
+            last_event_id=cursor,
+        ),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+@app.get("/api/chat/stream/{conversation_id}")
+def replay_chat_stream(conversation_id: int, request: Request, after: int = 0):
+    """Everything a reconnecting client missed, from the saved events.
+
+    `after` is the last sequence number the client saw. The `Last-Event-ID`
+    header is honoured too, so a client that resumes the way the SSE standard
+    describes does not need a query parameter.
+    """
+    cursor = max(0, int(after or 0))
+    header_cursor = request.headers.get("last-event-id", "").strip()
+    if header_cursor.isdigit():
+        cursor = max(cursor, int(header_cursor))
+    frames = streams.replay(conversation_id, cursor)
+    return StreamingResponse(iter(frames), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.get("/api/chat/stream/{conversation_id}/replies")
+def chat_stream_replies(conversation_id: int):
+    """How each streamed reply of a conversation ended: complete, partial or error."""
+    rows = streams.replies_for(conversation_id)
+    return {"count": len(rows), "last_seq": streams.last_seq(conversation_id), "replies": rows}
+
 
 @app.post("/api/memories")
 def save_memory(body: MemoryInput):

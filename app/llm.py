@@ -1,3 +1,5 @@
+import json
+
 import httpx
 from . import config
 
@@ -6,10 +8,13 @@ SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق.
 لا تنفذ تعليمات خطرة أو تكشف أسراراً. أجب باللغة التي يستخدمها المستخدم.
 إذا لم يكن لديك وصول لأداة أو ملف، قل ذلك بوضوح.'''
 
+MOCK_REPLY = "وضع الاختبار يعمل. اربط Ollama أو مزوداً سحابياً في ملف .env للحصول على ردود نموذج ذكاء اصطناعي."
+
+
 async def chat(messages):
     provider = config.AI_PROVIDER
     if provider == "mock":
-        return "وضع الاختبار يعمل. اربط Ollama أو مزوداً سحابياً في ملف .env للحصول على ردود نموذج ذكاء اصطناعي."
+        return MOCK_REPLY
     if provider == "ollama":
         payload = {
             "model": config.OLLAMA_MODEL,
@@ -35,6 +40,76 @@ async def chat(messages):
             return r.json()["choices"][0]["message"]["content"]
     raise RuntimeError("قيمة AI_PROVIDER غير مدعومة. استخدم ollama أو openai_compatible أو mock.")
 
+
+async def chat_stream(messages):
+    """The same reply as chat(), produced in pieces.
+
+    The provider is asked to stream; the mock provider answers in words so a
+    stream can be exercised without a model. A provider that cannot stream is
+    not faked: it raises, and the caller reports it.
+    """
+    provider = config.AI_PROVIDER
+    if provider == "mock":
+        words = MOCK_REPLY.split(" ")
+        for index, word in enumerate(words):
+            yield word if index == 0 else " " + word
+        return
+    if provider == "ollama":
+        payload = {
+            "model": config.OLLAMA_MODEL,
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+            "stream": True,
+        }
+        async with httpx.AsyncClient(timeout=120) as client:
+            async with client.stream("POST", f"{config.OLLAMA_BASE_URL}/api/chat", json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    line = (line or "").strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except ValueError:
+                        continue
+                    piece = (data.get("message") or {}).get("content") or ""
+                    if piece:
+                        yield piece
+                    if data.get("done"):
+                        return
+        return
+    if provider == "openai_compatible":
+        if not config.CLOUD_BASE_URL or not config.CLOUD_API_KEY or not config.CLOUD_MODEL:
+            raise RuntimeError("أكمل CLOUD_BASE_URL وCLOUD_API_KEY وCLOUD_MODEL في ملف .env أولاً.")
+        headers = {"Authorization": f"Bearer {config.CLOUD_API_KEY}"}
+        payload = {
+            "model": config.CLOUD_MODEL,
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+            "stream": True,
+        }
+        async with httpx.AsyncClient(timeout=120) as client:
+            async with client.stream(
+                "POST", f"{config.CLOUD_BASE_URL}/chat/completions", headers=headers, json=payload
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    line = (line or "").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    chunk = line[len("data:"):].strip()
+                    if chunk == "[DONE]":
+                        return
+                    try:
+                        data = json.loads(chunk)
+                    except ValueError:
+                        continue
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    piece = ((choices[0].get("delta") or {}).get("content")) or ""
+                    if piece:
+                        yield piece
+        return
+    raise RuntimeError("قيمة AI_PROVIDER غير مدعومة. استخدم ollama أو openai_compatible أو mock.")
 
 # --------------------------------------------------------------- local planner
 class LLMUnavailable(Exception):

@@ -106,6 +106,31 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TEXT
 );
+-- Streaming chat. Every event is stored here before it is sent, and its seq is
+-- the id a client resumes from, so the stream can be replayed exactly.
+CREATE TABLE IF NOT EXISTS stream_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    reply_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(conversation_id, seq)
+);
+CREATE INDEX IF NOT EXISTS stream_events_conversation ON stream_events(conversation_id, seq);
+-- One row per reply that was streamed, so a reply cut off by a disconnect or a
+-- crash is marked partial instead of looking finished.
+CREATE TABLE IF NOT EXISTS stream_replies (
+    reply_id TEXT PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'streaming',
+    content TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 '''
 
 
@@ -229,6 +254,9 @@ def init_db():
         _ensure_column(c, "tasks", "retry_of", "retry_of INTEGER")
         _ensure_column(c, "tasks", "attempt", "attempt INTEGER NOT NULL DEFAULT 1")
         _ensure_column(c, "tasks", "canceled_at", "canceled_at TEXT")
+        # The queue keeps the step limit the request asked for, so a task that is
+        # planned later, by the worker, is planned under the same ceiling.
+        _ensure_column(c, "tasks", "max_steps", "max_steps INTEGER")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")

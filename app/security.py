@@ -148,6 +148,12 @@ class RedactResponsesMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         content_type = response.headers.get("content-type", "")
+        if content_type.startswith("text/event-stream"):
+            # A stream cannot be inspected without being buffered, and buffering
+            # it is exactly what would stop it being a stream. It is redacted as
+            # it is produced instead, in app/streams.py: every token is masked
+            # before it is saved and before it is sent.
+            return response
         if not (content_type.startswith("application/json") or content_type.startswith("text/")):
             return response
 

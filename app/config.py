@@ -101,3 +101,12 @@ AUDIT_ANCHOR_EVERY = _int_env("AUDIT_ANCHOR_EVERY", 25)
 MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
+
+# --- Streaming and background execution -------------------------------------
+# A pause between streamed tokens, in milliseconds. It is 0 in normal use; it
+# exists so a stream can be watched, and interrupted, in a live demo or a test.
+STREAM_TOKEN_DELAY_MS = max(0, _int_env("STREAM_TOKEN_DELAY_MS", 0))
+# The worker that runs queued tasks in the background, outside any request.
+WORKER_ENABLED = os.getenv("WORKER_ENABLED", "1").strip() not in {"0", "false", "no"}
+# How long the worker waits before it looks for queued work again.
+WORKER_POLL_SECONDS = max(0.05, _int_env("WORKER_POLL_MS", 250) / 1000.0)
