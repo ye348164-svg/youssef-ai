@@ -39,9 +39,23 @@ def _awaiting_task(client, name: str) -> dict:
         name = name + ".txt"
     created = client.post("/api/agent/run", json={"goal": _write_goal(name)})
     assert created.status_code == 200, created.text
-    task = created.json()
+    task = _settle(client, created.json())
     assert task["status"] == "awaiting_approval", task
     return task
+
+
+def _settle(client, task: dict, timeout: float = 30.0) -> dict:
+    """Wait for the worker to bring the task to rest, then return it."""
+    import time
+
+    deadline = time.time() + timeout
+    while True:
+        current = client.get(f"/api/agent/tasks/{task['id']}").json()
+        if current.get("status") not in ("queued", "running"):
+            return current
+        if time.time() > deadline:
+            raise AssertionError(f"task {task['id']} was still {current.get('status')}")
+        time.sleep(0.02)
 
 
 def _cancel(client, task_id: int, reason: str = ""):
@@ -201,7 +215,7 @@ def _next_task_id() -> int:
 
 
 def test_cancel_is_refused_for_a_task_that_already_finished(client):
-    done = client.post("/api/agent/run", json={"goal": "احسب 2+2"}).json()
+    done = _settle(client, client.post("/api/agent/run", json={"goal": "احسب 2+2"}).json())
     assert done["status"] == COMPLETED
     response = _cancel(client, done["id"])
     assert response.status_code == 409
@@ -246,7 +260,7 @@ def test_retry_keeps_the_old_task_untouched(client):
 
 
 def test_retry_of_a_completed_task_is_refused(client):
-    done = client.post("/api/agent/run", json={"goal": "احسب 3+4"}).json()
+    done = _settle(client, client.post("/api/agent/run", json={"goal": "احسب 3+4"}).json())
     assert done["status"] == COMPLETED
     response = client.post(f"/api/agent/tasks/{done['id']}/retry")
     assert response.status_code == 409, "retrying a finished task would run its effects twice"

@@ -12,7 +12,9 @@ from .memory import status as memory_status
 from .llm import chat
 from . import config, llm
 from .agent import approvals as approvals_store
-from .agent.orchestrator import Orchestrator, TaskStateError
+from .agent import recovery as recovery_store
+from .agent.orchestrator import AWAITING, COMPLETED, FAILED, QUEUED, RUNNING, Orchestrator, TaskStateError
+from .agent.worker import TaskWorker
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
 from .security import LoopbackOnlyMiddleware, PairingAuthMiddleware, RedactResponsesMiddleware
 from .services import audit, integrity
@@ -28,7 +30,18 @@ async def lifespan(_app: FastAPI):
     # an altered history would make the alteration look legitimate.
     integrity.enforce()
     approvals_store.expire_stale()
-    yield
+    # A reply that was mid-stream when the process stopped is marked partial, so
+    # no client waits for an end event that will never come.
+    streams.reconcile()
+    # A task that stopped between two steps goes back in the queue; one that
+    # stopped with a step in flight stays interrupted for a person to decide.
+    recovery_store.requeue_orphans()
+    if config.WORKER_ENABLED:
+        WORKER.start()
+    try:
+        yield
+    finally:
+        await WORKER.stop()
 
 
 app = FastAPI(title="YOUSSEF AI", version="0.1.0", lifespan=lifespan)
@@ -339,6 +352,31 @@ def delete_memory_route(memory_id: int):
 TOOL_REGISTRY = build_default_registry()
 TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY)
 ORCHESTRATOR = Orchestrator(TOOL_REGISTRY, executor=TOOL_EXECUTOR)
+# The worker runs queued tasks outside the request that asked for them. It is
+# started by the lifespan above, on the same event loop that serves requests.
+WORKER = TaskWorker(ORCHESTRATOR)
+
+# The six states a person sees, in the words the interface uses. The internal
+# status names stay as they are; this is the honest translation of them.
+TASK_STATES = {
+    QUEUED: "queued",
+    "planning": "queued",
+    RUNNING: "running",
+    AWAITING: "awaiting_approval",
+    COMPLETED: "done",
+    FAILED: "failed",
+    "rejected": "failed",
+    "canceled": "canceled",
+    "interrupted": "failed",
+}
+
+
+def _with_state(task: dict | None):
+    """Add the state a person sees to a task, keeping the raw status too."""
+    if task is None:
+        return None
+    task["state"] = TASK_STATES.get(task.get("status") or "", task.get("status") or "")
+    return task
 
 
 class AgentRunInput(BaseModel):
@@ -436,15 +474,21 @@ def reject(approval_id: int, body: ApprovalDecision | None = None):
 
 @app.post("/api/agent/run")
 def agent_run(body: AgentRunInput):
+    """Queue the task and answer at once. The worker is what runs it.
+
+    The response is the task as it is now: queued, with an id to follow. Nothing
+    about the plan or the tools is decided here, and no tool runs inside this
+    request, so the request cannot time out on work it does not own.
+    """
     try:
-        return ORCHESTRATOR.run(body.goal, body.max_steps)
+        return _with_state(ORCHESTRATOR.enqueue(body.goal, body.max_steps))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.get("/api/agent/tasks")
 def agent_tasks(limit: int = 20):
-    tasks = ORCHESTRATOR.list_tasks(limit=limit)
+    tasks = [_with_state(task) for task in ORCHESTRATOR.list_tasks(limit=limit)]
     return {"count": len(tasks), "tasks": tasks}
 
 
@@ -453,7 +497,13 @@ def agent_task(task_id: int):
     task = ORCHESTRATOR.get_task(task_id)
     if task is None:
         raise HTTPException(404, "المهمة غير موجودة")
-    return task
+    return _with_state(task)
+
+
+@app.get("/api/worker/status")
+def worker_status():
+    """Is the background worker alive, and what is it carrying?"""
+    return WORKER.status()
 
 
 @app.post("/api/agent/tasks/{task_id}/resume")

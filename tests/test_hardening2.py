@@ -382,14 +382,14 @@ def test_too_many_tool_runs_at_once_is_refused(monkeypatch):
     runner.join(5)
 
 
-def test_two_resumes_cannot_run_the_same_step(client, monkeypatch):
+def test_two_resumes_cannot_run_the_same_step(client, monkeypatch, settle):
     import threading
 
     from app.agent.orchestrator import Orchestrator
 
     created = client.post("/api/agent/run", json={"goal": 'اكتب ملف race-step.txt فيه "hello"'})
     assert created.status_code == 200, created.text
-    task = created.json()
+    task = settle(created)
     assert task["status"] == "awaiting_approval", task
     approval = task["approvals"][0]
     decided = client.post(f"/api/approvals/{approval['id']}/approve", json={})
@@ -659,12 +659,12 @@ def test_appending_to_a_broken_chain_is_refused():
     assert audit.verify_chain()[0] is True
 
 
-def test_a_crash_leaves_work_unresolved_and_never_reruns_it(client):
+def test_a_crash_leaves_work_unresolved_and_never_reruns_it(client, settle):
     from app.agent import recovery
     from app.agent.orchestrator import Orchestrator
 
     created = client.post("/api/agent/run", json={"goal": 'اكتب ملف crashed.txt فيه "x"'})
-    task = created.json()
+    task = settle(created)
     approval = task["approvals"][0]
     client.post(f"/api/approvals/{approval['id']}/approve", json={})
 
@@ -938,11 +938,11 @@ def test_a_stale_token_cannot_keep_working():
     assert leases.owns(9002, "worker-b", second["token"]) is True
 
 
-def test_recovery_leaves_a_task_another_worker_holds(client):
+def test_recovery_leaves_a_task_another_worker_holds(client, settle):
     from app.agent import leases, recovery
 
     created = client.post("/api/agent/run", json={"goal": 'اكتب ملف leased.txt فيه "x"'})
-    task = created.json()
+    task = settle(created)
     with connect() as c:
         c.execute("UPDATE task_steps SET status='running' WHERE task_id=?", (task["id"],))
         c.execute("UPDATE tasks SET status='running' WHERE id=?", (task["id"],))
@@ -1152,12 +1152,12 @@ def test_a_checkpoint_that_was_edited_in_the_bucket_is_detected(monkeypatch):
     assert "signature" in message or "no longer hashes" in message, message
 
 
-def test_a_worker_that_lost_its_lease_cannot_write_results(client):
+def test_a_worker_that_lost_its_lease_cannot_write_results(client, settle):
     from app.agent import leases
     from app.agent.orchestrator import Orchestrator
 
     created = client.post("/api/agent/run", json={"goal": 'اكتب ملف stale.txt فيه "x"'})
-    task = created.json()
+    task = settle(created)
     with connect() as c:
         c.execute("UPDATE tasks SET status='running' WHERE id=?", (task["id"],))
         c.execute("UPDATE task_steps SET status='pending' WHERE task_id=?", (task["id"],))

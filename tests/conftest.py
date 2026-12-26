@@ -28,3 +28,33 @@ def client():
 @pytest.fixture(scope="session")
 def workspace_dir():
     return Path(os.environ["WORKSPACE_DIR"])
+
+
+@pytest.fixture(scope="session")
+def settle(client):
+    """Wait for the background worker to bring a task to rest, and return it.
+
+    A task is queued by the request and run by the worker, so a test that wants
+    to look at what the task became asks for it here instead of reading the
+    response of the request that only queued it. Every assertion that follows
+    is exactly the one the test made before: only the wait is new.
+    """
+    import time
+
+    def _settle(task_or_response, timeout: float = 30.0) -> dict:
+        task = task_or_response
+        if hasattr(task, "json"):
+            task = task.json()
+        task_id = task["id"]
+        deadline = time.time() + timeout
+        while True:
+            current = client.get(f"/api/agent/tasks/{task_id}").json()
+            if current.get("status") not in ("queued", "running"):
+                return current
+            if time.time() > deadline:
+                raise AssertionError(
+                    f"task {task_id} was still {current.get('status')} after {timeout}s"
+                )
+            time.sleep(0.02)
+
+    return _settle

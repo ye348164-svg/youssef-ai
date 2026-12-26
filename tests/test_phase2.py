@@ -73,19 +73,19 @@ def test_workspace_refuses_absolute_path(client):
     assert response.status_code == 400
 
 
-def test_agent_completes_calculator_goal(client):
+def test_agent_completes_calculator_goal(client, settle):
     response = client.post("/api/agent/run", json={"goal": "احسب 12*(3+4)"})
     assert response.status_code == 200
-    task = response.json()
+    task = settle(response)
     assert task["status"] == "completed"
     assert "84" in (task["result"] or "")
     assert task["steps"][0]["tool"] == "calculator"
 
 
-def test_agent_pauses_then_completes_after_approval(client):
+def test_agent_pauses_then_completes_after_approval(client, settle):
     response = client.post("/api/agent/run", json={"goal": 'اكتب ملف note.txt فيه "مرحبا بالعالم"'})
     assert response.status_code == 200
-    task = response.json()
+    task = settle(response)
     assert task["status"] == "awaiting_approval"
     assert task["approvals"], "expected a pending approval"
     approval = task["approvals"][0]
@@ -103,9 +103,9 @@ def test_agent_pauses_then_completes_after_approval(client):
     assert read.json()["output"]["content"] == "مرحبا بالعالم"
 
 
-def test_agent_rejection_stops_the_task(client):
+def test_agent_rejection_stops_the_task(client, settle):
     response = client.post("/api/agent/run", json={"goal": 'اكتب ملف blocked.txt فيه "x"'})
-    task = response.json()
+    task = settle(response)
     assert task["status"] == "awaiting_approval"
     approval = task["approvals"][0]
 
@@ -135,14 +135,14 @@ def test_agent_task_endpoints(client):
     assert client.post("/api/agent/tasks/999999/resume").status_code == 404
 
 
-def test_resume_on_finished_task_is_refused(client):
-    created = client.post("/api/agent/run", json={"goal": "احسب 5*5"}).json()
+def test_resume_on_finished_task_is_refused(client, settle):
+    created = settle(client.post("/api/agent/run", json={"goal": "احسب 5*5"}))
     assert created["status"] == "completed"
     assert client.post(f"/api/agent/tasks/{created['id']}/resume").status_code == 409
 
 
-def test_completed_task_is_saved_as_memory(client):
-    client.post("/api/agent/run", json={"goal": "احسب 7*7"})
+def test_completed_task_is_saved_as_memory(client, settle):
+    settle(client.post("/api/agent/run", json={"goal": "احسب 7*7"}))
     memories = client.get("/api/memories").json()
     assert any("مهمة الوكيل" in item["content"] for item in memories)
 

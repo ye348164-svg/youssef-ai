@@ -49,8 +49,8 @@ def test_registering_a_duplicate_tool_is_refused():
         registry.register(tool)
 
 
-def test_approval_is_bound_to_its_task(client):
-    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف task-bound.txt فيه "x"'}).json()
+def test_approval_is_bound_to_its_task(client, settle):
+    created = settle(client.post("/api/agent/run", json={"goal": 'اكتب ملف task-bound.txt فيه "x"'}))
     approval = created["approvals"][0]
     approvals_store.decide(approval["id"], "approved", "test", "")
 

@@ -36,6 +36,7 @@ MAX_LIST_NAMES = 20
 TOKEN_RE = re.compile(r"\{\{\s*(?:prev|steps?\.(\d+)\.output)\s*\}\}")
 MAX_TOKEN_OUTPUT = 20_000
 
+QUEUED = "queued"
 RUNNING = "running"
 AWAITING = "awaiting_approval"
 COMPLETED = "completed"
@@ -45,7 +46,8 @@ CANCELED = "canceled"
 # Only a task that ended without finishing its work can be retried. Retrying a
 # completed task would run its effects a second time, so it is refused.
 RETRYABLE = (FAILED, REJECTED, CANCELED)
-OPEN_STATUSES = (RUNNING, AWAITING)
+# A queued task is open: it can be cancelled before a worker ever picks it up.
+OPEN_STATUSES = (QUEUED, RUNNING, AWAITING)
 
 
 class TaskStateError(ValueError):
@@ -127,6 +129,112 @@ class Orchestrator:
                 )
         return self._advance(task_id)
 
+    def enqueue(self, goal: str, max_steps: int | None = None, retry_of: int | None = None,
+                attempt: int | None = None) -> dict:
+        """Write the task as queued and return at once.
+
+        Nothing is planned and nothing runs here: the request that asks for the
+        work is not the thing that does the work. The row is the queue, so a
+        task that was queued when the process stopped is still queued when it
+        starts again, and the worker picks it up then.
+        """
+        text = (goal or "").strip()
+        if not text:
+            raise ValueError("goal is empty")
+        limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
+        with connect() as c:
+            cur = c.execute(
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, max_steps) "
+                "VALUES (?, ?, '[]', ?, ?, ?)",
+                (text, QUEUED, retry_of, int(attempt or 1), limit),
+            )
+            task_id = cur.lastrowid
+        audit.record(
+            "task.enqueue",
+            actor="api",
+            task_id=task_id,
+            decision=QUEUED,
+            outcome="queued",
+            detail=f"queued with a ceiling of {limit} step(s)",
+        )
+        return self.get_task(task_id)
+
+    def claim(self, task_id: int) -> bool:
+        """Take a queued task into running, atomically. One worker wins."""
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
+                (RUNNING, task_id, QUEUED),
+            )
+            return cur.rowcount == 1
+
+    def advance_queued(self, task_id: int):
+        """Plan a queued task if it has no plan, then run it as far as it goes.
+
+        Returns the task, or None when this caller did not win the task (another
+        worker claimed it first, or it is no longer queued).
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        if task["status"] == QUEUED:
+            if not self.claim(task_id):
+                return None
+            task = self.get_task(task_id)
+        if task["status"] not in (RUNNING, AWAITING):
+            return task
+        if not task["steps"]:
+            task = self._plan_into(task_id, task)
+        if task["status"] not in (RUNNING, AWAITING):
+            return task
+        return self._advance(task_id)
+
+    def _plan_into(self, task_id: int, task: dict) -> dict:
+        """Plan a task that is already in the queue, and store its steps once.
+
+        A planner that cannot plan fails the task here, exactly as it does on the
+        synchronous path: no silent fallback to another planner.
+        """
+        limit = max(1, min(int(task.get("max_steps") or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
+        try:
+            steps = self.planner.plan(task["goal"], max_steps=limit)[:limit]
+        except Exception as exc:  # noqa: BLE001 - a planner that cannot plan fails the task
+            reason = f"the planner could not produce a valid plan ({type(exc).__name__})"
+            with connect() as c:
+                c.execute(
+                    "UPDATE tasks SET status=?, error=?, updated_at=CURRENT_TIMESTAMP "
+                    "WHERE id=? AND status IN ('queued','running')",
+                    (FAILED, reason, task_id),
+                )
+            audit.record(
+                "plan.rejected",
+                actor="agent",
+                task_id=task_id,
+                decision="deny",
+                outcome="failed",
+                detail=reason,
+            )
+            return self.get_task(task_id)
+        with connect() as c:
+            c.execute(
+                "UPDATE tasks SET plan=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (json.dumps([s.to_dict() for s in steps], ensure_ascii=False), task_id),
+            )
+            for step in steps:
+                c.execute(
+                    "INSERT INTO task_steps(task_id, step_index, action, tool, args, description, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'pending')",
+                    (
+                        task_id,
+                        step.index,
+                        step.action,
+                        step.tool,
+                        json.dumps(step.args, ensure_ascii=False),
+                        step.description,
+                    ),
+                )
+        return self.get_task(task_id)
+
     def resume(self, task_id: int) -> dict:
         return self._advance(task_id)
 
@@ -149,7 +257,7 @@ class Orchestrator:
         with connect() as c:
             cur = c.execute(
                 "UPDATE tasks SET status=?, error=?, canceled_at=CURRENT_TIMESTAMP, "
-                "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('running','awaiting_approval')",
+                "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('queued','running','awaiting_approval')",
                 (CANCELED, note, task_id),
             )
             won = cur.rowcount == 1

@@ -122,8 +122,8 @@ def test_approval_cannot_be_used_twice(client, executor, workspace):
 
 
 # 5 ---------------------------------------------------------------------------
-def test_task_cannot_resume_after_rejection(client):
-    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف rejected-resume.txt فيه "x"'}).json()
+def test_task_cannot_resume_after_rejection(client, settle):
+    created = settle(client.post("/api/agent/run", json={"goal": 'اكتب ملف rejected-resume.txt فيه "x"'}))
     assert created["status"] == "awaiting_approval"
     approval = created["approvals"][0]
     rejected = client.post(f"/api/approvals/{approval['id']}/reject", json={"note": "no"})
@@ -278,11 +278,11 @@ def test_planner_has_no_execution_authority():
 
 
 # 14 --------------------------------------------------------------------------
-def test_agent_task_fails_closed_when_the_write_fails(client, workspace):
+def test_agent_task_fails_closed_when_the_write_fails(client, workspace, settle):
     target_dir = workspace / "blocked-dir.txt"
     target_dir.mkdir(exist_ok=True)
 
-    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف blocked-dir.txt فيه "x"'}).json()
+    created = settle(client.post("/api/agent/run", json={"goal": 'اكتب ملف blocked-dir.txt فيه "x"'}))
     assert created["status"] == "awaiting_approval"
     approval = created["approvals"][0]
 
