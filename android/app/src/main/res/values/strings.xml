@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YOUSSEF AI</string>
+    <string name="setup_title">إعداد السيرفر</string>
+    <string name="server_address">عنوان السيرفر</string>
+    <string name="test_connection">اختبار الاتصال</string>
+    <string name="save_and_open">حفظ وفتح التطبيق</string>
+    <string name="termux_hint">التطبيق ده واجهة (شل) بس. العقل بتاع YOUSSEF AI هو سيرفر بايثون لازم يشتغل جوه تليفونك عن طريق Termux:\n\npkg install python\ncd ~/youssef-ai\npip install -r requirements.txt\npython run.py\n\nبعدها خلي العنوان http://127.0.0.1:8000</string>
+    <string name="copy_hint">نسخ الأمر</string>
+    <string name="reload">تحديث</string>
+    <string name="settings">الإعدادات</string>
+    <string name="retry">إعادة المحاولة</string>
+    <string name="error_server_down">السيرفر مش شغال</string>
+    <string name="error_server_down_body">مش قادر أوصل لـ %1$s.\n\nشغّل السيرفر في Termux بالأمر:\ncd ~/youssef-ai &amp;&amp; python run.py\n\nوبعدها اضغط «إعادة المحاولة».</string>
+    <string name="error_loopback">السيرفر رفض الطلب</string>
+    <string name="error_loopback_body">السيرفر رد بـ 403. ده معناه إن التطبيق بيحاول يوصله من شبكة، والسيرفر بيقبل طلبات من نفس الجهاز بس (loopback). شغّل السيرفر جوه التطبيق نفسه على 127.0.0.1:8000، مش على لابتوب في الشبكة.</string>
+    <string name="error_pairing">السيرفر محتاج توكن</string>
+    <string name="error_pairing_body">السيرفر رد بـ 401. السيرفر شغال في وضع LAN ومحتاج الجهاز يتقرن بالتوكن الأول. افتح http://العنوان/pair?t=التوكن من المتصفح، وبعدها ارجع هنا.</string>
+    <string name="error_other">حصل خطأ</string>
+    <string name="notif_channel">حالة السيرفر</string>
+    <string name="notif_down_title">سيرفر YOUSSEF AI وقع</string>
+    <string name="notif_down_body">مش بيرد على %1$s. افتح Termux وشغّل python run.py.</string>
+    <string name="notif_up_title">سيرفر YOUSSEF AI رجع</string>
+    <string name="notif_up_body">بيرد على %1$s تاني.</string>
+</resources>

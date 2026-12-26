@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The YOUSSEF AI backend speaks plain HTTP on 127.0.0.1:8000 (Termux on the
+  phone) or on a LAN address. Android blocks cleartext by default from API 28,
+  so it is enabled here on purpose. This app carries no user passwords over the
+  network; the server's own pairing cookie is the only credential.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
