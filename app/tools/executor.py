@@ -15,6 +15,7 @@ from .. import config
 from ..agent import approvals as approvals_store
 from ..db import connect
 from ..services import audit
+from ..services.secrets import redact, redact_tree
 from .base import ToolError
 from .registry import ToolRegistry
 from ..agent.policy import ALLOW, DENY, REQUIRE_APPROVAL, PolicyEngine
@@ -75,7 +76,13 @@ def _finish_execution(approval_id: int, status: str) -> None:
 
 
 def _cap_output(output: Any) -> Any:
-    """Keep a tool from returning an unbounded payload."""
+    """Redact and bound what a tool hands back to a caller.
+
+    A tool is not a trusted producer of text: its output can carry a token it
+    read from somewhere, so the value is scrubbed before it leaves the executor
+    and before its size is measured.
+    """
+    output = redact_tree(output)
     try:
         size = len(json.dumps(output, ensure_ascii=False).encode("utf-8"))
     except (TypeError, ValueError):
@@ -111,7 +118,9 @@ class ToolExecutor:
                 outcome="error",
                 detail=f"{type(exc).__name__}: {exc}",
             )
-            return ExecutionResult(ok=False, decision=DENY, error="internal error while executing the tool")
+            return ExecutionResult(
+            ok=False, decision=DENY, error=redact("internal error while executing the tool")
+        )
 
     # ----------------------------------------------------------------- internal
     def _execute(self, request: ExecutionRequest) -> ExecutionResult:
@@ -232,7 +241,7 @@ class ToolExecutor:
                 outcome="failed",
                 detail=result.error,
             )
-            return ExecutionResult(ok=False, decision=decision, error=result.error)
+            return ExecutionResult(ok=False, decision=decision, error=redact(result.error))
 
         audit.record(
             "tool.execute",
