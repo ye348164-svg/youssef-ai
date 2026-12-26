@@ -86,7 +86,17 @@ class LLMPlanner:
             raise ValueError("goal is empty")
         limit = max(1, min(int(max_steps or self.max_steps), self.max_steps))
         raw = self.client(self.prompt(text, limit))
-        return self.parse(raw, limit)
+        try:
+            return self.parse(raw, limit)
+        except PlanRejected as refused:
+            # One corrective attempt, carrying the reason the first answer was
+            # refused. The gate itself never loosens: a second refusal fails.
+            correction = (
+                f"{self.prompt(text, limit)}\n\nYour previous answer was refused: {refused}. "
+                "Reply with the JSON object only, in exactly the shape given, using the action "
+                "'tool' with the tool name in the tool field."
+            )
+            return self.parse(self.client(correction), limit)
 
     # ------------------------------------------------------------------- parse
     def parse(self, raw: str, limit: int) -> list[PlanStep]:
