@@ -51,6 +51,40 @@ def resolve_path(relative: str) -> Path:
     return target
 
 
+def _open_beneath(root: Path, relative: str, flags: int, mode: int = 0o644) -> int:
+    """Open a file under root without following a symlink at any component.
+
+    O_NOFOLLOW only protects the final component, so the directory chain is
+    walked with directory file descriptors; a component swapped for a symlink
+    between validation and open is refused here rather than followed.
+    """
+    parts = Path(relative).parts
+    if not parts:
+        raise ToolError("path is empty")
+    dir_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(
+                part,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=dir_fd,
+            )
+            os.close(dir_fd)
+            dir_fd = next_fd
+        return os.open(parts[-1], flags | getattr(os, "O_NOFOLLOW", 0), mode, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _open_file(root: Path, relative: str, target: Path, flags: int, mode: int = 0o644) -> int:
+    try:
+        return _open_beneath(root, relative, flags, mode)
+    except (NotImplementedError, TypeError, ValueError):
+        # dir_fd is unavailable on some platforms (Windows); fall back to a
+        # single-component O_NOFOLLOW open.
+        return os.open(target, flags | getattr(os, "O_NOFOLLOW", 0), mode)
+
+
 def list_files(path: str = ""):
     """List the entries in a workspace folder."""
     folder = resolve_path(path) if (path or "").strip() else workspace_root()
@@ -92,9 +126,8 @@ def read_file(path: str):
     size = target.stat().st_size
     if size > MAX_READ_BYTES:
         raise ToolError(f"file is too large to read ({size} bytes)")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(target, flags)
+        fd = _open_file(workspace_root(), path.strip().replace("\\", "/"), target, os.O_RDONLY)
     except OSError as exc:
         raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
     try:
@@ -124,9 +157,9 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     if existed and not overwrite:
         raise ToolError("file already exists and overwrite is false")
     target.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     try:
-        fd = os.open(target, flags, 0o644)
+        fd = _open_file(workspace_root(), path.strip().replace("\\", "/"), target, flags, 0o644)
     except OSError as exc:
         raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
