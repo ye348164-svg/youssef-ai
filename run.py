@@ -21,8 +21,25 @@ def main() -> int:
     try:
         host = assert_safe_bind(args.host)
     except PublicBindRefused as exc:
-        print(f"خطأ: {exc}", file=sys.stderr)
-        return 2
+        # A non-loopback bind is allowed only in LAN mode, and only once a
+        # pairing token exists. Without both, this is still a refusal.
+        from app import auth
+        from app.db import init_db
+        from app.security import is_loopback_host
+
+        if is_loopback_host(args.host):
+            print(f"خطأ: {exc}", file=sys.stderr)
+            return 2
+        init_db()
+        if not auth.lan_mode():
+            print("خطأ: " + str(exc), file=sys.stderr)
+            return 2
+        try:
+            auth.require_configured()
+        except auth.AuthRefused as refusal:
+            print(f"خطأ: {refusal}", file=sys.stderr)
+            return 2
+        host = args.host
 
     import uvicorn
 
