@@ -317,3 +317,205 @@ def test_tool_output_is_capped(monkeypatch):
     assert result.ok is True
     assert result.output["truncated"] is True
     assert result.output["limit_bytes"] == 500
+
+
+def test_a_tool_that_runs_too_long_is_stopped(monkeypatch):
+    import time
+
+    def slow():
+        time.sleep(3)
+        return {"finished": True}
+
+    registry = ToolRegistry()
+    registry.register(Tool(name="slow", description="sleeps", params={}, func=slow, risk=RISK_CONFIRM))
+    executor = ToolExecutor(registry)
+    monkeypatch.setattr(config, "TOOL_TIMEOUT_SECONDS", 1)
+
+    approval = approvals_store.create(None, None, "slow", {}, reason="test")
+    approvals_store.decide(approval["id"], "approved", "test", "")
+    started = time.monotonic()
+    result = executor.execute(ExecutionRequest(tool="slow", args={}, approval_id=approval["id"], actor="test"))
+    elapsed = time.monotonic() - started
+
+    assert result.ok is False
+    assert "time budget" in (result.error or "")
+    assert elapsed < 3, f"the executor waited {elapsed:.1f}s for a tool that should have been stopped"
+    with connect() as c:
+        row = c.execute(
+            "SELECT outcome FROM audit_log WHERE approval_id=? AND action='tool.execute' ORDER BY id DESC LIMIT 1",
+            (approval["id"],),
+        ).fetchone()
+    assert row["outcome"] == "timeout"
+
+
+def test_too_many_tool_runs_at_once_is_refused(monkeypatch):
+    import threading
+    import time
+
+    started = threading.Event()
+
+    def slow():
+        started.set()
+        time.sleep(2)
+        return {"finished": True}
+
+    registry = ToolRegistry()
+    registry.register(Tool(name="slow", description="sleeps", params={}, func=slow, risk=RISK_CONFIRM))
+    executor = ToolExecutor(registry)
+    monkeypatch.setattr(config, "MAX_CONCURRENT_TOOL_RUNS", 1)
+    monkeypatch.setattr(config, "TOOL_TIMEOUT_SECONDS", 5)
+
+    first = approvals_store.create(None, None, "slow", {}, reason="test")
+    approvals_store.decide(first["id"], "approved", "test", "")
+    runner = threading.Thread(
+        target=lambda: executor.execute(ExecutionRequest(tool="slow", args={}, approval_id=first["id"], actor="test")),
+        daemon=True,
+    )
+    runner.start()
+    assert started.wait(2), "the first run never started"
+
+    second = approvals_store.create(None, None, "slow", {}, reason="test")
+    approvals_store.decide(second["id"], "approved", "test", "")
+    refused = executor.execute(ExecutionRequest(tool="slow", args={}, approval_id=second["id"], actor="test"))
+    assert refused.ok is False
+    assert "in flight" in (refused.error or "")
+    runner.join(5)
+
+
+def test_two_resumes_cannot_run_the_same_step(client, monkeypatch):
+    import threading
+
+    from app.agent.orchestrator import Orchestrator
+
+    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف race-step.txt فيه "hello"'})
+    assert created.status_code == 200, created.text
+    task = created.json()
+    assert task["status"] == "awaiting_approval", task
+    approval = task["approvals"][0]
+    decided = client.post(f"/api/approvals/{approval['id']}/approve", json={})
+    assert decided.status_code == 200, decided.text
+
+    orchestrator = Orchestrator()
+    outcomes = []
+    barrier = threading.Barrier(2)
+
+    def resume():
+        barrier.wait()
+        outcomes.append(orchestrator.resume(task["id"]))
+
+    threads = [threading.Thread(target=resume) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    with connect() as c:
+        runs = c.execute(
+            "SELECT count(*) AS n FROM audit_log WHERE approval_id=? AND action='tool.execute' AND outcome='ok'",
+            (approval["id"],),
+        ).fetchone()["n"]
+    assert runs == 1, f"the step ran {runs} times"
+
+
+def test_read_is_limited_while_reading_not_after(monkeypatch, workspace_dir):
+    root = Path(workspace_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "big.txt").write_text("x" * 500, encoding="utf-8")
+    monkeypatch.setattr(workspace_tools, "MAX_READ_BYTES", 100)
+    with pytest.raises(ToolError) as error:
+        workspace_tools.read_file("big.txt")
+    assert "too large" in str(error.value)
+    monkeypatch.setattr(workspace_tools, "MAX_READ_BYTES", 10_000)
+    assert workspace_tools.read_file("big.txt")["bytes"] == 500
+
+
+PHASE25_SCHEMA = """
+CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT 'x', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, goal TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', plan TEXT, result TEXT, error TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE task_steps (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, step_index INTEGER NOT NULL, action TEXT NOT NULL, tool TEXT, args TEXT NOT NULL DEFAULT '{}', description TEXT, status TEXT NOT NULL DEFAULT 'pending', output TEXT, error TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE approvals (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, step_id INTEGER, tool TEXT NOT NULL, args TEXT NOT NULL DEFAULT '{}', reason TEXT, status TEXT NOT NULL DEFAULT 'pending', decided_by TEXT, note TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, decided_at TEXT);
+CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, actor TEXT, action TEXT NOT NULL, tool TEXT, task_id INTEGER, step_id INTEGER, approval_id INTEGER, args_hash TEXT, decision TEXT, outcome TEXT, detail TEXT);
+"""
+
+PHASE25_CHILD = '''
+import os, sqlite3, sys
+sys.path.insert(0, os.environ["ROOT"])
+db = os.environ["DATABASE_PATH"]
+conn = sqlite3.connect(db)
+conn.executescript(os.environ["OLD_SCHEMA"])
+conn.execute("INSERT INTO conversations (title) VALUES ('محادثة قديمة')")
+conn.execute("INSERT INTO messages (conversation_id, role, content) VALUES (1, 'user', 'رسالة قديمة')")
+conn.execute("INSERT INTO memories (content) VALUES ('ذكرى قديمة')")
+conn.execute("INSERT INTO tasks (goal, status) VALUES ('هدف قديم', 'completed')")
+conn.execute("INSERT INTO task_steps (task_id, step_index, action, tool, status) VALUES (1, 0, 'tool', 'calculator', 'done')")
+conn.execute("INSERT INTO approvals (task_id, step_id, tool, args, status) VALUES (1, 1, 'workspace_write', '{\\"path\\": \\"old.txt\\", \\"content\\": \\"x\\"}', 'approved')")
+conn.execute("INSERT INTO audit_log (actor, action, tool, decision, outcome, detail) VALUES ('agent','tool.execute','calculator','allow','ok','old entry one')")
+conn.execute("INSERT INTO audit_log (actor, action, tool, decision, outcome, detail) VALUES ('agent','tool.execute','workspace_write','allow','ok','old entry two')")
+conn.commit()
+conn.close()
+
+from app.db import init_db, connect
+init_db()
+c = connect()
+
+assert c.execute("SELECT count(*) FROM conversations").fetchone()[0] == 1
+assert c.execute("SELECT content FROM messages").fetchone()[0] == "رسالة قديمة"
+assert c.execute("SELECT content FROM memories").fetchone()[0] == "ذكرى قديمة"
+assert c.execute("SELECT goal FROM tasks").fetchone()[0] == "هدف قديم"
+assert c.execute("SELECT tool FROM task_steps").fetchone()[0] == "calculator"
+assert c.execute("SELECT count(*) FROM audit_log").fetchone()[0] == 2
+
+cols = {row[1] for row in c.execute("PRAGMA table_info(approvals)")}
+assert {"args_hash", "consumed_at"} <= cols, sorted(cols)
+mem_cols = {row[1] for row in c.execute("PRAGMA table_info(memories)")}
+assert {"kind", "tags"} <= mem_cols
+tables = {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+assert "executions" in tables
+
+from app.agent import approvals as approvals_store
+old = approvals_store.list_all(limit=10)
+assert len(old) == 1 and old[0]["tool"] == "workspace_write" and old[0]["args"]["path"] == "old.txt"
+assert old[0]["status"] == "approved" and old[0]["expired"] is False
+
+from app.services import audit
+ok, message = audit.verify_chain()
+assert ok, message
+
+from fastapi.testclient import TestClient
+from app.main import app
+with TestClient(app) as client:
+    listed = client.get("/api/conversations")
+    body = listed.json()
+    items = body if isinstance(body, list) else body.get("conversations", [])
+    assert any(item["title"] == "محادثة قديمة" for item in items), listed.text
+    assert client.get("/api/memories").status_code == 200
+
+print("PHASE25_UPGRADE_OK")
+'''
+
+
+def test_a_real_phase25_database_upgrades_without_losing_records(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    db_path = str(tmp_path / "phase25.db")
+    script_path = tmp_path / "child.py"
+    script_path.write_text(PHASE25_CHILD, encoding="utf-8")
+    env = dict(
+        os.environ,
+        ROOT=str(root),
+        DATABASE_PATH=db_path,
+        OLD_SCHEMA=PHASE25_SCHEMA,
+        AI_PROVIDER="mock",
+        WORKSPACE_DIR=str(tmp_path / "ws"),
+    )
+    result = __import__("subprocess").run(
+        [__import__("sys").executable, str(script_path)],
+        cwd=str(root),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=100,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "PHASE25_UPGRADE_OK" in result.stdout
