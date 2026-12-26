@@ -16,11 +16,13 @@ import uuid
 from .. import config
 from ..db import connect
 from ..memory import add_memory
+from ..services import audit
 from ..tools.executor import ExecutionRequest, ToolExecutor
 from ..tools.registry import build_default_registry
 from . import approvals as approvals_store
 from . import leases
 from .planner import BasicPlanner
+from .verify import verify_result
 from .policy import DENY, REQUIRE_APPROVAL
 
 TOKEN_RE = re.compile(r"\{\{\s*(?:prev|steps?\.(\d+)\.output)\s*\}\}")
@@ -36,12 +38,21 @@ REJECTED = "rejected"
 class Orchestrator:
     def __init__(self, registry=None, planner=None, executor=None):
         self.registry = registry if registry is not None else build_default_registry()
-        self.planner = planner if planner is not None else BasicPlanner()
+        self.planner = planner if planner is not None else self._build_planner()
         # The orchestrator never runs a tool itself: every call goes through the
         # executor, which enforces policy and the approval gate.
         self.executor = executor if executor is not None else ToolExecutor(self.registry)
         # The name this process is known by while it holds a task lease.
         self.owner = f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+    @staticmethod
+    def _build_planner():
+        """The planner chosen by configuration, never one that silently downgrades."""
+        if (config.AGENT_PLANNER or "basic") == "llm":
+            from .llm_planner import LLMPlanner
+
+            return LLMPlanner()
+        return BasicPlanner()
 
     # ------------------------------------------------------------------ tasks
     def run(self, goal: str, max_steps: int | None = None) -> dict:
@@ -49,7 +60,27 @@ class Orchestrator:
         if not text:
             raise ValueError("goal is empty")
         limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
-        steps = self.planner.plan(text, max_steps=limit)[:limit]
+        try:
+            steps = self.planner.plan(text, max_steps=limit)[:limit]
+        except Exception as exc:  # noqa: BLE001 - a planner that cannot plan fails the task
+            # Fail closed: no silent fallback to another planner, because a task
+            # that looks planned but was not is worse than a task that stops.
+            reason = f"the planner could not produce a valid plan ({type(exc).__name__})"
+            with connect() as c:
+                cur = c.execute(
+                    "INSERT INTO tasks(goal, status, plan, error) VALUES (?, ?, '[]', ?)",
+                    (text, FAILED, reason),
+                )
+                task_id = cur.lastrowid
+            audit.record(
+                "plan.rejected",
+                actor="agent",
+                task_id=task_id,
+                decision="deny",
+                outcome="failed",
+                detail=reason,
+            )
+            return self.get_task(task_id)
         with connect() as c:
             cur = c.execute(
                 "INSERT INTO tasks(goal, status, plan) VALUES (?, ?, ?)",
@@ -192,6 +223,23 @@ class Orchestrator:
                 message = result.error or "tool failed"
                 self._set_step(step["id"], "failed", error=message)
                 self._finish(task_id, FAILED, error=message)
+                return self.get_task(task_id)
+
+            # A tool that returned without raising is not proof it worked.
+            verified, why = verify_result(tool_name, args, result.output)
+            if not verified:
+                self._set_step(step["id"], "failed", error=why)
+                audit.record(
+                    "tool.unverified",
+                    actor="agent",
+                    tool=tool_name,
+                    task_id=task_id,
+                    step_id=step["id"],
+                    decision="deny",
+                    outcome="failed",
+                    detail=why,
+                )
+                self._finish(task_id, FAILED, error=why)
                 return self.get_task(task_id)
 
             self._set_step(step["id"], "done", output=result.output)
