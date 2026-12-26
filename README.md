@@ -297,6 +297,75 @@ and the audit log never records two consumptions for one approval.
 pull requests to `main`: Python 3.10, 3.11 and 3.12, byte-compile, the full test
 suite, and a scan for committed secrets.
 
+## Phase 3 — Agent Core v1 (local model planner)
+
+The agent can now plan with a real local model instead of keyword rules. Nothing
+leaves the machine: the only engine is Ollama, there is no cloud fallback, and a
+model that cannot answer fails the task instead of quietly falling back to the
+rule-based planner.
+
+```
+AGENT_PLANNER=llm        # basic (default) or llm
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen2.5:3b  # any model you have pulled
+```
+
+### Install Ollama and pick a model
+
+1. Install Ollama from <https://ollama.com/download> (Windows, macOS, Linux).
+2. Start it: the Windows installer runs it in the tray; on Linux `ollama serve`.
+3. Pull a small model that handles Arabic and English:
+   `ollama pull qwen2.5:3b` (about 2 GB, runs on 8 GB of RAM).
+   A larger model such as `qwen2.5:7b` plans better if the machine can hold it.
+4. Check it answers: `ollama run qwen2.5:3b "قول تمام"`.
+5. Set `OLLAMA_MODEL` in `.env` to the model you pulled, and `AGENT_PLANNER=llm`.
+
+### What the planner is allowed to return
+
+The model answers with JSON only. Before anything runs, the plan is checked:
+the shape must be `{"steps": [...]}`, each step's action must be `tool` or
+`answer`, a tool step must name a tool that exists in the registry, and its
+arguments must match that tool's own signature exactly. Unknown fields, unknown
+tools, wrong argument names or types, more steps than the cap, or an action other
+than `tool`/`answer` reject the whole plan. The planner never runs anything: the
+only path to a tool is the executor, where the approval gate lives.
+
+### Result verification
+
+A tool that returns without raising is not proof it worked. After each tool step
+the orchestrator checks the world, not the claim: a write must leave the file on
+disk with the expected content, a read must return text, a listing must return a
+list, a calculation must return a number. A failed check fails the step and the
+task, and is written to the audit log as `tool.unverified`.
+
+### A worked example
+
+Request: `احسب 12*8`
+
+1. The planner sends the goal and the tool list to the local model.
+2. The model answers:
+   `{"steps": [{"action": "tool", "tool": "calculator", "args": {"expression": "12*8"}, "description": "احسب"}]}`
+3. Validation: the tool exists, `expression` matches the calculator's signature,
+   the plan is under the cap. A final answer step is appended for the result.
+4. The executor runs the calculator (no approval needed: it is a safe tool).
+5. Verification: the output is a number.
+6. The task completes with `96`.
+
+A write request goes the same way, except the executor returns
+`awaiting_approval` and the task stops until a human approves it.
+
+### Honest status
+
+- Stages 1 and 2 are implemented and tested: the LLM planner with strict
+  validation, the planner wired into the orchestrator, and result verification.
+- Stage 3 is partly done: the Ollama client has a status check, a timeout and
+  errors that never carry the goal or a credential. There is no remote runtime:
+  nothing here executes on another machine, and no hybrid remote path is claimed.
+- Stage 4: the tests are in `tests/test_llm_planner.py` and
+  `tests/test_agent_core.py`. The model is mocked in all of them; the one real
+  Ollama test is skipped unless `YOUSSEF_REAL_OLLAMA=1` is set and a model is
+  running.
+
 ## What this version does
 
 - Chat with a real model once a provider is configured.
