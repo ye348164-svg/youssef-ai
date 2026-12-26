@@ -18,6 +18,7 @@ with its own steps and its own approvals, so a consumed approval is not reused.
 import json
 import os
 import re
+import time
 import uuid
 
 from .. import config
@@ -301,6 +302,83 @@ class Orchestrator:
             detail=f"retry of task {task_id} as attempt {attempt}",
         )
         return fresh
+
+    def enqueue_retry(self, task_id: int, actor: str = "user", max_steps: int | None = None) -> dict:
+        """Queue a fresh attempt at a task that failed, was rejected or was cancelled.
+
+        This is what the API calls. It writes the row and returns: the planning
+        and the steps happen in the worker, so a retry that takes a minute does
+        not hold an HTTP request open. The new task has its own row, its own
+        steps and therefore its own approvals, so an approval spent by the old
+        attempt cannot match a step of this one.
+        """
+        original = self.get_task(task_id)
+        if original is None:
+            raise LookupError("the task does not exist")
+        if original["status"] not in RETRYABLE:
+            raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
+        attempt = int(original.get("attempt") or 1) + 1
+        fresh = self.enqueue(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt)
+        audit.record(
+            "task.retry",
+            actor=actor,
+            task_id=fresh["id"] if fresh else None,
+            decision="retry",
+            outcome="queued" if fresh else "failed",
+            detail=f"retry of task {task_id} as attempt {attempt}, queued for the worker",
+        )
+        return fresh
+
+    def hand_off_after_approval(self, task_id: int, wait_seconds: float = 1.0) -> dict | None:
+        """Give an approved task back to the queue, so the worker runs it.
+
+        The approval endpoint must not run the plan: a post-approval step can be
+        slow, and a request that waits for it is a request that times out. What
+        this does is move the task from ``awaiting_approval`` to ``queued``,
+        which is the only thing the worker picks up.
+
+        The wait is bounded and covers one narrow window: an approval can be
+        granted in the instant between the worker writing the approval row and
+        the task being marked as waiting. Until the task is actually waiting,
+        there is nothing to hand off, so this waits for it to arrive there and
+        then hands it off. It never waits for the step to run.
+
+        A task that was cancelled keeps its status: the conditional update does
+        nothing, and the worker's claim will not match it either.
+        """
+        deadline = time.monotonic() + max(0.0, float(wait_seconds))
+        while True:
+            task = self.get_task(task_id)
+            if task is None:
+                return None
+            if task["status"] == QUEUED:
+                # Already handed off (or another approval of this task was).
+                return task
+            if task["status"] == AWAITING:
+                with connect() as c:
+                    cur = c.execute(
+                        "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
+                        (QUEUED, task_id, AWAITING),
+                    )
+                    won = cur.rowcount == 1
+                if won:
+                    audit.record(
+                        "task.requeue",
+                        actor="api",
+                        task_id=task_id,
+                        decision=QUEUED,
+                        outcome="queued",
+                        detail="approval granted; the worker resumes the task",
+                    )
+                return self.get_task(task_id)
+            if task["status"] != RUNNING:
+                # Finished, failed, rejected or cancelled: nothing to run.
+                return task
+            if time.monotonic() >= deadline:
+                # Still running: the worker that owns it reaches the approval
+                # gate itself and continues from there.
+                return task
+            time.sleep(0.02)
 
     def get_task(self, task_id: int):
         with connect() as c:

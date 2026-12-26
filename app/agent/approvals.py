@@ -142,13 +142,26 @@ def pending_for_task(task_id):
 
 def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
     """Approve or reject a pending approval. Returns the approval afterwards."""
+    approval, _won = decide_once(approval_id, status, decided_by, note)
+    return approval
+
+
+def decide_once(approval_id, status: str, decided_by: str = "user", note: str = ""):
+    """Approve or reject once, and say whether this caller is the one who did it.
+
+    Returns ``(approval, won)``. ``won`` is True only for the caller whose update
+    actually moved the row out of ``pending``. A second decision on the same
+    approval returns the stored row and ``won=False``, so the endpoint that
+    granted it can be the only one that hands the task to the worker: two
+    approvals of one approval must not run the step twice.
+    """
     if status not in _DECISIONS:
         raise ValueError(f"status must be one of {_DECISIONS}")
     current = get(approval_id)
     if current is None:
-        return None
+        return None, False
     if current["status"] != PENDING:
-        return current
+        return current, False
     with connect() as c:
         cur = c.execute(
             "UPDATE approvals SET status=?, decided_by=?, note=?, decided_at=CURRENT_TIMESTAMP "
@@ -159,7 +172,7 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
     if won != 1:
         # Another decision (approve or reject) got there first, so do not log a
         # decision that did not happen.
-        return get(approval_id)
+        return get(approval_id), False
     updated = get(approval_id)
     audit.record(
         "approval.decide",
@@ -173,7 +186,7 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
         outcome="recorded",
         detail=note,
     )
-    return updated
+    return updated, True
 
 
 def cancel_for_task(task_id, actor: str = "user", note: str = "the task was canceled") -> int:

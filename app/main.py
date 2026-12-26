@@ -464,10 +464,17 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
             raise HTTPException(409, "المهمة صاحبة الموافقة دي مش موجودة")
         if owner_task["status"] == "canceled":
             raise HTTPException(409, "المهمة اتلغت، فالموافقة دي مالهاش أثر")
-    updated = approvals_store.decide(approval_id, "approved", body.decided_by, body.note)
+    # Exactly one caller consumes the decision. A second approval of the same
+    # approval finds it decided and does nothing: it must not hand the task to
+    # the worker a second time.
+    updated, won = approvals_store.decide_once(approval_id, "approved", body.decided_by, body.note)
+    if not won:
+        raise HTTPException(409, f"حالة الموافقة {(updated or {}).get('status')} ومش pending")
     executed = None
     task = None
     if updated["task_id"] is None:
+        # A standalone tool approval: one tool call, bounded by the tool timeout,
+        # so it can run here and the caller sees what it did.
         outcome = TOOL_EXECUTOR.execute(
             ExecutionRequest(
                 tool=updated["tool"],
@@ -480,9 +487,12 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
         # Re-read so the response shows the approval as it now is (consumed).
         updated = approvals_store.get(approval_id) or updated
     else:
-        task = ORCHESTRATOR.resume(updated["task_id"])
+        # The rest of the plan runs in the worker, not in this request: a slow
+        # post-approval step must not hold the connection open. The task is
+        # handed to the queue and comes back queued.
+        task = ORCHESTRATOR.hand_off_after_approval(updated["task_id"])
         updated = approvals_store.get(approval_id) or updated
-    return {"approval": updated, "executed": executed, "task": task}
+    return {"approval": updated, "executed": executed, "task": _with_state(task)}
 
 
 @app.post("/api/approvals/{approval_id}/reject")
@@ -561,14 +571,19 @@ def agent_cancel(task_id: int, body: CancelInput | None = None):
 
 @app.post("/api/agent/tasks/{task_id}/retry")
 def agent_retry(task_id: int):
-    """Start a fresh attempt at a task that failed, was rejected or was cancelled."""
+    """Queue a fresh attempt at a failed, rejected or cancelled task.
+
+    The answer is the new task as it is now: queued. Nothing is planned and no
+    tool runs inside this request, so a retry that takes a minute cannot time
+    the request out.
+    """
     try:
-        task = ORCHESTRATOR.retry(task_id, actor="api")
+        task = ORCHESTRATOR.enqueue_retry(task_id, actor="api")
     except LookupError:
         raise HTTPException(404, "المهمة غير موجودة")
     except TaskStateError as exc:
         raise HTTPException(409, str(exc))
-    return task
+    return _with_state(task)
 
 
 @app.get("/api/audit")
