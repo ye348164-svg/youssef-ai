@@ -6,11 +6,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pathlib import Path
 from .db import init_db, connect
-from .memory import add_memory, retrieve_memories
+from .memory import add_memory, delete_memory, edit_memory, recent_memories, retrieve_memories, search_memories
+from .memory import status as memory_status
 from .llm import chat
 from . import config, llm
 from .agent import approvals as approvals_store
-from .agent.orchestrator import Orchestrator
+from .agent.orchestrator import Orchestrator, TaskStateError
 from .agent.policy import ALLOW, DENY, REQUIRE_APPROVAL
 from .security import LoopbackOnlyMiddleware, PairingAuthMiddleware, RedactResponsesMiddleware
 from .services import audit, integrity
@@ -43,6 +44,14 @@ class ChatInput(BaseModel):
 
 class MemoryInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
+    kind: str = Field(default="note", max_length=40)
+    tags: str = Field(default="", max_length=200)
+
+
+class MemoryEdit(BaseModel):
+    content: str | None = Field(default=None, max_length=4000)
+    kind: str | None = Field(default=None, max_length=40)
+    tags: str | None = Field(default=None, max_length=200)
 
 @app.get("/", response_class=HTMLResponse)
 def home():
@@ -54,8 +63,15 @@ def health():
             "cloud_key_configured": bool(config.CLOUD_API_KEY)}
 
 @app.get("/pair")
-def pair(request: Request, t: str = ""):
-    """One-time pairing: a correct token sets the session cookie for this device."""
+def pair(request: Request, t: str = "", device: str = ""):
+    """One-time pairing: a correct token mints a session for this device.
+
+    Each device gets its own session row, labelled with the name it was paired
+    with (or its user agent), so it can be ended on its own later. A wrong token
+    counts against the caller; once the count crosses the limit the endpoint
+    refuses before it even looks at the token, which is what stops a guessing
+    loop. A correct token always works and clears the count.
+    """
     from fastapi.responses import JSONResponse as _JSON
     from fastapi.responses import Response as _Response
 
@@ -66,9 +82,20 @@ def pair(request: Request, t: str = ""):
     if not auth.token_configured():
         raise HTTPException(status_code=409, detail="no pairing token has been created")
     if not auth.check_token(t):
+        client = auth.client_identity(request)
+        auth.note_failure(client)
+        remaining = auth.lockout_remaining(client)
+        if remaining:
+            return _JSON(
+                {"detail": "too many attempts, wait and try again", "retry_after_seconds": remaining},
+                status_code=429,
+                headers={"retry-after": str(remaining)},
+            )
         return _JSON({"detail": "the pairing token is not correct"}, status_code=401)
+    auth.clear_failures(auth.client_identity(request))
+    label = (device or request.headers.get("user-agent") or "").strip()[:120]
     response = _Response(status_code=200)
-    response.headers["set-cookie"] = auth.session_cookie(t)
+    response.headers["set-cookie"] = auth.session_cookie(t, device=label)
     response.headers["content-type"] = "text/html; charset=utf-8"
     response.body = (
         "<html><body dir=rtl style='font-family:sans-serif;padding:2rem'>"
@@ -81,11 +108,50 @@ def pair(request: Request, t: str = ""):
 def auth_status(request: Request):
     from . import auth
 
+    session = auth.read_session(request.cookies.get(auth.cookie_name()))
     return {
         "mode": "lan" if auth.lan_mode() else "loopback",
         "token_configured": auth.token_configured(),
-        "paired": auth.read_session(request.cookies.get(auth.cookie_name())) is not None,
+        "paired": session is not None,
+        "device": (session or {}).get("device"),
+        "sessions": auth.active_session_count(),
+        "lockout_seconds_left": auth.lockout_remaining(auth.client_identity(request)),
     }
+
+
+@app.get("/api/auth/sessions")
+def auth_sessions(request: Request):
+    """Every device that holds a live session, and which one is asking."""
+    from . import auth
+
+    session = auth.read_session(request.cookies.get(auth.cookie_name()))
+    return {
+        "count": auth.active_session_count(),
+        "current": (session or {}).get("id"),
+        "sessions": auth.list_sessions(),
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    """End this device's session only."""
+    from . import auth
+
+    revoked = auth.revoke_current(request.cookies.get(auth.cookie_name()), actor="api")
+    response = JSONResponse({"logged_out": bool(revoked)})
+    response.delete_cookie(auth.cookie_name())
+    return response
+
+
+@app.post("/api/auth/logout-all")
+def auth_logout_all(request: Request):
+    """End every session on every device, including this one."""
+    from . import auth
+
+    revoked = auth.revoke_all(actor="api")
+    response = JSONResponse({"revoked": revoked})
+    response.delete_cookie(auth.cookie_name())
+    return response
 
 
 @app.get("/api/runtime/status")
@@ -149,20 +215,61 @@ async def send_chat(body: ChatInput):
 
 @app.post("/api/memories")
 def save_memory(body: MemoryInput):
-    add_memory(body.content)
-    return {"saved": True}
+    """Save a memory once. A near-duplicate returns the memory that already holds it."""
+    result = add_memory(body.content, kind=body.kind, tags=body.tags)
+    if result["saved"]:
+        # The success body stays exactly what Phase 1 returned, so nothing that
+        # already reads it has to change.
+        return {"saved": True}
+    return {
+        "saved": False,
+        "duplicate_of": result.get("duplicate_of"),
+        "similarity": result.get("similarity"),
+        "reason": result.get("reason"),
+    }
+
 
 @app.get("/api/memories")
 def list_memories():
-    with connect() as c:
-        rows = c.execute("SELECT id, content, created_at FROM memories ORDER BY id DESC LIMIT 100").fetchall()
+    rows = recent_memories(limit=100)
     return [dict(r) for r in rows]
 
+
+@app.get("/api/memories/search")
+def find_memories(q: str = "", limit: int = 20):
+    """Ranked search over every memory, not only the newest hundred."""
+    found = search_memories(q, limit=limit)
+    return {"query": q, "engine": found["engine"], "count": found["count"], "results": found["results"]}
+
+
+@app.get("/api/memories/status")
+def memories_status():
+    return memory_status()
+
+
+@app.patch("/api/memories/{memory_id}")
+def update_memory(memory_id: int, body: MemoryEdit):
+    if body.content is not None and not body.content.strip():
+        raise HTTPException(400, "محتوى الذاكرة ما ينفعش يكون فاضي")
+    try:
+        result = edit_memory(memory_id, content=body.content, kind=body.kind, tags=body.tags)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if result is None:
+        raise HTTPException(404, "الذاكرة غير موجودة")
+    if not result.get("updated"):
+        if result.get("duplicate_of"):
+            raise HTTPException(
+                409,
+                f"الذاكرة دي قريبة من ذاكرة موجودة (#{result['duplicate_of']})، عدّلها أو احذفها الأول",
+            )
+        raise HTTPException(400, result.get("reason") or "مفيش تغيير")
+    return {"updated": True, "memory": result["memory"]}
+
+
 @app.delete("/api/memories/{memory_id}")
-def delete_memory(memory_id: int):
-    with connect() as c:
-        cur = c.execute("DELETE FROM memories WHERE id=?", (memory_id,))
-    return {"deleted": cur.rowcount > 0}
+def delete_memory_route(memory_id: int):
+    return {"deleted": delete_memory(memory_id)}
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +334,12 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
         raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
     if approval["expired"]:
         raise HTTPException(409, "الموافقة انتهت صلاحيتها")
+    if approval["task_id"] is not None:
+        owner_task = ORCHESTRATOR.get_task(approval["task_id"])
+        if owner_task is None:
+            raise HTTPException(409, "المهمة صاحبة الموافقة دي مش موجودة")
+        if owner_task["status"] == "canceled":
+            raise HTTPException(409, "المهمة اتلغت، فالموافقة دي مالهاش أثر")
     updated = approvals_store.decide(approval_id, "approved", body.decided_by, body.note)
     executed = None
     task = None
@@ -291,6 +404,35 @@ def agent_resume(task_id: int):
     if task["status"] not in ("running", "awaiting_approval"):
         raise HTTPException(409, f"حالة المهمة {task['status']} ومش ممكن تكمل")
     return ORCHESTRATOR.resume(task_id)
+
+
+class CancelInput(BaseModel):
+    reason: str = Field(default="", max_length=1000)
+
+
+@app.post("/api/agent/tasks/{task_id}/cancel")
+def agent_cancel(task_id: int, body: CancelInput | None = None):
+    """Stop a task. Its steps and its unspent approvals stop with it."""
+    body = body or CancelInput()
+    try:
+        task = ORCHESTRATOR.cancel(task_id, actor="api", reason=body.reason)
+    except TaskStateError as exc:
+        raise HTTPException(409, str(exc))
+    if task is None:
+        raise HTTPException(404, "المهمة غير موجودة")
+    return task
+
+
+@app.post("/api/agent/tasks/{task_id}/retry")
+def agent_retry(task_id: int):
+    """Start a fresh attempt at a task that failed, was rejected or was cancelled."""
+    try:
+        task = ORCHESTRATOR.retry(task_id, actor="api")
+    except LookupError:
+        raise HTTPException(404, "المهمة غير موجودة")
+    except TaskStateError as exc:
+        raise HTTPException(409, str(exc))
+    return task
 
 
 @app.get("/api/audit")
