@@ -52,6 +52,11 @@ AUDIT_KEK_PROVIDER = os.getenv("AUDIT_KEK_PROVIDER", "env")
 # serves traffic holds the KEK and can encrypt and decrypt, but it is never given
 # the destroy credential, so it cannot erase a record even if it is asked to.
 AUDIT_DESTROY_CREDENTIAL = os.getenv("AUDIT_DESTROY_CREDENTIAL", "")
+# A redaction freezes audit writes across processes. The freeze expires so a
+# killed holder cannot block the application forever, and an expired freeze never
+# resumes writes by itself: it puts the service into recovery.
+AUDIT_FREEZE_TTL_SECONDS = _int_env("AUDIT_FREEZE_TTL_SECONDS", 120)
+AUDIT_LOCK_PATH = os.getenv("AUDIT_LOCK_PATH", "")
 AUDIT_KEK = os.getenv("AUDIT_KEK", "")
 AUDIT_KEK_KMS_KEY_ID = os.getenv("AUDIT_KEK_KMS_KEY_ID", "")
 AUDIT_KEK_KMS_ENDPOINT = os.getenv("AUDIT_KEK_KMS_ENDPOINT", "")
