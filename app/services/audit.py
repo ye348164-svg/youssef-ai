@@ -77,30 +77,43 @@ def record(
 def backfill() -> int:
     """Give rows written before the chain existed their place in it.
 
-    Only rows without a hash are filled. A row that already has one is never
-    rewritten: repairing an edited row here would hide the edit the chain exists
-    to expose.
+    Only a leading run of rows without a hash is filled: those are the rows that
+    predate the chain. A row without a hash that sits after a hashed row is not
+    history, it is a hole — filling it would re-sign whatever was edited there,
+    so it is left exactly as found and reported.
     """
-    filled = 0
     with _WRITE_LOCK:
         conn = connect()
         try:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+            if not rows:
+                conn.execute("COMMIT")
+                return 0
+            hashed = [row["id"] for row in rows if row["row_hash"]]
+            first_hashed_id = hashed[0] if hashed else None
+            if first_hashed_id is not None:
+                holes = [row["id"] for row in rows if not row["row_hash"] and row["id"] > first_hashed_id]
+                if holes:
+                    conn.execute("ROLLBACK")
+                    return -1
+            filled = 0
             prev = GENESIS
             for row in rows:
+                if row["row_hash"]:
+                    prev = row["row_hash"]
+                    continue
                 expected = _row_hash(
                     prev, row["actor"], row["action"], row["tool"], row["task_id"], row["step_id"],
                     row["approval_id"], row["args_hash"], row["decision"], row["outcome"], row["detail"],
                 )
-                if not row["row_hash"]:
-                    conn.execute(
-                        "UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?",
-                        (prev, expected, row["id"]),
-                    )
-                    filled += 1
+                conn.execute(
+                    "UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?",
+                    (prev, expected, row["id"]),
+                )
                 prev = expected
+                filled += 1
             conn.execute("COMMIT")
             return filled
         except Exception:
