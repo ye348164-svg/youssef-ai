@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from .. import config
-from .base import Tool, ToolError, RISK_CONFIRM, RISK_SAFE
+from .base import Tool, ToolError, deadline_passed, RISK_CONFIRM, RISK_SAFE
 
 MAX_READ_BYTES = 200_000
 MAX_WRITE_BYTES = 200_000
@@ -128,21 +128,35 @@ def read_file(path: str):
         raise ToolError("symbolic links are not allowed inside the workspace")
     if not target.is_file():
         raise ToolError("path is a folder, not a file")
-    size = target.stat().st_size
-    if size > MAX_READ_BYTES:
-        raise ToolError(f"file is too large to read ({size} bytes)")
     try:
         fd = _open_file(workspace_root(), path.strip().replace("\\", "/"), target, os.O_RDONLY)
     except OSError as exc:
         raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
+    chunks = []
+    total = 0
     try:
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            content = handle.read()
+        with os.fdopen(fd, "rb") as handle:
+            while True:
+                if deadline_passed():
+                    raise ToolError("reading the file took longer than its time budget")
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                # The limit is enforced while reading, not after the whole file
+                # has been pulled into memory.
+                if total > MAX_READ_BYTES:
+                    raise ToolError(f"file is too large to read (over {MAX_READ_BYTES} bytes)")
+                chunks.append(chunk)
+    except UnicodeDecodeError:
+        raise ToolError("file is not valid UTF-8 text") from None
+    try:
+        content = b"".join(chunks).decode("utf-8")
     except UnicodeDecodeError:
         raise ToolError("file is not valid UTF-8 text") from None
     return {
         "path": str(target.relative_to(workspace_root())).replace("\\", "/"),
-        "bytes": size,
+        "bytes": total,
         "content": content,
     }
 
