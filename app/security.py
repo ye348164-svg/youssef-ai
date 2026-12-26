@@ -73,17 +73,27 @@ STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def origin_is_allowed(request) -> bool:
-    """Refuse a state-changing request that a browser sent from another origin.
+    """Refuse a state-changing request a browser sent from another origin.
 
-    A browser always sends Origin on these methods, so a cross-site form or
-    fetch cannot drive the API even though the peer address is local. A
-    non-browser client on loopback sends no Origin and is unaffected.
+    A browser always states where a request came from: it sends Origin, and
+    modern browsers send Sec-Fetch-*. So a request that looks like a browser
+    request must carry a matching Origin; an Origin that is present must be
+    loopback, must name the same host, and must use the same scheme. A plain
+    local script that sends neither still works, so local tools are not locked
+    out.
     """
     if request.method.upper() not in STATE_CHANGING:
         return True
+
     origin = request.headers.get("origin")
+    looks_like_browser = any(
+        request.headers.get(name)
+        for name in ("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer")
+    )
+
     if origin is None:
-        return True
+        return not looks_like_browser
+
     try:
         parsed = urlsplit(origin)
     except ValueError:
@@ -93,7 +103,9 @@ def origin_is_allowed(request) -> bool:
     if not is_loopback_host(parsed.hostname or ""):
         return False
     host = (request.headers.get("host") or "").lower()
-    return parsed.netloc.lower() == host
+    if parsed.netloc.lower() != host:
+        return False
+    return parsed.scheme == request.url.scheme
 
 
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
