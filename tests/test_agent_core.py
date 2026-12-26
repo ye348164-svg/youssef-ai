@@ -186,3 +186,17 @@ def test_the_correction_carries_a_shape_the_model_can_copy():
     assert len(prompts) == 2
     assert '"action": "tool"' in prompts[1], "the retry must show the accepted shape"
     assert "workspace_write" in prompts[1]
+
+
+def test_the_page_shows_an_engine_state(client):
+    """The interface must say what the engine is doing, not fail silently."""
+    page = client.get("/").text
+    assert 'id="engine"' in page
+    assert "/api/runtime/status" in page
+    assert "setInterval(engine" in page
+    assert "لن يتم التحويل تلقائيًا" in page, "the page must say there is no silent fallback"
+
+
+def test_the_engine_state_is_visible_to_the_interface(client):
+    body = client.get("/api/runtime/status").json()
+    assert set(body) >= {"provider", "engine", "model", "ok", "reason", "models"}
