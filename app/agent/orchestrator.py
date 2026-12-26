@@ -43,7 +43,7 @@ class Orchestrator:
         text = (goal or "").strip()
         if not text:
             raise ValueError("goal is empty")
-        limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), 50))
+        limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
         steps = self.planner.plan(text, max_steps=limit)[:limit]
         with connect() as c:
             cur = c.execute(
