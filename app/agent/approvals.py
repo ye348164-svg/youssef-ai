@@ -147,11 +147,16 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
     if current["status"] != PENDING:
         return current
     with connect() as c:
-        c.execute(
+        cur = c.execute(
             "UPDATE approvals SET status=?, decided_by=?, note=?, decided_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND status=?",
             (status, decided_by or "user", note or "", approval_id, PENDING),
         )
+        won = cur.rowcount
+    if won != 1:
+        # Another decision (approve or reject) got there first, so do not log a
+        # decision that did not happen.
+        return get(approval_id)
     updated = get(approval_id)
     audit.record(
         "approval.decide",
@@ -168,7 +173,7 @@ def decide(approval_id, status: str, decided_by: str = "user", note: str = ""):
     return updated
 
 
-def consume(approval_id, tool: str, args: dict):
+def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None):
     """Atomically spend an approval for exactly this tool call.
 
     Raises ApprovalError when the approval is missing, not approved, already
@@ -205,13 +210,21 @@ def consume(approval_id, tool: str, args: dict):
         refuse("approval is for a different tool")
     if approval.get("args_hash") != expected:
         refuse("approval is for different arguments")
+    # An approval granted for a task step may only be spent by that same step.
+    if approval.get("task_id") is not None and task_id is not None and approval["task_id"] != task_id:
+        refuse("approval belongs to a different task")
+    if approval.get("step_id") is not None and step_id is not None and approval["step_id"] != step_id:
+        refuse("approval belongs to a different step")
 
     try:
         with connect() as c:
+            # Expiry is part of the claim, so an approval cannot expire between
+            # the check above and this update.
             cur = c.execute(
                 "UPDATE approvals SET status=?, consumed_at=CURRENT_TIMESTAMP "
-                "WHERE id=? AND status=? AND consumed_at IS NULL",
-                (CONSUMED, approval_id, APPROVED),
+                "WHERE id=? AND status=? AND consumed_at IS NULL "
+                "AND created_at > datetime('now', ?)",
+                (CONSUMED, approval_id, APPROVED, f"-{config.APPROVAL_TTL_HOURS} hours"),
             )
             claimed = cur.rowcount
     except sqlite3.Error as exc:
