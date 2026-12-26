@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT,
     row_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS executions (
+    approval_id INTEGER PRIMARY KEY,
+    tool TEXT NOT NULL,
+    args_hash TEXT,
+    status TEXT NOT NULL DEFAULT 'started',
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TEXT
+);
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER,
@@ -106,3 +114,8 @@ def init_db():
         # Phase 2.5: the audit log is a hash chain, so edits are detectable.
         _ensure_column(c, "audit_log", "prev_hash", "prev_hash TEXT")
         _ensure_column(c, "audit_log", "row_hash", "row_hash TEXT")
+    # Rows written before the chain existed get their place in it, once. A row
+    # that already has a hash is never rewritten.
+    from .services import audit  # local import: audit reads this module
+
+    audit.backfill()
