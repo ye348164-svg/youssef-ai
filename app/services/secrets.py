@@ -14,9 +14,25 @@ _SECRET_PATTERNS = [
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}"),
     re.compile(r"(?i)(?:api[_-]?key|token|password|secret)\s*[=:]\s*\S+"),
     re.compile(r"(?i)https?://[^\s:@/]+:[^\s@/]+@"),  # credentials in a URL
+    # JSON-shaped secrets: the quote after the key used to stop the match.
+    re.compile(r'(?i)"(?:api[_-]?key|token|secret|password|authorization)"\s*:\s*"[^"]*"'),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
 ]
 
 MASK = "***"
+
+
+def redact_tree(value, depth: int = 0):
+    """Redact every string inside a structure a tool or the API may return."""
+    if depth > 8:
+        return MASK
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {redact(str(key)): redact_tree(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_tree(item, depth + 1) for item in value]
+    return value
 
 
 def redact(text):
