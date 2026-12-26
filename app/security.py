@@ -119,29 +119,43 @@ class RedactResponsesMiddleware(BaseHTTPMiddleware):
     responses pass through untouched rather than being buffered whole.
     """
 
-    MAX_BYTES = 262_144
+    MAX_BYTES = 1_048_576
 
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         content_type = response.headers.get("content-type", "")
         if not (content_type.startswith("application/json") or content_type.startswith("text/")):
             return response
+
         chunks = [chunk async for chunk in response.body_iterator]
         body = b"".join(chunks)
         headers = {key: value for key, value in response.headers.items() if key.lower() != "content-length"}
+
         if len(body) > self.MAX_BYTES:
-            return Response(content=body, status_code=response.status_code, headers=headers)
+            # Too big to inspect means too big to hand out unscrubbed.
+            return JSONResponse(
+                {"detail": "the response is too large to be checked for secrets, so it was not sent"},
+                status_code=500,
+            )
+
         if content_type.startswith("application/json"):
             try:
                 data = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
-                return Response(content=body, status_code=response.status_code, headers=headers)
+                text = body.decode("utf-8", errors="replace")
+                return Response(
+                    content=redact(text).encode("utf-8"),
+                    status_code=response.status_code,
+                    headers=headers,
+                    media_type=content_type,
+                )
             cleaned = json.dumps(redact_tree(data), ensure_ascii=False).encode("utf-8")
             return Response(content=cleaned, status_code=response.status_code, headers=headers, media_type=content_type)
+
         try:
             text = body.decode("utf-8")
         except UnicodeDecodeError:
-            return Response(content=body, status_code=response.status_code, headers=headers)
+            return JSONResponse({"detail": "the response could not be inspected"}, status_code=500)
         return Response(
             content=redact(text).encode("utf-8"),
             status_code=response.status_code,
