@@ -2,11 +2,61 @@ import sqlite3
 from pathlib import Path
 from .config import DATABASE_PATH
 
+AGENT_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'planning',
+    plan TEXT NOT NULL DEFAULT '[]',
+    result TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS task_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    step_index INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    tool TEXT,
+    args TEXT NOT NULL DEFAULT '{}',
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    output TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(task_id) REFERENCES tasks(id)
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER,
+    step_id INTEGER,
+    tool TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '{}',
+    reason TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    decided_by TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TEXT
+);
+'''
+
+
 def connect():
     Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DATABASE_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
+    """Add a column only when it is missing, so existing databases keep working."""
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
 
 def init_db():
     with connect() as c:
@@ -30,3 +80,7 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         ''')
+        # Phase 2 tables. Additive only: the Phase 1 tables above are untouched.
+        c.executescript(AGENT_SCHEMA)
+        _ensure_column(c, "memories", "kind", "kind TEXT NOT NULL DEFAULT 'note'")
+        _ensure_column(c, "memories", "tags", "tags TEXT NOT NULL DEFAULT ''")
