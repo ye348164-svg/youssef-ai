@@ -103,7 +103,13 @@ def read_session(value: str | None) -> dict | None:
 
 
 def rotate() -> str:
-    """Replace the token. Every session that exists stops being enough."""
+    """Replace the token and end every existing session.
+
+    Rotating only the token would leave paired devices working, because a
+    session is signed with the session secret, not with the token. Both change
+    here, so rotation means: pair again.
+    """
+    _meta_set("auth_session_secret", secrets.token_urlsafe(32))
     return set_pairing_token()
 
 
