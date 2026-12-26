@@ -173,6 +173,11 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     """Write a UTF-8 text file inside the workspace. Needs human approval."""
     if not isinstance(content, str):
         raise ToolError("content must be text")
+    # An empty write would create or truncate a file with nothing in it, and the
+    # verifier would reject the step afterwards, leaving the change behind. It is
+    # refused here, before any file is opened.
+    if content.strip() == "":
+        raise ToolError("content is empty, so nothing was written")
     if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
         raise ToolError("content is too large")
     target = resolve_path(path)
@@ -184,13 +189,25 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
     if existed and not overwrite:
         raise ToolError("file already exists and overwrite is false")
     target.parent.mkdir(parents=True, exist_ok=True)
+    # Written beside the target and moved into place, so a failure half way
+    # through cannot leave a truncated file or change an existing one.
+    relative = path.strip().replace("\\", "/")
+    part_relative = relative + ".part"
+    part_target = target.with_name(target.name + ".part")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     try:
-        fd = _open_file(workspace_root(), path.strip().replace("\\", "/"), target, flags, 0o644)
+        fd = _open_file(workspace_root(), part_relative, part_target, flags, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(part_target, target)
     except OSError as exc:
-        raise ToolError(f"file could not be opened safely: {exc.strerror or exc}") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
+        try:
+            part_target.unlink()
+        except OSError:
+            pass
+        raise ToolError(f"file could not be written safely: {exc.strerror or exc}") from None
     return {
         "path": str(target.relative_to(workspace_root())).replace("\\", "/"),
         "bytes": len(content.encode("utf-8")),

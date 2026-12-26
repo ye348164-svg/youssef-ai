@@ -10,6 +10,13 @@ from dataclasses import dataclass, field
 
 FILENAME_RE = re.compile(r"([\w\-\u0600-\u06FF]+(?:\.[A-Za-z0-9]{1,8}))")
 QUOTED_RE = re.compile(r"[\"«'“]([^\"»'”]+)[\"»'”]")
+# «اكتب في note.txt: مرحبا» — the content after a colon, Arabic or Latin.
+COLON_RE = re.compile(r"[:：]\s*(.+)$", re.S)
+# Words that introduce the content after the file name.
+CONTENT_LEAD_RE = re.compile(
+    r"^(?:\s|فيه|بيه|فيها|محتواه|محتواها|بمحتوى|باللي|بقيمة|with|containing|that says|says|=\s*)+",
+    re.I,
+)
 MATH_RE = re.compile(r"[-+]?\d[\d\s+\-*/%().]*")
 
 LIST_WORDS = ("اعرض", "قائمه", "قائمة", "الملفات", "list", "show files", "ls ")
@@ -38,6 +45,24 @@ class PlanStep:
 
 class BasicPlanner:
     """Turn a goal into steps. Rule based, no model calls."""
+
+    def _after_colon(self, text: str) -> str | None:
+        """The content that follows a colon: «اكتب في note.txt: مرحبا»."""
+        match = COLON_RE.search(text)
+        if not match:
+            return None
+        value = match.group(1).strip().strip('"«»“”').strip()
+        return value or None
+
+    def _after_filename(self, text: str, filename: str) -> str | None:
+        """The content that follows the file name: «اكتب في note.txt مرحبا»."""
+        index = text.find(filename)
+        if index < 0:
+            return None
+        rest = text[index + len(filename):].strip()
+        rest = CONTENT_LEAD_RE.sub("", rest, count=1).strip()
+        rest = rest.lstrip(":：-–—").strip().strip('"«»“”').strip()
+        return rest or None
 
     def plan(self, goal: str, max_steps: int = 8) -> list[PlanStep]:
         text = (goal or "").strip()
@@ -71,16 +96,34 @@ class BasicPlanner:
             )
 
         if filename and any(word in lowered for word in WRITE_WORDS):
-            content = self._quoted(text) or "{{prev}}"
-            steps.append(
-                PlanStep(
-                    index=0,
-                    action="tool",
-                    tool="workspace_write",
-                    args={"path": filename, "content": content},
-                    description=f"اكتب الملف {filename} (محتاج موافقة)",
+            # The content comes from the request itself: quoted, then after a
+            # colon, then after the file name. A plan with no content never
+            # becomes a write step, because an empty write changes the file.
+            content = self._quoted(text) or self._after_colon(text) or self._after_filename(text, filename)
+            if content is None and steps:
+                # A previous step produces the content this one writes.
+                content = "{{prev}}"
+            if content is None:
+                steps.append(
+                    PlanStep(
+                        index=0,
+                        action="answer",
+                        description=(
+                            "المحتوى ناقص: اكتب المطلوب بعد اسم الملف أو بعد النقطتين، "
+                            "مثال: اكتب في note.txt: مرحبا"
+                        ),
+                    )
                 )
-            )
+            else:
+                steps.append(
+                    PlanStep(
+                        index=0,
+                        action="tool",
+                        tool="workspace_write",
+                        args={"path": filename, "content": content},
+                        description=f"اكتب الملف {filename} (محتاج موافقة)",
+                    )
+                )
 
         expression = self._expression(text)
         wants_calc = any(word in lowered for word in CALC_WORDS)

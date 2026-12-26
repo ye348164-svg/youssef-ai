@@ -161,6 +161,13 @@ a{color:var(--blue);text-decoration:none}
   .tabbar button.active{color:#fff;background:rgba(139,124,255,.14)}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* conversation bar: the saved conversations, and a way to start a new one */
+.convs{display:flex;gap:8px;align-items:center;padding:0 2px 10px;flex-wrap:wrap}
+.convs .chip{border:1px solid var(--line);background:transparent;color:var(--muted);font:inherit;
+  font-size:12.5px;padding:6px 11px;border-radius:999px;cursor:pointer;max-width:190px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.convs .chip:hover{color:var(--ink);border-color:var(--line-strong)}
+.convs .chip.on{color:#fff;background:linear-gradient(90deg, rgba(139,124,255,.22), rgba(79,157,255,.10));border-color:var(--line-strong)}
 </style>
 </head>
 <body>
@@ -183,6 +190,10 @@ a{color:var(--blue);text-decoration:none}
       <div class="head">
         <div><h1>المحادثة</h1><p>اكتب طلبك، والوكيل يخطط وينفذ بعد موافقتك.</p></div>
         <div class="pill" id="chat-engine"><span class="led"></span><span>جاري فحص المحرك…</span></div>
+      </div>
+      <div class="convs" id="conv-bar">
+        <button class="btn ghost" id="conv-new" type="button">محادثة جديدة</button>
+        <div class="convs" id="conv-list"></div>
       </div>
       <div class="chat-wrap">
         <div class="messages" id="messages">
@@ -292,6 +303,52 @@ window.addEventListener('hashchange', () => {
 });
 if (location.hash) show(location.hash.slice(1));
 
+/* ------------------------------------------------------- saved conversations */
+async function loadConversations(){
+  const box = $('conv-list'); if (!box) return;
+  try{
+    const list = await (await fetch('/api/conversations')).json();
+    box.innerHTML = (list || []).map(c => {
+      const title = c.title || ('محادثة ' + c.id);
+      return `<button class="chip${c.id === state.conversationId ? ' on' : ''}" data-conv="${esc(c.id)}" type="button">${esc(title)}</button>`;
+    }).join('');
+  }catch{}
+}
+async function openConversation(id){
+  try{
+    const r = await fetch('/api/conversations/' + encodeURIComponent(id));
+    if (!r.ok) return;
+    const msgs = await r.json();
+    state.conversationId = id;
+    const box = $('messages');
+    box.innerHTML = '';
+    if (!msgs.length){
+      box.innerHTML = '<div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
+    } else {
+      msgs.forEach(m => bubble(m.role, m.content));
+    }
+    loadConversations();
+  }catch{}
+}
+function newConversation(){
+  state.conversationId = null;
+  const box = $('messages');
+  box.innerHTML = '<div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
+  loadConversations();
+}
+document.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-conv]');
+  if (chip) openConversation(Number(chip.dataset.conv));
+  if (e.target.closest('#conv-new')) newConversation();
+});
+async function restoreConversations(){
+  try{
+    const list = await (await fetch('/api/conversations')).json();
+    if (list && list.length){ await openConversation(list[0].id); }
+    else { await loadConversations(); }
+  }catch{}
+}
+
 /* ------------------------------------------------------------------- chat */
 function bubble(role, text){
   $('chat-empty')?.remove();
@@ -330,6 +387,7 @@ $('composer').addEventListener('submit', async (e) => {
     if (!r.ok) throw new Error(d.detail || 'خطأ في الطلب');
     state.conversationId = d.conversation_id;
     thinking(false); bubble('assistant', d.answer);
+    loadConversations();
   }catch(err){
     thinking(false);
     bubble('assistant', 'تعذر إكمال الطلب: ' + err.message + '\nراجع إعداد النموذج في ملف .env.');
@@ -531,6 +589,7 @@ engineStatus();
 setInterval(engineStatus, 15000);
 loadApprovals();
 setInterval(loadApprovals, 20000);
+restoreConversations();
 </script>
 </body>
 </html>
