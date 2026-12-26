@@ -108,8 +108,11 @@ def record(
             from . import anchor  # local import: anchor reads this module's table
 
             anchor.record_checkpoint()
-        except Exception:  # noqa: BLE001 - the log must not fail because of the anchor
-            pass
+        except Exception as exc:  # noqa: BLE001
+            if config.ANCHOR_FAIL_CLOSED:
+                # A checkpoint that cannot be written means the chain is no
+                # longer anchored, so the write it belongs to does not stand.
+                raise AuditChainError(f"the checkpoint could not be anchored: {exc}") from None
     return row_id
 
 
