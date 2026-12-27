@@ -319,7 +319,7 @@ def r25_lessons_are_relevant(st: Stack, row: Row) -> None:
 
     status, _body = st.post(row, "/api/tools/workspace_read/run", {"args": {"path": "missing-r25.txt"}})
     captured = st.db(
-        "SELECT id, trigger FROM lessons WHERE trigger LIKE 'workspace_read failed%' ORDER BY id DESC LIMIT 1"
+        "SELECT id, trigger FROM lessons WHERE source_ref LIKE 'tool:workspace_read:%' ORDER BY id DESC LIMIT 1"
     )
 
     before = len(st.proxy_records())

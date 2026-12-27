@@ -17,7 +17,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config, lessons
+from .. import config, lessons, lessons_text
 from ..db import connect
 from ..services import audit
 
@@ -243,9 +243,10 @@ def decide_once(approval_id, status: str, decided_by: str = "user", note: str = 
         # not a rule, until it repeats or the person confirms it.
         from ..services.secrets import redact
 
+        trigger, correct = lessons_text.approval_rejected(current["tool"])
         lessons.safe_capture(
-            f"a person rejected {current['tool']}",
-            "ask before proposing this call again; a person said no",
+            trigger,
+            correct,
             wrong=redact(note or "")[:200],
             source_kind="approval_rejected",
             source_ref=f"approval:{approval_id}",
