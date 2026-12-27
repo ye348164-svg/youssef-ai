@@ -301,6 +301,16 @@ int self_test() {
         "import fastapi, starlette, pydantic, httpx, uvicorn; print('self-test: web stack ok', "
         "fastapi.__version__, pydantic.VERSION, httpx.__version__, flush=True)",
         "import youssef_llama; print('self-test: model module ok', youssef_llama.version(), flush=True)",
+        "import os; print('self-test: CA bundle', os.environ.get('SSL_CERT_FILE', '(unset)'), "
+        "os.path.exists(os.environ.get('SSL_CERT_FILE', '')), flush=True)",
+        /* A real handshake, not an import: this is the only line that proves TLS
+         * works on the phone. It runs last, and a failure here is a line in the
+         * log, not a dead app. */
+        "import ssl, socket; _ctx = ssl.create_default_context(); "
+        "_sock = socket.create_connection(('generativelanguage.googleapis.com', 443), timeout=10); "
+        "_tls = _ctx.wrap_socket(_sock, server_hostname='generativelanguage.googleapis.com'); "
+        "print('self-test: TLS handshake ok', _tls.version(), _tls.cipher()[0], flush=True); "
+        "_tls.close()",
         nullptr,
     };
     for (int i = 0; checks[i] != nullptr; ++i) {
