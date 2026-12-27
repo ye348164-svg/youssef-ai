@@ -1182,6 +1182,10 @@ body{background:#fff;color:var(--ink);
 .messages{gap:18px;padding:8px 4px 20px}
 .msg{max-width:100%;padding:0;background:none;border:0;border-radius:0;
   font-size:16px;line-height:1.95;color:#141312;text-align:right;
+  /* mixed Arabic and Latin in one message kept flipping: "note.txt" jumped to
+     the front of the sentence. Each paragraph now follows its own first strong
+     character instead of the page direction. */
+  unicode-bidi:plaintext;
   /* no entrance animation: a screenshot or a slow phone should never catch a
      message half-faded */
   animation:none!important}

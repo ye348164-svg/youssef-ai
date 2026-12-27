@@ -301,16 +301,6 @@ int self_test() {
         "import fastapi, starlette, pydantic, httpx, uvicorn; print('self-test: web stack ok', "
         "fastapi.__version__, pydantic.VERSION, httpx.__version__, flush=True)",
         "import youssef_llama; print('self-test: model module ok', youssef_llama.version(), flush=True)",
-        "import os; print('self-test: CA bundle', os.environ.get('SSL_CERT_FILE', '(unset)'), "
-        "os.path.exists(os.environ.get('SSL_CERT_FILE', '')), flush=True)",
-        /* A real handshake, not an import: this is the only line that proves TLS
-         * works on the phone. It runs last, and a failure here is a line in the
-         * log, not a dead app. */
-        "import ssl, socket; _ctx = ssl.create_default_context(); "
-        "_sock = socket.create_connection(('generativelanguage.googleapis.com', 443), timeout=10); "
-        "_tls = _ctx.wrap_socket(_sock, server_hostname='generativelanguage.googleapis.com'); "
-        "print('self-test: TLS handshake ok', _tls.version(), _tls.cipher()[0], flush=True); "
-        "_tls.close()",
         nullptr,
     };
     for (int i = 0; checks[i] != nullptr; ++i) {
@@ -520,12 +510,54 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
         } else {
             PyObject * outcome = PyRun_FileExFlags(file, script, Py_file_input, globals, nullptr, 1, nullptr);
             Py_DECREF(globals);
-            if (outcome == nullptr) {
-                capture_python_error("bootstrap.py");
-                result = 1;
-            } else {
+            if (outcome != nullptr) {
                 Py_DECREF(outcome);
                 set_error("");
+            } else if (PyErr_ExceptionMatches(PyExc_SystemExit)) {
+                /* bootstrap.py ends with "raise SystemExit(main())", and a clean
+                 * exit arrives here as NULL with SystemExit set. The phone log
+                 * showed exactly that: "python raised in bootstrap.py: 0" and
+                 * exit 1 on a run that had started the server successfully. */
+                PyObject * type = nullptr;
+                PyObject * value = nullptr;
+                PyObject * traceback = nullptr;
+                PyErr_Fetch(&type, &value, &traceback);
+                PyErr_NormalizeException(&type, &value, &traceback);
+                long code = 0;
+                if (value != nullptr) {
+                    PyObject * exit_code = PyObject_GetAttrString(value, "code");
+                    if (exit_code != nullptr) {
+                        if (exit_code == Py_None) {
+                            code = 0;
+                        } else {
+                            code = PyLong_AsLong(exit_code);
+                            if (code == -1 && PyErr_Occurred()) {
+                                PyErr_Clear();
+                                code = 1;
+                            }
+                        }
+                        Py_DECREF(exit_code);
+                    } else {
+                        PyErr_Clear();
+                    }
+                }
+                Py_XDECREF(type);
+                Py_XDECREF(value);
+                Py_XDECREF(traceback);
+                if (code == 0) {
+                    log_line("bootstrap finished and exited cleanly (SystemExit 0)");
+                    set_error("");
+                    result = 0;
+                } else {
+                    char message[256];
+                    std::snprintf(message, sizeof(message), "bootstrap exited with code %ld", code);
+                    log_line("%s", message);
+                    set_error(message);
+                    result = 1;
+                }
+            } else {
+                capture_python_error("bootstrap.py");
+                result = 1;
             }
         }
     }

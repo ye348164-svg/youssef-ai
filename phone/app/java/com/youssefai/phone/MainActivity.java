@@ -329,12 +329,16 @@ public class MainActivity extends Activity {
     private WebView web;
     private TextView banner;
     private TextView logView;
+    private TextView stageView;
+    private TextView versionView;
     private ScrollView logScroll;
+    private volatile boolean aborted = false;
     private Button choose;
     private Button share;
     private VoiceBridge voice;
     private boolean loaded = false;
     private volatile boolean copying = false;
+    private int lastHealthCode = -1;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -343,6 +347,26 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+        // The version on the screen, not only in the APK: a phone that installed an
+        // older download looks exactly like a phone with a broken build.
+        versionView = new TextView(this);
+        versionView.setText("YOUSSEF AI · " + versionName());
+        versionView.setTextSize(11f);
+        versionView.setGravity(Gravity.CENTER);
+        versionView.setPadding(20, 8, 20, 0);
+        versionView.setTextDirection(View.TEXT_DIRECTION_RTL);
+        root.addView(versionView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        stageView = new TextView(this);
+        stageView.setText("ببدأ…");
+        stageView.setTextSize(13f);
+        stageView.setGravity(Gravity.CENTER);
+        stageView.setPadding(24, 10, 24, 4);
+        stageView.setTextDirection(View.TEXT_DIRECTION_RTL);
+        root.addView(stageView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         banner = new TextView(this);
         banner.setText("بحمّل المحرك…");
@@ -378,7 +402,6 @@ public class MainActivity extends Activity {
         logView.setPadding(20, 12, 20, 12);
         logScroll = new ScrollView(this);
         logScroll.addView(logView);
-        logScroll.setVisibility(View.GONE);
         LinearLayout.LayoutParams logParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(logScroll, logParams);
@@ -410,6 +433,10 @@ public class MainActivity extends Activity {
         File home = new File(getFilesDir(), "python");
         File script = new File(home, "profile/bootstrap.py");
         File log = new File(getFilesDir(), "python.log");
+        // First line in the file, before anything is unpacked or started: an empty
+        // log then means the problem is before the app's own code.
+        diag("boot: YOUSSEF AI " + versionName() + " starting");
+        startLogTicker();
         diag("boot: filesDir=" + getFilesDir().getAbsolutePath());
         diag("boot: python home=" + home.getAbsolutePath() + " exists=" + home.exists());
         diag("boot: bootstrap=" + script.getAbsolutePath() + " exists=" + script.exists());
@@ -423,8 +450,9 @@ public class MainActivity extends Activity {
         final int[] bridgeResult = {Integer.MIN_VALUE};
         try {
             data.mkdirs();
-            say("بنقل بياناتك لمكانها الجديد…");
+            stage("بنقل البيانات…");
             migrateLegacyData(home, data);
+            stage("نقلت البيانات");
             File stamp = new File(getFilesDir(), "pyroot.version");
             String version = installedVersion();
             String stamped = readText(stamp);
@@ -432,7 +460,7 @@ public class MainActivity extends Activity {
             // place is what made a phone run import an extension module from a tree
             // that no longer matches the APK.
             if (!script.exists() || !version.equals(stamped)) {
-                say("بفكّ بايثون والتطبيق…");
+                stage("بفكّ الشجرة…");
                 deleteTree(home);
                 int entries = unpack("pyroot.zip", home);
                 writeText(stamp, version);
@@ -440,12 +468,13 @@ public class MainActivity extends Activity {
                 // Native modules never do, because Android 10+ will not dlopen a
                 // library from this directory.
                 diag("boot: pyroot.zip extracted " + entries + " entries for version " + version);
+                stage("فكيت الشجرة (" + entries + " ملف)");
             }
             clearPartialCopies(home);
             diag("boot: profile/bootstrap.py exists=" + script.exists()
                     + " app/main.py exists=" + new File(home, "app/main.py").exists()
                     + " stdlib exists=" + new File(home, "lib/python3.13/os.py").exists());
-            say("بشغّل الوكيل…");
+            stage("بشغّل بايثون…");
             diag("boot: starting the interpreter");
             String nativeLibs = getApplicationInfo().nativeLibraryDir;
             diag("boot: nativeLibraryDir=" + nativeLibs);
@@ -463,6 +492,7 @@ public class MainActivity extends Activity {
                     bridgeResult[0] = PyBridge.start(homePath, scriptPath, logPath,
                             nativeLibs, dataPath);
                     diag("boot: PyBridge.start returned " + bridgeResult[0]);
+                    stage("بايثون رجع بكود " + bridgeResult[0]);
                     if (bridgeResult[0] != 0) {
                         diag("boot: PyBridge.lastError = " + PyBridge.lastError());
                     }
@@ -472,7 +502,16 @@ public class MainActivity extends Activity {
                 }
             }, "python-bridge");
             python.start();
-            say("بشغّل بايثون…");
+            stage("بشغّل بايثون…");
+            // 45 seconds is far longer than this interpreter needs; past that it is
+            // stuck, and waiting another 45 tells nobody anything.
+            ui.postDelayed(() -> {
+                if (bridgeResult[0] == Integer.MIN_VALUE && !loaded && !aborted) {
+                    aborted = true;
+                    diag("boot: the interpreter has not returned after 45s");
+                    fail("بايثون واقف من غير ما يرد (٤٥ ثانية)", PyBridge.lastError());
+                }
+            }, 45_000);
         } catch (Throwable problem) {
             diag("boot: threw " + problem);
             fail("فشل التحضير", String.valueOf(problem));
@@ -481,6 +520,9 @@ public class MainActivity extends Activity {
 
         long waitStarted = System.currentTimeMillis();
         for (int attempt = 0; attempt < 180; attempt++) {
+            if (aborted) {
+                return;
+            }
             if (healthy()) {
                 openApp();
                 return;
@@ -489,7 +531,7 @@ public class MainActivity extends Activity {
             // "broken" even when it is not.
             if (attempt % 6 == 0) {
                 long seconds = (System.currentTimeMillis() - waitStarted) / 1000;
-                say("بستنى السيرفر… " + seconds + " ثانية");
+                stage("بستنى السيرفر… " + seconds + " ثانية");
             }
             sleep(500);
         }
@@ -509,7 +551,14 @@ public class MainActivity extends Activity {
             connection.setReadTimeout(1500);
             int code = connection.getResponseCode();
             connection.disconnect();
-            return code == 200;
+            // Any HTTP status means the server is up and answering. A refusal
+            // (403/401) is a different problem with a visible page, not a reason
+            // to sit on "waiting for the server" for 90 seconds.
+            if (code != lastHealthCode) {
+                lastHealthCode = code;
+                diag("boot: /api/health answered " + code);
+            }
+            return code > 0;
         } catch (IOException notYet) {
             return false;
         }
@@ -520,6 +569,9 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             logScroll.setVisibility(View.GONE);
             share.setVisibility(View.GONE);
+            if (stageView != null) {
+                stageView.setVisibility(View.GONE);
+            }
             banner.setVisibility(View.VISIBLE);
             web.loadUrl("http://127.0.0.1:" + PORT + "/");
             loaded = true;
@@ -867,6 +919,7 @@ public class MainActivity extends Activity {
      * log on screen, and one button that sends the whole log somewhere.
      */
     private void fail(String headline, String detail) {
+        aborted = true;
         String log = readLog(200_000);
         String tail = lastLines(log, 20);
         StringBuilder text = new StringBuilder();
@@ -1101,6 +1154,46 @@ public class MainActivity extends Activity {
             voice.onPermission(granted.length > 0
                     && granted[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         }
+    }
+
+    /** One line per stage, on the screen and in the file, so a still screen still says where. */
+    private void stage(String text) {
+        diag("stage: " + text);
+        runOnUiThread(() -> {
+            if (stageView != null) {
+                stageView.setText(text);
+            }
+            banner.setText(text);
+        });
+    }
+
+    private String versionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return "v" + info.versionName + " (" + info.versionCode + ")";
+        } catch (Throwable problem) {
+            return "v?";
+        }
+    }
+
+    /** The last lines of the log, on the screen, refreshed while the app is starting. */
+    private void startLogTicker() {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (loaded || aborted) {
+                    return;
+                }
+                String tail = lastLines(readLog(120_000), 30);
+                if (logView != null) {
+                    logView.setText(tail);
+                    if (logScroll != null) {
+                        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+                    }
+                }
+                ui.postDelayed(this, 1000);
+            }
+        });
     }
 
     private void say(String text) {

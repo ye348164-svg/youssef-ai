@@ -168,6 +168,29 @@ def _selfcheck() -> None:
         _log(f"selfcheck ok {name}: {value}")
 
 
+def _tls_check() -> None:
+    """A real handshake, after SSL_CERT_FILE points at the bundle in the app.
+
+    The bridge's self-test used to do this before bootstrap set the path, and it
+    failed with "unable to get local issuer certificate" on a phone whose bundle
+    was fine. The check belongs here, where the path is already set.
+    """
+    import socket
+    import ssl
+
+    bundle = os.environ.get("SSL_CERT_FILE", "")
+    _log(f"tls: CA bundle {bundle or '(unset)'} exists={os.path.exists(bundle)}")
+    try:
+        context = ssl.create_default_context()
+        with socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=12) as raw:
+            with context.wrap_socket(raw, server_hostname="generativelanguage.googleapis.com") as tls:
+                _log(f"tls: handshake ok {tls.version()} {tls.cipher()[0]}")
+                print(f"self-test: TLS handshake ok {tls.version()} {tls.cipher()[0]}", flush=True)
+    except Exception as exc:  # noqa: BLE001 - the log is the only witness
+        _log(f"tls: handshake failed {type(exc).__name__}: {exc}")
+        print(f"self-test: TLS handshake FAILED {type(exc).__name__}: {exc}", flush=True)
+
+
 def main() -> int:
     _path_setup()
     _env_defaults()
@@ -281,6 +304,10 @@ def main() -> int:
 
     import uvicorn
 
+    # A handshake can wait on the network; it must never delay the server, so it
+    # runs on its own thread and only writes to the log.
+    threading.Thread(target=_tls_check, name="phone-tls", daemon=True).start()
+
     _log(f"serving on http://127.0.0.1:{PORT} with model {state['model'] or 'none'}")
     print(f"YOUSSEF AI phone backend on http://127.0.0.1:{PORT} (model: {state['model'] or 'none'})", flush=True)
 
@@ -289,19 +316,56 @@ def main() -> int:
     # into Java never came back, so the app sat on "بشغّل الوكيل…" forever with a
     # server that was in fact answering on loopback. The thread is not a daemon,
     # so the process stays alive after this returns.
-    config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
+    import traceback
+
+    # loop and http are named explicitly: "auto" picks uvloop and httptools when
+    # they happen to be importable, and a failure inside either one would look
+    # like a server that never starts.
+    config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="info",
+                            loop="asyncio", http="h11", lifespan="on")
     server = uvicorn.Server(config)
-    server_thread = threading.Thread(target=server.run, name="phone-server", daemon=False)
+    server_error = {"text": ""}
+
+    def _serve() -> None:
+        try:
+            server.run()
+        except BaseException as exc:  # noqa: BLE001 - the log is the only witness
+            server_error["text"] = f"{type(exc).__name__}: {exc}"
+            _log(f"server thread died: {server_error['text']}")
+            traceback.print_exc()
+        finally:
+            _log(f"server thread finished (started={getattr(server, 'started', False)})")
+
+    server_thread = threading.Thread(target=_serve, name="phone-server", daemon=False)
     server_thread.start()
 
     deadline = time.time() + 30
     while time.time() < deadline and not getattr(server, "started", False):
         time.sleep(0.05)
+
     if getattr(server, "started", False):
+        # A server that says it started is still only a claim until something
+        # connects to it, so the port is opened here once, from Python.
+        import socket as _socket
+
+        try:
+            with _socket.create_connection(("127.0.0.1", PORT), timeout=5) as probe_conn:
+                probe_conn.sendall(b"GET /api/health HTTP/1.0\r\n\r\n")
+                first = probe_conn.recv(64)
+            _log(f"loopback check: {first.splitlines()[0] if first else b'no reply'!r}")
+        except OSError as exc:
+            _log(f"loopback check failed: {exc}")
+            raise SystemExit(
+                f"السيرفر قال إنه قام، لكن البورت {PORT} مش بيرد ({exc})."
+            ) from None
         _log("server thread is listening; handing control back to the app")
-    else:
-        _log("server thread has not reported started yet; the app will keep waiting")
-    return 0
+        return 0
+
+    reason = server_error["text"] or "السبب مش معروف"
+    _log(f"server never started: {reason}")
+    raise SystemExit(
+        f"السيرفر ما قامش على 127.0.0.1:{PORT}. {reason} — التفاصيل في اللوج."
+    )
 
 
 if __name__ == "__main__":
