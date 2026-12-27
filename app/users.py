@@ -25,6 +25,22 @@ _CURRENT_USER: contextvars.ContextVar[int | None] = contextvars.ContextVar(
 )
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,40}$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+def _normalize(username: str) -> str:
+    """Emails are stored lower-cased so OWNER_EMAILS matches exactly."""
+    name = (username or "").strip()
+    return name.lower() if "@" in name else name
+
+
+def _public(row_id, username, token, display_name=None, age=None):
+    from . import identity
+    user = {"id": row_id, "username": username,
+            "email": username if "@" in username else None,
+            "display_name": display_name, "age": age, "token": token}
+    user["is_owner"] = identity.is_owner(user)
+    return user
 SESSION_DAYS = 30
 
 
@@ -42,10 +58,11 @@ def _hash_password(password: str, salt: bytes) -> str:
     ).hex()
 
 
-def register(username: str, password: str) -> dict:
-    name = (username or "").strip()
-    if not USERNAME_RE.fullmatch(name):
-        raise ValueError("username must be 3-40 letters, digits, '_', '.' or '-'")
+def register(username: str, password: str, display_name: str = "",
+             age: int | None = None) -> dict:
+    name = _normalize(username)
+    if not (USERNAME_RE.fullmatch(name) or EMAIL_RE.fullmatch(name)):
+        raise ValueError("اكتب إيميل صحيح أو اسم مستخدم 3-40 حرف")
     if len(password or "") < 8:
         raise ValueError("password must be at least 8 characters")
     if not config.ALLOW_REGISTRATION:
@@ -58,18 +75,23 @@ def register(username: str, password: str) -> dict:
         if existing:
             raise ValueError("username is already taken")
         cur = c.execute(
-            "INSERT INTO users(username, password_hash, salt) VALUES (?, ?, ?)",
-            (name, _hash_password(password, salt), salt.hex()),
+            "INSERT INTO users(username, password_hash, salt, display_name, age)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (name, _hash_password(password, salt), salt.hex(),
+             " ".join((display_name or "").split())[:60],
+             age if isinstance(age, int) and 5 <= age <= 120 else None),
         )
         user_id = cur.lastrowid
-    return {"id": user_id, "username": name, "token": _issue_session(user_id)}
+    return _public(user_id, name, _issue_session(user_id),
+                   " ".join((display_name or "").split())[:60],
+                   age if isinstance(age, int) and 5 <= age <= 120 else None)
 
 
 def login(username: str, password: str) -> dict | None:
     with connect() as c:
         row = c.execute(
             "SELECT * FROM users WHERE username=? COLLATE NOCASE",
-            ((username or "").strip(),),
+            (_normalize(username),),
         ).fetchone()
     if row is None:
         # Same work, same answer: no username oracle.
@@ -78,8 +100,8 @@ def login(username: str, password: str) -> dict | None:
     candidate = _hash_password(password or "", bytes.fromhex(row["salt"]))
     if not hmac.compare_digest(candidate, row["password_hash"]):
         return None
-    return {"id": row["id"], "username": row["username"],
-            "token": _issue_session(row["id"])}
+    return _public(row["id"], row["username"], _issue_session(row["id"]),
+                   row["display_name"], row["age"])
 
 
 def _issue_session(user_id: int) -> str:

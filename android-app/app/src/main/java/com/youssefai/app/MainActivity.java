@@ -159,10 +159,139 @@ public class MainActivity extends Activity {
             }).start();
         });
 
+        root.addView(text("— أو ادخل بحسابك —", 16, MUTED, true));
+        root.addView(text("لو انت صاحب المشروع، سجل بنفس إيميل المالك "
+                + "وهتظهر لك لوحة المالك تشوف منها كل المستخدمين "
+                + "ومحادثاتهم. غير المالك مش بيشوفها.", 14, MUTED, false));
+        addAccountForms(root, error);
+        root.addView(text("تنبيه خصوصية: إدارة خدمة YOUSSEF AI (صاحب "
+                + "المشروع) قد تطلع على حسابك ومحادثاتك لأغراض التشغيل "
+                + "والأمان والدعم، وكل اطلاع من الإدارة بيتسجل.",
+                13, MUTED, false));
+
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
         scroll.addView(root);
         setContentView(scroll);
+    }
+
+    /** Two clear choices: «عندي حساب» (email+password) or «حساب جديد»
+     *  (email+password+name+age). Used on welcome and in Settings. */
+    private void addAccountForms(LinearLayout root, TextView error) {
+        Button haveAccount = greenButton("عندي حساب");
+        Button newAccount = greenButton("حساب جديد");
+        root.addView(haveAccount, match());
+        root.addView(newAccount, match());
+
+        LinearLayout loginForm = column();
+        EditText loginEmail = input("الإيميل", InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText loginPassword = input("كلمة السر",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Button login = greenButton("دخول");
+        loginForm.addView(loginEmail, match());
+        loginForm.addView(loginPassword, match());
+        loginForm.addView(login, match());
+        loginForm.setVisibility(View.GONE);
+        root.addView(loginForm, match());
+
+        LinearLayout registerForm = column();
+        EditText regEmail = input("الإيميل", InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText regPassword = input("كلمة السر (8 حروف على الأقل)",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText regName = input("اسمك إيه؟", InputType.TYPE_CLASS_TEXT);
+        EditText regAge = input("سنك كام؟", InputType.TYPE_CLASS_NUMBER);
+        Button register = greenButton("إنشاء حسابي والدخول");
+        registerForm.addView(regEmail, match());
+        registerForm.addView(regPassword, match());
+        registerForm.addView(regName, match());
+        registerForm.addView(regAge, match());
+        registerForm.addView(register, match());
+        registerForm.setVisibility(View.GONE);
+        root.addView(registerForm, match());
+
+        haveAccount.setOnClickListener(v -> {
+            loginForm.setVisibility(View.VISIBLE);
+            registerForm.setVisibility(View.GONE);
+        });
+        newAccount.setOnClickListener(v -> {
+            registerForm.setVisibility(View.VISIBLE);
+            loginForm.setVisibility(View.GONE);
+        });
+        login.setOnClickListener(v -> emailAuth("/api/users/login",
+                loginEmail, loginPassword, null, null, error, login));
+        register.setOnClickListener(v -> emailAuth("/api/users/register",
+                regEmail, regPassword, regName, regAge, error, register));
+    }
+
+    /** Email register/login; owner email (OWNER_EMAILS) unlocks the panel. */
+    private void emailAuth(String path, EditText emailField,
+                           EditText passwordField, EditText nameField,
+                           EditText ageField, TextView error,
+                           Button button) {
+        String email = emailField.getText().toString().trim().toLowerCase();
+        String password = passwordField.getText().toString();
+        if (!email.contains("@") || !email.contains(".")) {
+            error.setText("اكتب إيميل صحيح"); return;
+        }
+        if (password.length() < 8) {
+            error.setText("كلمة السر لازم 8 حروف على الأقل"); return;
+        }
+        String displayName = nameField == null ? ""
+                : nameField.getText().toString().trim();
+        int ageValue = 0;
+        if (nameField != null) {
+            if (displayName.length() < 2) {
+                error.setText("اكتب اسمك الأول"); return;
+            }
+            try { ageValue = Integer.parseInt(
+                    ageField.getText().toString().trim()); }
+            catch (Exception e) { ageValue = 0; }
+            if (ageValue < 5 || ageValue > 120) {
+                error.setText("اكتب سن صحيح"); return;
+            }
+        }
+        final int ageFinal = ageValue;
+        String label = button.getText().toString();
+        button.setEnabled(false);
+        button.setText("لحظة…");
+        new Thread(() -> {
+            try {
+                JSONObject body = new JSONObject()
+                        .put("username", email).put("password", password);
+                if (!displayName.isEmpty()) {
+                    body.put("display_name", displayName).put("age", ageFinal);
+                }
+                JSONObject reply = Api.post(SERVER, path, body, "");
+                if (!reply.has("token")) {
+                    runOnUiThread(() -> {
+                        button.setEnabled(true); button.setText(label);
+                        error.setText("اتعمل الحساب. افتح إيميلك ودوس رابط "
+                                + "التأكيد، وبعدين سجل دخول.");
+                    });
+                    return;
+                }
+                Store.saveSession(this, reply.getString("token"));
+                String display = reply.optString("display_name", "");
+                if (display.isEmpty()) display = email.split("@")[0];
+                Store.saveProfile(this, display,
+                        reply.optInt("age", ageFinal > 0 ? ageFinal : Store.age(this)));
+                Store.saveAccount(this, email, reply.optBoolean("is_owner", false));
+                Store.setServer(this, SERVER);
+                runOnUiThread(() -> {
+                    toast(Store.isOwner(this)
+                            ? "أهلًا بيك يا صاحب المشروع 👑"
+                            : "تمام، سجلت دخول");
+                    showChat();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    button.setEnabled(true); button.setText(label);
+                    error.setText("ما نفعش: " + e.getMessage());
+                });
+            }
+        }).start();
     }
 
     // ---------------------------------------------------------------- chat
@@ -1075,6 +1204,45 @@ public class MainActivity extends Activity {
         root.addView(text("الاسم: " + Store.name(this) + "  •  السن: " + Store.age(this),
                 16, MUTED, false));
 
+        // ---- حسابي: الدخول بالإيميل + لوحة المالك لصاحب الإيميل بس ----
+        root.addView(text("حسابي — الدخول بالإيميل", 19, WHITE, true));
+        TextView accountLine = text(Store.email(this).isEmpty()
+                ? "انت داخل كضيف. سجل بإيميلك عشان حسابك يبقى ثابت، "
+                  + "ولو إيميلك هو إيميل المالك هتظهر لك لوحة المالك."
+                : "الإيميل: " + Store.email(this)
+                  + (Store.isOwner(this) ? "  👑 صاحب المشروع" : ""),
+                15, MUTED, false);
+        root.addView(accountLine);
+        TextView accError = text("", 14, Color.rgb(248, 113, 113), false);
+        addAccountForms(root, accError);
+        root.addView(accError);
+        Button ownerPanel = greenButton("👑 لوحة المالك — كل المستخدمين والمحادثات");
+        ownerPanel.setVisibility(Store.isOwner(this) ? View.VISIBLE : View.GONE);
+        ownerPanel.setOnClickListener(v -> showOwnerPanel());
+        root.addView(ownerPanel, match());
+        root.addView(text("تنبيه خصوصية: إدارة خدمة YOUSSEF AI (صاحب "
+                + "المشروع) قد تطلع على الحسابات والمحادثات لأغراض "
+                + "التشغيل والأمان والدعم، وكل اطلاع بيتسجل.",
+                13, MUTED, false));
+        // Refresh owner flag from the server (never trusted from the phone).
+        new Thread(() -> {
+            try {
+                JSONObject me = Api.get(SERVER, "/api/users/me",
+                        "Bearer " + Store.session(this));
+                String mail = me.optString("email", "");
+                if (mail.isEmpty() && me.optString("username", "").contains("@"))
+                    mail = me.optString("username");
+                final boolean owner = me.optBoolean("is_owner", false);
+                final String mailFinal = mail;
+                if (!mail.isEmpty() || owner) Store.saveAccount(this, mail, owner);
+                runOnUiThread(() -> {
+                    ownerPanel.setVisibility(owner ? View.VISIBLE : View.GONE);
+                    if (!mailFinal.isEmpty()) accountLine.setText("الإيميل: " + mailFinal
+                            + (owner ? "  👑 صاحب المشروع" : ""));
+                });
+            } catch (Exception ignored) {}
+        }).start();
+
         root.addView(text("المفاتيح المتاحة (اختياري) — مفتاح Groq (اختياري) وغيره", 19, WHITE, true));
         root.addView(text("كل خانة زي كلمة السر: الصق المفتاح واحفظ، وهيتحفظ "
                 + "مشفر على السيرفر لحسابك ومش هيظهر تاني. من غير أي مفتاح "
@@ -1272,6 +1440,145 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         refreshSettings(status);
+    }
+
+    /** Owner panel: all users -> their conversations -> messages.
+     *  The server enforces owner-only (403 for everyone else). */
+    private void showOwnerPanel() {
+        LinearLayout root = column();
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(20), dp(20), dp(20), dp(20));
+        root.addView(text("👑 لوحة المالك", 24, WHITE, true));
+        root.addView(text("كل المستخدمين ومحادثاتهم. كل دخول وعرض "
+                + "محادثة بيتسجل في سجل الإدارة.", 14, MUTED, false));
+        LinearLayout list = column();
+        root.addView(list);
+        Button back = greenButton("ارجع للإعدادات");
+        back.setOnClickListener(v -> showSettings());
+        root.addView(back, match());
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root);
+        setContentView(scroll);
+        list.addView(text("بيتحمل المستخدمين…", 15, MUTED, false));
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER, "/api/admin/users?per_page=100",
+                        "Bearer " + Store.session(this));
+                JSONArray users = reply.optJSONArray("users");
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    if (users == null || users.length() == 0) {
+                        list.addView(text("لا يوجد مستخدمون", 15, MUTED, false));
+                        return;
+                    }
+                    for (int i = 0; i < users.length(); i++) {
+                        JSONObject u = users.optJSONObject(i);
+                        if (u == null) continue;
+                        String label = u.optString("username")
+                                + "  •  " + u.optInt("conversations") + " محادثة"
+                                + "  •  " + u.optInt("messages") + " رسالة";
+                        Button b = greenButton(label);
+                        String uid = u.optString("id");
+                        b.setOnClickListener(v ->
+                                showOwnerConversations(uid, u.optString("username")));
+                        list.addView(b, match());
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(text("ما اتفتحتش اللوحة: " + e.getMessage()
+                            + "\nاتأكد إنك مسجل بإيميل المالك.",
+                            15, Color.rgb(248, 113, 113), false));
+                });
+            }
+        }).start();
+    }
+
+    private void showOwnerConversations(String userId, String username) {
+        LinearLayout root = column();
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(20), dp(20), dp(20), dp(20));
+        root.addView(text("محادثات " + username, 22, WHITE, true));
+        LinearLayout list = column();
+        root.addView(list);
+        Button back = greenButton("ارجع للمستخدمين");
+        back.setOnClickListener(v -> showOwnerPanel());
+        root.addView(back, match());
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root);
+        setContentView(scroll);
+        list.addView(text("بيتحمل…", 15, MUTED, false));
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER,
+                        "/api/admin/users/" + userId + "/conversations?per_page=100",
+                        "Bearer " + Store.session(this));
+                JSONArray convs = reply.optJSONArray("conversations");
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    if (convs == null || convs.length() == 0) {
+                        list.addView(text("مفيش محادثات", 15, MUTED, false));
+                        return;
+                    }
+                    for (int i = 0; i < convs.length(); i++) {
+                        JSONObject cv = convs.optJSONObject(i);
+                        if (cv == null) continue;
+                        Button b = greenButton(cv.optString("title", "محادثة")
+                                + "  •  " + cv.optInt("messages") + " رسالة");
+                        String cid = cv.optString("id");
+                        b.setOnClickListener(v -> showOwnerMessages(
+                                cid, cv.optString("title", "محادثة")));
+                        list.addView(b, match());
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("فشل: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void showOwnerMessages(String conversationId, String title) {
+        LinearLayout root = column();
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(20), dp(20), dp(20), dp(20));
+        root.addView(text(title, 22, WHITE, true));
+        LinearLayout list = column();
+        root.addView(list);
+        Button back = greenButton("ارجع");
+        back.setOnClickListener(v -> showOwnerPanel());
+        root.addView(back, match());
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root);
+        setContentView(scroll);
+        list.addView(text("بيتحمل…", 15, MUTED, false));
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER,
+                        "/api/admin/conversations/" + conversationId
+                                + "/messages?per_page=100",
+                        "Bearer " + Store.session(this));
+                JSONArray msgs = reply.optJSONArray("messages");
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    if (msgs == null || msgs.length() == 0) {
+                        list.addView(text("مفيش رسائل", 15, MUTED, false));
+                        return;
+                    }
+                    for (int i = 0; i < msgs.length(); i++) {
+                        JSONObject m = msgs.optJSONObject(i);
+                        if (m == null) continue;
+                        list.addView(text(m.optString("role") + ": "
+                                + m.optString("content"), 15, WHITE, false));
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("فشل: " + e.getMessage()));
+            }
+        }).start();
     }
 
     private void animateScreen(View root) {

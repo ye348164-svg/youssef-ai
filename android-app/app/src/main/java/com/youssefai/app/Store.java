@@ -95,8 +95,15 @@ final class Store {
     }
     static void clearSession(Context c) {
         prefs(c).edit().remove("session").remove("name").remove("age")
+                .remove("email").remove("is_owner")
                 .remove("conversation_id").apply();
     }
+    static void saveAccount(Context c, String email, boolean isOwner) {
+        prefs(c).edit().putString("email", email == null ? "" : email)
+                .putBoolean("is_owner", isOwner).apply();
+    }
+    static String email(Context c) { return prefs(c).getString("email", ""); }
+    static boolean isOwner(Context c) { return prefs(c).getBoolean("is_owner", false); }
     static long conversationId(Context c) { return prefs(c).getLong("conversation_id", 0); }
     static void setConversationId(Context c, long id) {
         prefs(c).edit().putLong("conversation_id", id).apply();
