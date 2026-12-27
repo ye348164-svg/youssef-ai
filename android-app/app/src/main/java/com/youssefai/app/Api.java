@@ -1,5 +1,6 @@
 package com.youssefai.app;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -61,6 +62,28 @@ final class Api {
         HttpURLConnection conn = open(server, path, token);
         conn.setRequestMethod("GET");
         return read(conn);
+    }
+
+    static JSONArray getArray(String server, String path, String token) throws Exception {
+        HttpURLConnection conn = open(server, path, token);
+        conn.setRequestMethod("GET");
+        int status = conn.getResponseCode();
+        InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        StringBuilder text = new StringBuilder();
+        if (stream != null) {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) text.append(line);
+            }
+        }
+        if (status >= 400) {
+            String detail = "السيرفر رد بخطأ " + status;
+            try { detail = new JSONObject(text.toString()).optString("detail", detail); }
+            catch (Exception ignored) {}
+            throw new IllegalStateException(detail);
+        }
+        return text.length() == 0 ? new JSONArray() : new JSONArray(text.toString());
     }
 
     private static HttpURLConnection open(String server, String path, String token) throws Exception {

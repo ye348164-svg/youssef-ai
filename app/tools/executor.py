@@ -114,7 +114,7 @@ def timeout_for(tool) -> float:
     return float(ceiling)
 
 
-def _run_tool(tool, args, slot=None, seconds: float | None = None):
+def _run_tool(tool, args, slot=None, seconds: float | None = None, user_id=None):
     """Run a tool with a wall-clock budget.
 
     The tool gets a deadline it can check while it works (the workspace reader
@@ -125,6 +125,10 @@ def _run_tool(tool, args, slot=None, seconds: float | None = None):
     box: dict = {}
 
     def worker():
+        from ..users import set_current_user
+        from .sandbox import set_workspace_user
+        set_current_user(user_id)
+        set_workspace_user(user_id)
         set_deadline(budget)
         try:
             box["result"] = tool.run(args)
@@ -626,7 +630,7 @@ class ToolExecutor:
                                    call_id=call_id, exit_status="ok")
 
         try:
-            result, timed_out = _run_tool(tool, args, slot, budget)
+            result, timed_out = _run_tool(tool, args, slot, budget, user_id=request.user_id)
         except Exception as exc:  # noqa: BLE001 - the tool raised: capture it, then fail closed
             # A tool that raises is a real tool failure and is worth learning
             # from. It is captured here and re-raised unchanged, so the caller

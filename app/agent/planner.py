@@ -29,13 +29,23 @@ READ_WORDS = ("اقرا", "اقرأ", "read", "open file")
 WRITE_WORDS = ("اكتب", "احفظ", "انشئ", "أنشئ", "سجل", "write", "save", "create file")
 CALC_WORDS = ("احسب", "احسبلي", "كم", "calculate", "calc", "كم يساوي", "الناتج")
 SCAFFOLD_WORDS = ("اعمل مشروع", "أنشئ مشروع", "انشئ مشروع", "اعمل لعبة", "أنشئ لعبة",
-                  "انشئ لعبة", "اعمل تطبيق", "create project", "new project", "scaffold",
-                  "make a game", "create a game")
+                  "انشئ لعبة", "اعمل تطبيق", "أنشئ تطبيق", "انشئ تطبيق", "اعملي تطبيق",
+                  "اعملي لعبة", "create project", "new project", "scaffold",
+                  "make a game", "create a game", "make an app", "create an app")
 TEST_WORDS = ("شغل الاختبارات", "شغّل الاختبارات", "run tests", "run the tests", "pytest")
 CODE_SEARCH_WORDS = ("دور في الكود", "ابحث في الكود", "search code", "grep")
 MEDIA_WORDS = ("افحص الملف", "معلومات الملف", "media info", "inspect file")
 CHART_WORDS = ("رسم بياني", "رسمًا بيانيًا", "chart")
-VIDEO_WORDS = ("اعمل فيديو", "أنشئ فيديو", "انشئ فيديو", "make a video", "create a video", "slideshow")
+VIDEO_WORDS = ("اعمل فيديو", "أنشئ فيديو", "انشئ فيديو", "اعملي فيديو", "make a video", "create a video", "slideshow")
+WEB_SEARCH_WORDS = ("ابحث على النت", "دور على النت", "ابحث في النت", "دور في النت",
+                    "ابحث عن", "دور على", "search the web", "web search", "google")
+REMINDER_WORDS = ("فكرني", "ذكّرني", "ذكرني", "اعمل تذكير", "ضيف مهمة", "remind me")
+REMINDER_LIST_WORDS = ("مهامي", "تذكيراتي", "اعرض المهام", "my reminders", "my tasks")
+CSV_WORDS = ("اعمل جدول", "جدول csv", "make a table", "create csv")
+CSV_SUMMARY_WORDS = ("لخص الجدول", "حلل الجدول", "summarize csv")
+POSTER_WORDS = ("اعمل صورة", "اعملي صورة", "اعمل بوستر", "make an image", "make a poster")
+PHONE_WORDS = ("افتح تيك توك", "افتح واتساب", "افتح يوتيوب", "افتح انستجرام",
+               "open tiktok", "open whatsapp", "open youtube")
 DEVICE_WORDS = ("عندك تليفون", "عندك كمبيوتر", "الأجهزة المتاحة", "الاجهزة المتاحة",
                 "device status", "what devices")
 
@@ -142,35 +152,82 @@ class BasicPlanner:
                     )
                 )
 
+        # Practical chat tools: search, reminders, tables, posters, phone.
+        if not url and any(word in lowered for word in WEB_SEARCH_WORDS):
+            query = self._after_colon(text) or self._quoted(text) or text
+            for word in WEB_SEARCH_WORDS:
+                query = query.replace(word, " ")
+            query = " ".join(query.split()).strip(" :؟?") or text
+            steps.append(PlanStep(index=0, action="tool", tool="web_search",
+                                  args={"query": query, "limit": 5},
+                                  description="ابحث على النت المفتوح"))
+        elif any(word in lowered for word in REMINDER_LIST_WORDS):
+            steps.append(PlanStep(index=0, action="tool", tool="reminder_list",
+                                  args={}, description="اعرض المهام والتذكيرات"))
+        elif any(word in lowered for word in REMINDER_WORDS):
+            title = self._after_colon(text) or text
+            for word in REMINDER_WORDS:
+                title = title.replace(word, " ")
+            title = " ".join(title.split()).strip(" :") or text
+            steps.append(PlanStep(index=0, action="tool", tool="reminder_create",
+                                  args={"title": title, "due": ""},
+                                  description="احفظ التذكير (محتاج موافقة)"))
+        elif any(word in lowered for word in CSV_SUMMARY_WORDS):
+            steps.append(PlanStep(index=0, action="tool", tool="csv_summary",
+                                  args={"path": self._filename(text) or "table.csv"},
+                                  description="لخص جدول CSV"))
+        elif any(word in lowered for word in CSV_WORDS):
+            import time as _time
+            data = self._after_colon(text) or "الاسم,القيمة\nمثال,1"
+            steps.append(PlanStep(index=0, action="tool", tool="csv_create",
+                                  args={"path": self._filename(text) if (self._filename(text) or "").endswith(".csv") else f"table-{int(_time.time()) % 100000}.csv",
+                                        "data": data},
+                                  description="اعمل جدول CSV (محتاج موافقة)"))
+        elif any(word in lowered for word in POSTER_WORDS):
+            import time as _time
+            title = self._after_colon(text) or self._quoted(text) or "YOUSSEF AI"
+            steps.append(PlanStep(index=0, action="tool", tool="image_poster",
+                                  args={"path": f"poster-{int(_time.time()) % 100000}.svg",
+                                        "title": title[:80], "subtitle": "YE."},
+                                  description="اعمل صورة بوستر (محتاج موافقة)"))
+        elif any(word in lowered for word in PHONE_WORDS):
+            app = ("TikTok" if "تيك" in lowered or "tiktok" in lowered
+                   else "WhatsApp" if "واتس" in lowered or "whatsapp" in lowered
+                   else "YouTube" if "يوتيوب" in lowered or "youtube" in lowered
+                   else "Instagram")
+            steps.append(PlanStep(index=0, action="tool", tool="phone_command",
+                                  args={"action": "open", "app": app},
+                                  description=f"افتح {app} على تليفونك المقترن (محتاج موافقة)"))
+
         # Development and media: scaffold, tests, code search, media, charts.
         # These run before the generic file rules, whose keywords they share.
-        dev_handled = False
-        if any(word in lowered for word in SCAFFOLD_WORDS):
-            template = ("canvas-game" if any(w in lowered for w in ("لعبة", "game"))
-                        else "web-app" if any(w in lowered for w in ("موقع", "ويب", "web"))
+        dev_handled = bool(steps and steps[-1].tool in ("web_search","reminder_list","reminder_create","csv_summary","csv_create","image_poster","phone_command"))
+        if not dev_handled and any(word in lowered for word in SCAFFOLD_WORDS):
+            template = ("android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
+                        else "canvas-game" if any(w in lowered for w in ("لعبة", "game"))
+                        else "web-app" if any(w in lowered for w in ("تطبيق", "موقع", "ويب", "web app"))
                         else "python-app")
             name = self._quoted(text)
             if not name:
                 match = re.search(r"(?:مشروع|لعبة|تطبيق|project|game)\s+([A-Za-z0-9][A-Za-z0-9_-]*)", text)
                 name = match.group(1) if match else None
-            if name:
-                steps.append(PlanStep(index=0, action="tool", tool="project_scaffold",
-                                      args={"name": name, "template": template},
-                                      description=f"أنشئ مشروع {name} ({template}) (محتاج موافقة)"))
-                dev_handled = True
-            else:
-                steps.append(PlanStep(index=0, action="answer",
-                                      description="اسم المشروع ناقص: مثال: اعمل مشروع my-app"))
-                dev_handled = True
+            if not name:
+                import time as _time
+                kind_name = "game" if "لعبة" in lowered or "game" in lowered else "app"
+                name = f"youssef-{kind_name}-{int(_time.time()) % 100000}"
+            steps.append(PlanStep(index=0, action="tool", tool="project_scaffold",
+                                  args={"name": name, "template": template},
+                                  description=f"أنشئ مشروع {name} ({template}) (محتاج موافقة)"))
+            dev_handled = True
 
-        elif any(word in lowered for word in DEVICE_WORDS):
+        elif not dev_handled and any(word in lowered for word in DEVICE_WORDS):
             need = ("phone" if "تليفون" in lowered or "phone" in lowered
                     else "computer" if "كمبيوتر" in lowered or "computer" in lowered else "")
             steps.append(PlanStep(index=0, action="tool", tool="device_status",
                                   args={"need": need},
                                   description="افحص البيئة والأجهزة المتاحة فعليًا"))
             dev_handled = True
-        elif any(word in lowered for word in VIDEO_WORDS):
+        elif not dev_handled and any(word in lowered for word in VIDEO_WORDS):
             kind = ("anime" if any(w in lowered for w in ("أنمي", "انمي", "anime"))
                     else "cinematic" if any(w in lowered for w in ("سينمائي", "سينماي", "واقعي", "cinematic"))
                     else "cartoon" if any(w in lowered for w in ("كرتون", "cartoon"))
@@ -191,15 +248,20 @@ class BasicPlanner:
                                       args={"images": ",".join(images), "output": "video.mp4"},
                                       description="جمّع الصور في فيديو MP4 (محتاج موافقة)"))
             else:
-                steps.append(PlanStep(index=0, action="answer",
-                                      description="نوع الفيديو أو صوره ناقصة: قول سينمائي/أنمي/كرتون/شرح/سوشيال مع الوصف، أو اذكر صورًا موجودة، مثال: اعمل فيديو أنمي: بطل يجري في مدينة"))
+                import time as _time
+                output = f"video-{int(_time.time()) % 100000}.mp4"
+                prompt = self._after_colon(text) or text
+                steps.append(PlanStep(index=0, action="tool", tool="text_video",
+                                      args={"output": output, "title": prompt[:80],
+                                            "scenes": prompt},
+                                      description="اعمل فيديو MP4 محلي على السيرفر (محتاج موافقة)"))
             dev_handled = True
-        elif any(word in lowered for word in TEST_WORDS):
+        elif not dev_handled and any(word in lowered for word in TEST_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="code_test",
                                   args={"path": "", "framework": "pytest"},
                                   description="شغّل اختبارات المشروع (محتاج موافقة)"))
             dev_handled = True
-        elif any(word in lowered for word in CODE_SEARCH_WORDS):
+        elif not dev_handled and any(word in lowered for word in CODE_SEARCH_WORDS):
             query = self._quoted(text) or self._after_colon(text)
             if query:
                 steps.append(PlanStep(index=0, action="tool", tool="code_search",
@@ -209,7 +271,7 @@ class BasicPlanner:
                 steps.append(PlanStep(index=0, action="answer",
                                       description="نص البحث ناقص: مثال: دور في الكود: def main"))
             dev_handled = True
-        elif any(word in lowered for word in CHART_WORDS):
+        elif not dev_handled and any(word in lowered for word in CHART_WORDS):
             data = self._after_colon(text)
             chart_path = self._filename(text) or "chart.svg"
             if not chart_path.endswith(".svg"):
@@ -222,7 +284,7 @@ class BasicPlanner:
                 steps.append(PlanStep(index=0, action="answer",
                                       description="بيانات الرسم ناقصة: مثال: اعمل رسم بياني chart.svg: أ:3,ب:5"))
             dev_handled = True
-        elif any(word in lowered for word in MEDIA_WORDS):
+        elif not dev_handled and any(word in lowered for word in MEDIA_WORDS):
             media_file = self._filename(text)
             if media_file:
                 steps.append(PlanStep(index=0, action="tool", tool="media_info",
@@ -307,8 +369,9 @@ class BasicPlanner:
                     description=(
                         "مفيش أداة مناسبة للطلب ده. الأدوات المتاحة: "
                         "calculator, workspace_list, workspace_read, workspace_write, "
-                        "web_fetch, memory_search, memory_save, shell_run, code_search, code_test, "
-                        "project_scaffold, media_info, chart_svg."
+                        "web_search, web_fetch, memory_search, memory_save, shell_run, code_search, code_test, "
+                        "project_scaffold, media_info, chart_svg, csv_create, csv_summary, text_extract, "
+                        "reminder_create, reminder_list, image_poster, text_video, phone_command."
                     ),
                 )
             )

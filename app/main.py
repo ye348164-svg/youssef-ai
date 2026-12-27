@@ -613,6 +613,121 @@ def get_conversation(conversation_id: int):
         ).fetchall()
     return [dict(r) for r in rows]
 
+
+# ---------------------------------------------------------- chat tool routing
+_CHAT_APPROVE_WORDS = {"وافق", "موافق", "نفذ", "نفّذ", "ايوه نفذ", "أيوه نفذ", "تمام نفذ"}
+_CHAT_REJECT_WORDS = {"ارفض", "لأ متعملش", "لا متعملش", "الغي", "إلغي"}
+
+
+def _format_tool_task(task: dict) -> str:
+    """Turn an agent task into a chat answer with downloadable result files."""
+    import json as _json
+    from urllib.parse import quote as _quote
+
+    if not task:
+        return "معرفتش أنفذ الطلب ده دلوقتي."
+    if task.get("status") == AWAITING:
+        approval = approvals_store.pending_for_task(task["id"])
+        tool = approval.get("tool") if approval else "أداة"
+        preview = (approval or {}).get("preview") or ""
+        return (
+            f"تمام، هعمل ده بأداة {tool} على كمبيوتري (سيرفر Railway ومساحة عملي الدائمة)، "
+            f"وتليفوني هو تليفونك المرافق بإذنك لو الطلب محتاج تليفون.\n"
+            f"دي خطوة حساسة فمحتاجة موافقتك: {preview}\n"
+            "اكتب «وافق» عشان أنفذ، أو «ارفض» عشان ألغي."
+        )
+    if task.get("status") == FAILED:
+        return f"حاولت أنفذ بأدواتي بس وقفت: {task.get('error') or 'خطأ غير معروف'}"
+    if task.get("status") == "rejected":
+        return "تمام، لغيت التنفيذ ومفيش حاجة اتعملت."
+    lines = ["تمام، نفذت بأدواتي فعلًا ✅"]
+    files = []
+    for step in task.get("steps") or []:
+        if step.get("action") != "tool" or step.get("status") != "done":
+            continue
+        raw = step.get("output")
+        try:
+            output = _json.loads(raw) if isinstance(raw, str) and raw[:1] in "{[" else raw
+        except Exception:
+            output = raw
+        tool = step.get("tool")
+        if isinstance(output, dict):
+            if tool == "web_search":
+                for item in output.get("results") or []:
+                    lines.append(f"- {item.get('title')}\n  {item.get('url')}\n  {item.get('snippet')}")
+                if not output.get("results"):
+                    lines.append("البحث رجع من غير نتائج.")
+            elif tool == "web_fetch":
+                lines.append(str(output.get("text") or "")[:3000])
+                lines.append(f"المصدر: {output.get('url')}")
+            elif tool == "project_scaffold":
+                lines.append(f"عملت المشروع {output.get('folder')} ({output.get('template')}) على كمبيوتري.")
+                files.extend(output.get("files") or [])
+            elif tool in ("text_video", "video_slideshow", "video_generate"):
+                lines.append(f"عملت الفيديو: {output.get('output')}")
+                if output.get("output"):
+                    files.append(output["output"])
+            elif tool == "reminder_create":
+                lines.append(f"حفظت التذكير: {output.get('title')}")
+            elif tool == "reminder_list":
+                rows = output.get("reminders") or []
+                lines.extend([f"- {r.get('title')} {r.get('due') or ''}" for r in rows] or ["مفيش مهام أو تذكيرات محفوظة."])
+            elif tool == "phone_command":
+                lines.append("بعت الأمر لتليفونك المقترن. لو محتاج تأكيد إرسال، هيقف لحد ما تأكد.")
+            elif output.get("path"):
+                lines.append(f"عملت الملف: {output['path']}")
+                files.append(output["path"])
+            else:
+                lines.append(_json.dumps(output, ensure_ascii=False)[:3000])
+        elif output not in (None, ""):
+            lines.append(str(output)[:3000])
+    for relative in dict.fromkeys(files):
+        lines.append(f"تنزيل {relative}: /api/files/download?path={_quote(str(relative))}")
+    return "\n".join(lines)
+
+
+def _chat_tool_route(message: str):
+    """Run actionable chat requests through Agent tools, not model refusal."""
+    text = " ".join((message or "").strip().split())
+    lowered = text.lower()
+    if lowered in _CHAT_APPROVE_WORDS or lowered in _CHAT_REJECT_WORDS:
+        pending = approvals_store.list_all(status="pending", limit=1)
+        if not pending:
+            return {"answer": "مفيش خطوة مستنية موافقتك دلوقتي.", "tool": None,
+                    "task": None, "approval": None}
+        approval = pending[0]
+        decision = "approved" if lowered in _CHAT_APPROVE_WORDS else "rejected"
+        updated, won = approvals_store.decide_once(
+            approval["id"], decision, "chat-user", "chat approval")
+        if not won:
+            return {"answer": "الموافقة دي اتحسمت قبل كده.", "tool": approval.get("tool"),
+                    "task": None, "approval": updated}
+        task = ORCHESTRATOR.resume(updated["task_id"]) if updated.get("task_id") else None
+        return {"answer": _format_tool_task(task), "tool": updated.get("tool"),
+                "task": task, "approval": updated}
+    # Honest computer/phone explanation, routed to the real device probe.
+    if any(word in lowered for word in ("كمبيوتر خاص", "تليفون خاص", "عندك كمبيوتر", "عندك تليفون")):
+        task = ORCHESTRATOR.run("عندك كمبيوتر وتليفون؟")
+        answer = (
+            "بصراحة: كمبيوتري هو سيرفر Railway اللي شغال عليه ومساحة عملي الدائمة عليه، "
+            "وأقدر أبحث على النت وأعمل تطبيقات وألعاب وفيديوهات وملفات هناك. "
+            "تليفوني مش جهاز منفصل؛ هو تليفونك المرافق لما تقرنه وتديني إذن التحكم. "
+            "مفيش جهاز تاني مستخبي.\n" + _format_tool_task(task)
+        )
+        return {"answer": answer, "tool": "device_status", "task": task, "approval": None}
+    from .agent.planner import BasicPlanner
+    try:
+        steps = BasicPlanner().plan(text)
+    except Exception:
+        return None
+    tool_steps = [step for step in steps if step.action == "tool"]
+    if not tool_steps:
+        return None
+    task = ORCHESTRATOR.run(text)
+    approval = approvals_store.pending_for_task(task["id"]) if task else None
+    return {"answer": _format_tool_task(task), "tool": tool_steps[0].tool,
+            "task": task, "approval": approval}
+
 @app.post("/api/chat")
 async def send_chat(body: ChatInput):
     import time as _time
@@ -638,6 +753,23 @@ async def send_chat(body: ChatInput):
         history = c.execute("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 12", (cid,)).fetchall()
         c.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, 'user', ?)", (cid, message))
     history_messages = [{"role": r["role"], "content": r["content"]} for r in reversed(history)]
+    routed = _chat_tool_route(message)
+    if routed is not None:
+        answer = routed["answer"]
+        with connect() as c:
+            c.execute(
+                "INSERT INTO messages(conversation_id, role, content, provider, model) VALUES (?, 'assistant', ?, ?, ?)",
+                (cid, answer, "agent-tools", routed.get("tool") or "approval"),
+            )
+        return {
+            "conversation_id": cid, "answer": answer, "provider": "agent-tools",
+            "model": routed.get("tool") or "approval", "fell_back": False,
+            "notice": "", "tool": routed.get("tool"),
+            "task_id": (routed.get("task") or {}).get("id"),
+            "task_status": (routed.get("task") or {}).get("status"),
+            "approval_id": (routed.get("approval") or {}).get("id"),
+            "latency_ms": int((_time.monotonic() - _started) * 1000),
+        }
     if _looks_like_correction(message):
         _capture_correction(message, history_messages, cid)
     # The prompt is assembled in a fixed order with a stated budget: base rules,
@@ -1276,6 +1408,20 @@ class MilestoneEdit(BaseModel):
 
 
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+
+@app.get("/api/files/download")
+def download_workspace_file(path: str):
+    """Download one file from the caller's isolated workspace."""
+    from fastapi.responses import FileResponse
+    from .tools.sandbox import resolve_path
+    try:
+        target = resolve_path(path)
+    except Exception:
+        raise HTTPException(400, "مسار الملف مش مسموح")
+    if not target.is_file() or target.is_symlink():
+        raise HTTPException(404, "الملف مش موجود")
+    return FileResponse(target, filename=target.name)
 
 
 @app.post("/api/files/upload")

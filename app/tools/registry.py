@@ -16,6 +16,7 @@ from .base import (
 from .calculator import CALCULATOR_TOOL
 from .dev_media import DEV_MEDIA_TOOLS
 from .memory_tools import MEMORY_TOOLS
+from .practical import PRACTICAL_TOOLS
 from .shell import SHELL_TOOL
 from .video import VIDEO_TOOLS
 from .web import WEB_TOOL
@@ -79,5 +80,7 @@ def build_default_registry() -> ToolRegistry:
     for tool in DEV_MEDIA_TOOLS:
         registry.register(tool)
     for tool in VIDEO_TOOLS:
+        registry.register(tool)
+    for tool in PRACTICAL_TOOLS:
         registry.register(tool)
     return registry

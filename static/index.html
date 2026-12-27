@@ -465,6 +465,28 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
           <div class="list" id="owner-users" style="margin-top:10px"></div>
           <div id="owner-detail" style="margin-top:10px"></div>
         </div>
+        <div class="card pad" id="phone-control-card">
+          <strong>التحكم في التليفون</strong>
+          <div class="note">اختياري: اعمل رمز إقران من حسابك، وبعدين اكتبه هنا أو في تطبيق المرافق عشان YOUSSEF AI يتحكم في تليفونك بإذنك.</div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" id="phone-pairing-create" type="button">إنشاء رمز إقران</button>
+          </div>
+          <div id="phone-pairing-result" hidden style="text-align:center;margin-top:14px">
+            <div id="phone-pairing-code" dir="ltr" style="font-size:52px;font-weight:800;letter-spacing:10px;line-height:1.15"></div>
+            <div class="note" id="phone-pairing-expiry"></div>
+            <div class="row" style="justify-content:center;margin-top:10px">
+              <button class="btn" id="phone-pairing-copy" type="button">نسخ الرمز</button>
+            </div>
+          </div>
+          <div class="field" style="margin-top:14px">
+            <label for="phone-pairing-input">رمز الإقران (6 أرقام)</label>
+            <input id="phone-pairing-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" dir="ltr" style="text-align:center;font-size:22px;letter-spacing:6px">
+          </div>
+          <div class="row">
+            <button class="btn primary" id="phone-pair" type="button">اقرن التليفون</button>
+          </div>
+          <div class="note" id="phone-pairing-note"></div>
+        </div>
         <div class="card pad">
           <strong>الجلسة والأجهزة</strong>
           <div class="field" style="margin-top:14px"><label>هذا الجهاز</label><div class="pill" id="set-paired"><span class="led"></span><span>—</span></div></div>
@@ -1217,6 +1239,78 @@ async function loadOwnerMessages(convId){
       <div class="t"><span>${esc(m.role)}</span><span class="tag">${esc(m.created_at || '')}</span></div>
       <div class="m">${esc(m.content)}</div></div>`).join('');
 }
+
+
+/* --------------------------------------------------- phone pairing code */
+let phonePairingCode = '';
+async function createPhonePairingCode(){
+  const btn = $('phone-pairing-create');
+  const note = $('phone-pairing-note');
+  btn.disabled = true;
+  btn.textContent = 'بيتعمل الرمز…';
+  try{
+    const r = await fetch('/api/phone/pairing', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:'{}'});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'ما اتعملش الرمز');
+    phonePairingCode = String(d.code || '');
+    const seconds = Number(d.expires_in_seconds || 600);
+    const until = new Date(Date.now() + seconds * 1000);
+    $('phone-pairing-code').textContent = phonePairingCode;
+    $('phone-pairing-expiry').textContent =
+      'الرمز صالح لمدة ' + Math.max(1, Math.round(seconds / 60)) +
+      ' دقايق، لحد ' + until.toLocaleTimeString('ar-EG');
+    $('phone-pairing-result').hidden = false;
+    $('phone-pairing-input').value = phonePairingCode;
+    note.textContent = 'الرمز جاهز. اكتبه في تطبيق المرافق أو دوس اقرن التليفون.';
+    btn.textContent = 'إنشاء رمز إقران جديد';
+  }catch(err){
+    note.textContent = 'تعذر إنشاء الرمز: ' + err.message +
+      ' — اتأكد إنك مسجل دخول.';
+    btn.textContent = 'إنشاء رمز إقران';
+  }finally{
+    btn.disabled = false;
+  }
+}
+async function copyPhonePairingCode(){
+  const note = $('phone-pairing-note');
+  if (!phonePairingCode) return;
+  try{
+    await navigator.clipboard.writeText(phonePairingCode);
+    note.textContent = 'الرمز اتنسخ.';
+  }catch{
+    const input = $('phone-pairing-input');
+    input.focus(); input.select();
+    document.execCommand('copy');
+    note.textContent = 'الرمز اتنسخ.';
+  }
+}
+async function pairPhoneFromWeb(){
+  const note = $('phone-pairing-note');
+  const code = $('phone-pairing-input').value.trim();
+  if (!/^\d{6}$/.test(code)){
+    note.textContent = 'اكتب رمز الإقران 6 أرقام الأول.';
+    return;
+  }
+  try{
+    const r = await fetch('/api/phone/pair', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({code, name: navigator.userAgent.slice(0, 80)})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'الإقران فشل');
+    note.textContent = 'اتقرن بنجاح. فعّل إذن التحكم من إعدادات أندرويد.';
+  }catch(err){
+    note.textContent = 'الإقران فشل: ' + err.message;
+  }
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const create = $('phone-pairing-create');
+  if (create) create.onclick = createPhonePairingCode;
+  const copy = $('phone-pairing-copy');
+  if (copy) copy.onclick = copyPhonePairingCode;
+  const pair = $('phone-pair');
+  if (pair) pair.onclick = pairPhoneFromWeb;
+});
 
 /* --------------------------------------------------------------- settings */
 async function loadSettings(){
