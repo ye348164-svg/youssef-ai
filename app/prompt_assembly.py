@@ -27,7 +27,7 @@ from . import base_layer, lessons, user_context
 
 # Per-section caps, in characters.
 CAPS = {
-    "base": 1700,
+    "base": 1900,
     "user_context": 800,
     "lessons": 600,
     "summary": 900,
@@ -35,7 +35,7 @@ CAPS = {
     "message": 2000,
 }
 # The system prompt (base + user context + lessons) as a whole.
-TOTAL_SYSTEM_CAP = 4200
+TOTAL_SYSTEM_CAP = 4400
 
 ORDER = ("base", "user_context", "lessons", "summary", "conversation")
 
@@ -145,6 +145,11 @@ def assemble(
         sections.append({"name": "summary", "chars": 0, "cap": limits["summary"], "dropped": 0})
 
     parts = [base_text]
+    from . import identity as _identity
+
+    owner_note = _identity.owner_prompt_note()
+    if owner_note:
+        parts.append(owner_note)
     if context["text"]:
         parts.append(USER_HEADER + "\n" + context["text"])
     if lesson_block["text"]:

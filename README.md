@@ -1,5 +1,10 @@
 # YOUSSEF AI — Phase 1
 
+> YOUSSEF AI was created by **Youssef**, who owns this project.
+> The in-system owner role is verified only from the authenticated
+> account plus server config (`OWNER_EMAILS` / `OWNER_USER_IDS`),
+> never from a claim made in chat.
+
 A local, runnable foundation for a personal AI agent: a chat web UI, a small FastAPI backend, SQLite storage for conversations and memory, a pluggable LLM provider (local Ollama, any OpenAI-compatible cloud endpoint, or an offline mock mode), and — from Phase 2 — a small agent that plans, runs tools and stops at a human approval gate.
 
 Phase 1 is the chat + memory core. Phase 2 adds the agent layer on top of it. Neither is the full agent described in the project vision. See [What this version does not do](#what-this-version-does-not-do).

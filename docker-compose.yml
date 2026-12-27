@@ -18,6 +18,13 @@ services:
       VOICE_API_KEY: "${VOICE_API_KEY:-}"
       ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-1}"
       USER_DAILY_TASK_LIMIT: "${USER_DAILY_TASK_LIMIT:-100}"
+      SUPABASE_URL: "${SUPABASE_URL:-}"
+      SUPABASE_PUBLISHABLE_KEY: "${SUPABASE_PUBLISHABLE_KEY:-}"
+      # Server-only secret: passed to the container, never to the client.
+      SUPABASE_SECRET_KEY: "${SUPABASE_SECRET_KEY:-}"
+      SUPABASE_STORAGE_BUCKET: "${SUPABASE_STORAGE_BUCKET:-user-files}"
+      OWNER_EMAILS: "${OWNER_EMAILS:-}"
+      OWNER_USER_IDS: "${OWNER_USER_IDS:-}"
     volumes:
       # Database + per-user workspaces. Without a persistent volume a
       # free tier loses everything on restart.

@@ -1,0 +1,8 @@
+# HTTPS reverse proxy. Set DOMAIN in .env to a real domain whose DNS
+# A record points at the Oracle VM; Caddy then obtains and renews the
+# Let's Encrypt certificate automatically. With DOMAIN=localhost it
+# serves a local self-signed setup for testing only.
+{$DOMAIN:localhost} {
+	encode gzip
+	reverse_proxy youssef-ai:8000
+}

@@ -57,9 +57,51 @@ async def _set_user_context(request: Request):
     from .users import set_current_user, user_from_request
 
     user = user_from_request(request)
+    if user is None:
+        # Supabase session: verify the JWT with Supabase, then map it to a
+        # local shadow account so every existing isolation rule applies.
+        user = _supabase_shadow_user(request)
     set_current_user(user["id"] if user else None)
     set_workspace_user(user["id"] if user else None)
+    from . import identity as _identity
+
+    # Owner role comes only from the authenticated account matching
+    # server config (OWNER_EMAILS / OWNER_USER_IDS), never from chat text.
+    _identity.set_current_owner(_identity.is_owner(user))
     return user
+
+
+def _supabase_shadow_user(request: Request) -> dict | None:
+    """Resolve a Supabase JWT to a local shadow user, or None.
+
+    Only runs when Supabase is configured and a Bearer token is present.
+    The shadow row (username ``sb:<uuid>``) can never log in locally: its
+    stored hash is a marker, not a password hash.
+    """
+    from . import supabase_client
+    from .users import token_from_request
+
+    if not supabase_client.load_config().configured:
+        return None
+    token = token_from_request(request)
+    if not token or token.count(".") != 2:
+        return None
+    try:
+        remote = supabase_client.client().user(token)
+    except supabase_client.SupabaseError:
+        return None
+    username = f"sb:{remote['id']}"
+    with connect() as c:
+        row = c.execute("SELECT id, username FROM users WHERE username=?",
+                        (username,)).fetchone()
+        if row is None:
+            cur = c.execute(
+                "INSERT INTO users(username, password_hash, salt) VALUES (?, ?, ?)",
+                (username, "supabase-external", ""))
+            return {"id": cur.lastrowid, "username": remote.get("email") or username,
+                    "email": remote.get("email", ""), "supabase_id": remote["id"]}
+    return {"id": row["id"], "username": remote.get("email") or username,
+            "email": remote.get("email", ""), "supabase_id": remote["id"]}
 
 
 app = FastAPI(title="YOUSSEF AI", version="0.2.0", lifespan=lifespan,
@@ -152,22 +194,51 @@ def health():
     """A liveness answer. A key is reported by whether it exists, never by value."""
     from . import config as _config
 
+    from . import supabase_client
+
+    supa = supabase_client.status()
     if _config.AUTH_MODE == "public":
-        return {"status": "ok", "app": "YOUSSEF AI"}
+        return {"status": "ok", "app": "YOUSSEF AI",
+                "supabase_configured": supa["configured"]}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
     return {"status": "ok", "app": "YOUSSEF AI", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
-            "cloud_providers_with_keys": configured}
+            "cloud_providers_with_keys": configured,
+            "supabase_configured": supa["configured"]}
 
 class UserInput(BaseModel):
-    username: str = Field(min_length=3, max_length=40)
+    # An email (Supabase mode) or a local username, up to a full address.
+    username: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=200)
+
+
+def _supabase_auth(action: str, body: UserInput):
+    """Register/login through Supabase when configured and given an email.
+
+    Returns None when this is not a Supabase login, so local accounts keep
+    working exactly as before.
+    """
+    from . import supabase_client
+
+    if "@" not in body.username or not supabase_client.load_config().configured:
+        return None
+    try:
+        client = supabase_client.client()
+        result = (client.sign_up if action == "register" else client.sign_in)(
+            body.username.strip(), body.password)
+    except supabase_client.SupabaseError as exc:
+        raise HTTPException(exc.status, exc.message)
+    result["username"] = result.get("email") or body.username.strip()
+    return result
 
 
 @app.post("/api/users/register")
 def users_register(body: UserInput):
     from . import users as users_store
 
+    supa = _supabase_auth("register", body)
+    if supa is not None:
+        return supa
     try:
         return users_store.register(body.username, body.password)
     except ValueError as exc:
@@ -178,6 +249,9 @@ def users_register(body: UserInput):
 def users_login(body: UserInput):
     from . import users as users_store
 
+    supa = _supabase_auth("login", body)
+    if supa is not None:
+        return supa
     result = users_store.login(body.username, body.password)
     if result is None:
         raise HTTPException(401, "اسم المستخدم أو كلمة المرور غلط")
@@ -193,12 +267,175 @@ def users_logout(request: Request):
 
 @app.get("/api/users/me")
 def users_me(request: Request):
+    from . import identity as _identity
     from . import users as users_store
 
-    user = users_store.user_from_request(request)
+    user = users_store.user_from_request(request) or _supabase_shadow_user(request)
     if user is None:
         raise HTTPException(401, "login required")
-    return user
+    return {**user, "is_owner": _identity.is_owner(user)}
+
+
+@app.get("/api/identity")
+def identity(request: Request):
+    """Who made YOUSSEF AI; owner flag only for a verified account."""
+    from . import identity as _identity
+    from . import users as users_store
+
+    user = users_store.user_from_request(request) or _supabase_shadow_user(request)
+    return _identity.identity_payload(user)
+
+
+# --- Owner/admin panel (verified owner only; everyone else 403) -------
+def _owner_or_403(request: Request) -> dict:
+    from . import admin as admin_store
+    from . import users as users_store
+
+    user = users_store.user_from_request(request) or _supabase_shadow_user(request)
+    try:
+        return admin_store.require_owner(user)
+    except admin_store.NotOwner:
+        raise HTTPException(403, "owner only")
+
+
+def _admin_call(fn):
+    from . import supabase_client
+
+    try:
+        return fn()
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except supabase_client.SupabaseNotConfigured as exc:
+        raise HTTPException(503, str(exc))
+    except supabase_client.SupabaseError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+@app.get("/api/admin/users")
+def admin_users(request: Request, q: str = "", page: int = 1,
+                per_page: int = 50, sort: str = "created_at",
+                source: str = "local"):
+    from . import admin as admin_store
+
+    owner = _owner_or_403(request)
+    if source == "supabase":
+        return _admin_call(lambda: admin_store.supabase_users(
+            owner, page=page, per_page=per_page))
+    return _admin_call(lambda: admin_store.list_users(
+        owner, q=q, page=page, per_page=per_page, sort=sort))
+
+
+@app.get("/api/admin/users/{user_id}/conversations")
+def admin_user_conversations(user_id: str, request: Request, q: str = "",
+                             page: int = 1, per_page: int = 50,
+                             source: str = "local"):
+    from . import admin as admin_store
+
+    owner = _owner_or_403(request)
+    if source == "supabase":
+        return _admin_call(lambda: admin_store.supabase_user_conversations(
+            owner, user_id, page=page, per_page=per_page))
+    if not user_id.isdigit():
+        raise HTTPException(404, "user not found")
+    return _admin_call(lambda: admin_store.user_conversations(
+        owner, int(user_id), q=q, page=page, per_page=per_page))
+
+
+@app.get("/api/admin/conversations/{conversation_id}/messages")
+def admin_conversation_messages(conversation_id: str, request: Request,
+                                page: int = 1, per_page: int = 100,
+                                source: str = "local"):
+    from . import admin as admin_store
+
+    owner = _owner_or_403(request)
+    if source == "supabase":
+        return _admin_call(lambda: admin_store.supabase_conversation_messages(
+            owner, conversation_id, page=page, per_page=per_page))
+    if not conversation_id.isdigit():
+        raise HTTPException(404, "conversation not found")
+    return _admin_call(lambda: admin_store.conversation_messages(
+        owner, int(conversation_id), page=page, per_page=per_page))
+
+
+# --- Supabase (optional data layer; honest 503 when unconfigured) -----
+class SupabaseRefreshInput(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=2000)
+
+
+def _supa_call(fn):
+    from . import supabase_client
+
+    try:
+        return fn(supabase_client.client())
+    except supabase_client.SupabaseNotConfigured as exc:
+        raise HTTPException(503, str(exc))
+    except supabase_client.SupabaseError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+def _supa_token(request: Request) -> str:
+    from .users import token_from_request
+
+    token = token_from_request(request)
+    if not token:
+        raise HTTPException(401, "login required")
+    return token
+
+
+@app.get("/api/supabase/status")
+def supabase_status():
+    from . import supabase_client
+
+    return supabase_client.status()
+
+
+@app.post("/api/supabase/auth/refresh")
+def supabase_refresh(body: SupabaseRefreshInput):
+    return _supa_call(lambda c: c.refresh(body.refresh_token))
+
+
+@app.post("/api/supabase/auth/logout")
+def supabase_logout(request: Request):
+    token = _supa_token(request)
+    return {"logged_out": _supa_call(lambda c: c.logout(token))}
+
+
+@app.get("/api/supabase/me")
+def supabase_me(request: Request):
+    token = _supa_token(request)
+    return _supa_call(lambda c: c.user(token))
+
+
+@app.post("/api/supabase/memories")
+def supabase_save_memory(body: MemoryInput, request: Request):
+    token = _supa_token(request)
+    return _supa_call(lambda c: c.save_memory(
+        c.user(token)["id"], body.content, token,
+        kind=body.kind, tags=body.tags))
+
+
+@app.get("/api/supabase/memories")
+def supabase_search_memories(request: Request, q: str = ""):
+    token = _supa_token(request)
+    return {"memories": _supa_call(lambda c: c.search_memories(q, token))}
+
+
+@app.post("/api/supabase/files")
+async def supabase_upload_file(request: Request, file: UploadFile = File(...)):
+    token = _supa_token(request)
+    data = await file.read()
+    if len(data) > 50 * 1024 * 1024:
+        raise HTTPException(413, "file is larger than the 50 MB free-plan limit")
+    return _supa_call(lambda c: c.upload_file(
+        c.user(token)["id"], file.filename or "file", data, token,
+        content_type=file.content_type or "application/octet-stream"))
+
+
+@app.get("/api/supabase/files/signed-url")
+def supabase_signed_url(request: Request, path: str):
+    token = _supa_token(request)
+    # RLS/storage policies scope this to the caller's folder server-side.
+    return _supa_call(lambda c: c.signed_url(path, token))
 
 
 @app.get("/pair")

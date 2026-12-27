@@ -430,6 +430,29 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
           <div class="switch"><div><div>عرض أوقات الرسائل</div><div class="note">يظهر وقت كل رسالة في المحادثة.</div></div><div class="toggle" id="tg-time"><i></i></div></div>
         </div>
         <div class="card pad">
+          <strong>حسابي</strong>
+          <div class="field" style="margin-top:14px"><label>حالة الحساب</label><div class="pill" id="account-status"><span class="led"></span><span>—</span></div></div>
+          <form id="account-form">
+            <div class="field"><label for="account-email">الإيميل أو اسم المستخدم</label><input id="account-email" autocomplete="username" placeholder="name@example.com"></div>
+            <div class="field"><label for="account-password">كلمة السر</label><input id="account-password" type="password" autocomplete="current-password"></div>
+            <div class="row">
+              <button class="btn primary" type="submit">تسجيل الدخول</button>
+              <button class="btn ghost" id="account-register" type="button">حساب جديد</button>
+              <button class="btn ghost" id="account-logout" type="button">خروج</button>
+            </div>
+          </form>
+          <div class="note">تنبيه خصوصية: إدارة خدمة YOUSSEF AI (صاحب المشروع) قد تطلع على حسابك ومحادثاتك لأغراض التشغيل والأمان والدعم، وكل اطلاع من الإدارة بيتسجل.</div>
+          <div class="note" id="account-note">أنا YOUSSEF AI، واللي عملني هو يوسف، صاحب المشروع. لو Supabase مفعّل على السيرفر، الدخول بالإيميل بيتم عن طريقه وجلستك بتتجدد لوحدها. غير كده الحساب المحلي بيشتغل زي ما هو.</div>
+        </div>
+        <div class="card pad" id="owner-panel" hidden>
+          <strong>لوحة المالك</strong>
+          <div class="note">لصاحب المشروع الموثّق بس. كل دخول وعرض محادثة بيتسجل.</div>
+          <div class="field" style="margin-top:10px"><label for="owner-q">بحث في المستخدمين</label><input id="owner-q" placeholder="اسم المستخدم"></div>
+          <div class="row"><button class="btn primary" id="owner-load" type="button">عرض المستخدمين</button></div>
+          <div class="list" id="owner-users" style="margin-top:10px"></div>
+          <div id="owner-detail" style="margin-top:10px"></div>
+        </div>
+        <div class="card pad">
           <strong>الجلسة والأجهزة</strong>
           <div class="field" style="margin-top:14px"><label>هذا الجهاز</label><div class="pill" id="set-paired"><span class="led"></span><span>—</span></div></div>
           <div class="list" id="set-sessions" style="margin-top:10px"></div>
@@ -1069,8 +1092,122 @@ async function saveEdit(id, value){
   }
 }
 
+/* --------------------------------------------------------------- account */
+/* Session token (local account or Supabase) is attached to API calls.
+   A Supabase refresh token renews the session once on a 401. */
+const _rawFetch = window.fetch.bind(window);
+window.fetch = async (url, opts = {}) => {
+  const token = localStorage.getItem('youssef.token');
+  if (token && typeof url === 'string' && url.startsWith('/api/')){
+    opts = {...opts, headers: {...(opts.headers || {}), Authorization: 'Bearer ' + token}};
+  }
+  let r = await _rawFetch(url, opts);
+  const refresh = localStorage.getItem('youssef.refresh');
+  if (r.status === 401 && refresh && !String(url).includes('/auth/refresh')){
+    const rr = await _rawFetch('/api/supabase/auth/refresh', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({refresh_token: refresh})});
+    if (rr.ok){
+      const d = await rr.json();
+      if (d.token) localStorage.setItem('youssef.token', d.token);
+      if (d.refresh_token) localStorage.setItem('youssef.refresh', d.refresh_token);
+      opts = {...opts, headers: {...(opts.headers || {}),
+        Authorization: 'Bearer ' + localStorage.getItem('youssef.token')}};
+      r = await _rawFetch(url, opts);
+    }
+  }
+  return r;
+};
+async function loadAccount(){
+  const pill = $('account-status'); if (!pill) return;
+  try{
+    const id = await (await fetch('/api/identity')).json();
+    const me = await fetch('/api/users/me');
+    if (me.ok){
+      const u = await me.json();
+      const panel = $('owner-panel');
+      if (panel) panel.hidden = !u.is_owner;
+      pill.className = 'pill ok';
+      pill.innerHTML = `<span class="led"></span><span>${esc(u.username)}${u.is_owner ? ' · صاحب المشروع' : ''}</span>`;
+    }else{
+      pill.className = 'pill warn';
+      pill.innerHTML = `<span class="led"></span><span>مش مسجل دخول · اللي عملني هو ${esc(id.creator)}</span>`;
+    }
+  }catch{ pill.className = 'pill bad'; }
+}
+async function accountAuth(path){
+  const note = $('account-note');
+  const username = $('account-email').value.trim();
+  const password = $('account-password').value;
+  try{
+    const r = await fetch(path, {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({username, password})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل تسجيل الدخول');
+    if (d.needs_email_confirmation){
+      note.textContent = 'اتعمل الحساب. افتح إيميلك ودوس رابط التأكيد، وبعدين سجل دخول.';
+      return;
+    }
+    if (d.token) localStorage.setItem('youssef.token', d.token);
+    if (d.refresh_token) localStorage.setItem('youssef.refresh', d.refresh_token);
+    note.textContent = 'تمام، سجلت دخول.';
+    loadAccount();
+  }catch(err){ note.textContent = 'تعذر: ' + err.message; }
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const form = $('account-form'); if (!form) return;
+  form.onsubmit = e => { e.preventDefault(); accountAuth('/api/users/login'); };
+  $('account-register').onclick = () => accountAuth('/api/users/register');
+  const ownerLoad = $('owner-load');
+  if (ownerLoad) ownerLoad.onclick = loadOwnerUsers;
+  $('account-logout').onclick = async () => {
+    try{ await fetch('/api/users/logout', {method:'POST'}); }catch{}
+    localStorage.removeItem('youssef.token');
+    localStorage.removeItem('youssef.refresh');
+    loadAccount();
+  };
+});
+
+async function loadOwnerUsers(){
+  const box = $('owner-users');
+  const q = encodeURIComponent($('owner-q').value.trim());
+  const r = await fetch('/api/admin/users?q=' + q);
+  const d = await r.json();
+  if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
+  box.innerHTML = (d.users || []).map(u => `<div class="item" data-owner-user="${u.id}">
+    <div class="t"><span>${esc(u.username)}</span><span class="tag">${u.conversations} محادثة · ${u.messages} رسالة</span></div>
+    <div class="m">اتعمل ${esc(u.created_at || '')}</div></div>`).join('')
+    || '<div class="empty">لا يوجد مستخدمون</div>';
+  box.querySelectorAll('[data-owner-user]').forEach(el =>
+    el.onclick = () => loadOwnerConversations(el.dataset.ownerUser));
+}
+async function loadOwnerConversations(userId){
+  const box = $('owner-detail');
+  const r = await fetch(`/api/admin/users/${userId}/conversations`);
+  const d = await r.json();
+  if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
+  box.innerHTML = `<strong>محادثات ${esc(d.user.username)}</strong>` +
+    (d.conversations || []).map(cv => `<div class="item" data-owner-conv="${cv.id}">
+      <div class="t"><span>${esc(cv.title)}</span><span class="tag">${cv.messages} رسالة</span></div>
+      <div class="m">${esc(cv.created_at || '')}</div></div>`).join('');
+  box.querySelectorAll('[data-owner-conv]').forEach(el =>
+    el.onclick = () => loadOwnerMessages(el.dataset.ownerConv));
+}
+async function loadOwnerMessages(convId){
+  const box = $('owner-detail');
+  const r = await fetch(`/api/admin/conversations/${convId}/messages`);
+  const d = await r.json();
+  if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
+  box.innerHTML = `<strong>${esc(d.conversation.title)}</strong>` +
+    (d.messages || []).map(m => `<div class="item" style="cursor:default">
+      <div class="t"><span>${esc(m.role)}</span><span class="tag">${esc(m.created_at || '')}</span></div>
+      <div class="m">${esc(m.content)}</div></div>`).join('');
+}
+
 /* --------------------------------------------------------------- settings */
 async function loadSettings(){
+  loadAccount();
   await pushStoredKeys();
   loadProviders();
   try{
