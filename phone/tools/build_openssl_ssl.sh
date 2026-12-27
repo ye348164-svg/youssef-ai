@@ -8,10 +8,17 @@
 # one self-contained _ssl.so removes that problem entirely, and leaves one file
 # in lib/arm64-v8a instead of three that have to find each other.
 #
-# NOT YET RUN END TO END. It was written on a 1-vCPU box that ran out of time
-# before OpenSSL finished compiling, so treat every step below as a plan that has
-# been reasoned through rather than one that has been proven. Whoever runs it
-# first: report the actual result, do not assume it.
+# RUN ON 2026-12-27, with three corrections found by running it, which are now
+# the steps below: the `android-arm64` target rejected a valid NDK, so the build
+# configures `linux-aarch64` with the NDK's own clang; make runs -j1 because -j2
+# on a 1 vCPU box kills a compiler partway through and leaves make reporting a
+# missing .d.tmp; and _ssl.c needs -I Include/internal and a link against the
+# APK's own libpython.
+#
+# Measured: AArch64 ELF64, NEEDED = libpython3.13.so, libdl.so, libc.so, every
+# LOAD aligned 0x4000, PyInit__ssl exported, 5,764,032 bytes stripped, every
+# undefined symbol provided by libc or libdl. Not proven: that it loads on a
+# phone. There is no arm64 device or emulator on this machine.
 #
 # Required environment:
 #   NDK          Android NDK r26d (or newer)
