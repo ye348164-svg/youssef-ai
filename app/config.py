@@ -113,6 +113,23 @@ MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
 
+# --- Constrained decoding ----------------------------------------------------
+# A plan is JSON, and a small model gets JSON wrong often enough that the cost is
+# a second generation. Instead of parsing and retrying, the request carries a
+# constraint built from the tool registry, so the invalid token is never sampled.
+# How that is done depends on what the engine actually honours:
+#   auto   - probe the engine once and use the strongest mechanism it accepts
+#   grammar - send a GBNF grammar and trust the engine (llama.cpp's own field)
+#   schema  - send a JSON schema in `format` (what Ollama documents)
+#   json    - send neither, keep JSON mode, and say so in the status
+CONSTRAINED_DECODING = os.getenv("CONSTRAINED_DECODING", "auto").strip().lower()
+# A capability probe is one short generation, so its answer is kept: support for
+# a request field changes when the engine is upgraded, not between two requests.
+CONSTRAINT_PROBE_TTL_SECONDS = max(0, _int_env("CONSTRAINT_PROBE_TTL_SECONDS", 3600))
+# A probe must answer quickly; it is a capability check, not a plan.
+CONSTRAINT_PROBE_TIMEOUT_SECONDS = max(1, _int_env("CONSTRAINT_PROBE_TIMEOUT_SECONDS", 30))
+
+
 # --- Streaming and background execution -------------------------------------
 # A pause between streamed tokens, in milliseconds. It is 0 in normal use; it
 # exists so a stream can be watched, and interrupted, in a live demo or a test.
