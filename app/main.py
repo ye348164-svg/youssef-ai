@@ -224,6 +224,8 @@ def health():
             "supabase_configured": supa["configured"]}
 
 class UserInput(BaseModel):
+    display_name: str | None = Field(default=None, max_length=60)
+    age: int | None = Field(default=None, ge=5, le=120)
     # An email (Supabase mode) or a local username, up to a full address.
     username: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=200)
@@ -246,6 +248,8 @@ def _supabase_auth(action: str, body: UserInput):
     except supabase_client.SupabaseError as exc:
         raise HTTPException(exc.status, exc.message)
     result["username"] = result.get("email") or body.username.strip()
+    from . import identity as _identity
+    result["is_owner"] = _identity.is_owner(result)
     return result
 
 
@@ -257,7 +261,8 @@ def users_register(body: UserInput):
     if supa is not None:
         return supa
     try:
-        return users_store.register(body.username, body.password)
+        return users_store.register(body.username, body.password,
+                                    body.display_name or "", body.age)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
