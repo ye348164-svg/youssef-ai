@@ -76,8 +76,14 @@ GEMINI = "gemini"
 OPENAI_COMPATIBLE = "openai_compatible"
 GROQ = "groq"
 OPENROUTER = "openrouter"
+KILO = "kilo"
+POLLINATIONS = "pollinations"
 # Providers that speak the OpenAI chat wire format.
-OPENAI_WIRE = (OPENAI, OPENAI_COMPATIBLE, GROQ, OPENROUTER)
+OPENAI_WIRE = (OPENAI, OPENAI_COMPATIBLE, GROQ, OPENROUTER, KILO, POLLINATIONS)
+# Free providers that need no account, key or card. They are the last resort
+# before "no provider is available", after keyed providers and the local
+# model, and only while KEYLESS_FALLBACK_ENABLED allows them.
+KEYLESS = (KILO, POLLINATIONS)
 
 BUILTIN = "builtin"
 LOCAL = "local"
@@ -122,6 +128,8 @@ SPECS: dict[str, Spec] = {
     ),
     GROQ: Spec(GROQ, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True}, "Groq (مجاني)"),
     OPENROUTER: Spec(OPENROUTER, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True}, "OpenRouter (موديلات مجانية)"),
+    KILO: Spec(KILO, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True, "keyless": True}, "Kilo (مجاني من غير مفتاح)"),
+    POLLINATIONS: Spec(POLLINATIONS, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True, "keyless": True}, "Pollinations (مجاني من غير مفتاح)"),
 }
 
 # What a provider's own error body said, in words the user can act on. The keys
@@ -197,6 +205,8 @@ def label_for(name: str) -> str:
 def _default_user_message(provider: str, kind: str | None, detail: str) -> str:
     """One Arabic sentence for the screen, chosen by what actually failed."""
     who = label_for(provider)
+    if provider in KEYLESS and kind in (_NO_CREDIT, _BUSY):
+        return f"حد {who} المجاني خلص أو مشغول دلوقتي. استنى شوية وجرّب تاني."
     if kind == _KEY_WRONG:
         return f"المفتاح بتاع {who} مش مقبول. راجع المفتاح في الإعدادات."
     if kind == _NO_CREDIT:
@@ -217,6 +227,11 @@ def _default_user_message(provider: str, kind: str | None, detail: str) -> str:
 # --------------------------------------------------------------- configuration
 def base_url(name: str) -> str:
     """Where this provider lives. Empty for a provider with no address set."""
+    name = (name or "").strip().lower()
+    if name == KILO:
+        return config.KILO_BASE_URL
+    if name == POLLINATIONS:
+        return config.POLLINATIONS_BASE_URL
     return provider_settings.address(name)
 
 
@@ -232,6 +247,8 @@ def is_configured(name: str) -> bool:
         return True
     if name == OLLAMA:
         return bool(config.OLLAMA_ENABLED)
+    if name in KEYLESS:
+        return bool(config.KEYLESS_FALLBACK_ENABLED and base_url(name) and model_for(name))
     if name in KEYED:
         return bool(keys.get_key(name) and model_for(name) and base_url(name))
     return False
@@ -241,6 +258,10 @@ def model_for(name: str) -> str | None:
     name = (name or "").strip().lower()
     if name == OLLAMA:
         return config.OLLAMA_MODEL or None
+    if name == KILO:
+        return config.KILO_MODEL or None
+    if name == POLLINATIONS:
+        return config.POLLINATIONS_MODEL or None
     if name in KEYED:
         return provider_settings.model_for(name) or None
     return None
@@ -289,6 +310,14 @@ def chain() -> list[str]:
     for name in names:
         if name in SPECS and name not in ordered and is_configured(name):
             ordered.append(name)
+    # The keyless free providers are always the tail (never for mock, which
+    # is a test mode that must not touch the network): keyed providers first,
+    # then the local model, then free-without-a-key, and only then the
+    # explicit "no provider" message.
+    if chosen != MOCK:
+        for name in KEYLESS:
+            if name not in ordered and is_configured(name):
+                ordered.append(name)
     return ordered
 
 
@@ -297,7 +326,7 @@ def notice_for_chain() -> str:
     chosen = provider_settings.choice()
     if chosen == provider_settings.LOCAL:
         return "الموديل اللي على الجهاز مش شغال، ومفيش مزوّد سحابي مختار."
-    return "مفيش مزوّد متاح: مفيش مفتاح لمزوّد سحابي، والموديل اللي على الجهاز مش شغال."
+    return "مفيش مزوّد متاح دلوقتي: المزوّد المجاني من غير مفتاح مش بيرد، ومفيش مفتاح لمزوّد سحابي، والموديل اللي على الجهاز مش شغال."
 
 
 def _transport(name: str):
@@ -386,6 +415,10 @@ def _probe_target(name: str) -> tuple[str, dict]:
     """The cheapest request that proves a provider answers and the key works."""
     if name == OLLAMA:
         return f"{config.OLLAMA_BASE_URL}/api/tags", {}
+    if name in KEYLESS:
+        # No Authorization header at all: Pollinations treats any key on the
+        # classic endpoint as a paid request and answers 402.
+        return f"{base_url(name)}/models", {}
     if name in OPENAI_WIRE:
         return f"{base_url(name)}/models", {"Authorization": f"Bearer {keys.get_key(name)}"}
     if name == ANTHROPIC:
@@ -784,7 +817,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
     """
     primary = provider_settings.choice()
     providers = []
-    for name in (MOCK, OLLAMA, GROQ, OPENROUTER, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE):
+    for name in (MOCK, OLLAMA, GROQ, OPENROUTER, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, KILO, POLLINATIONS):
         spec = SPECS[name]
         state = health(name, timeout=timeout)
         described = keys.describe(name) if name in KEYED else {"present": False, "source": "", "hint": ""}
@@ -912,6 +945,13 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
             "messages": [{"role": "system", "content": head}, *_turns(rest)],
             "stream": bool(stream),
         }
+        if name in KEYLESS:
+            # Reasoning free models spend tokens before the visible reply;
+            # without a ceiling the answer can come back empty. And no
+            # Authorization header: see _probe_target.
+            body["max_tokens"] = config.PROVIDER_MAX_OUTPUT_TOKENS
+            path = "/openai" if name == POLLINATIONS else "/chat/completions"
+            return f"{base_url(name)}{path}", {}, body
         return (
             f"{base_url(name)}/chat/completions",
             {"Authorization": f"Bearer {key}"},
@@ -954,9 +994,12 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
     raise KeyError(name)
 
 
-def _timeout() -> httpx.Timeout:
+def _timeout(name: str | None = None) -> httpx.Timeout:
+    read = config.PROVIDER_READ_TIMEOUT_SECONDS
+    if name in KEYLESS:
+        read = min(read, config.KEYLESS_TIMEOUT_SECONDS)
     return httpx.Timeout(
-        config.PROVIDER_READ_TIMEOUT_SECONDS,
+        read,
         connect=config.PROVIDER_CONNECT_TIMEOUT_MS / 1000.0,
     )
 
@@ -1064,7 +1107,9 @@ def _error_from_response(name: str, response: httpx.Response) -> ProviderError:
     return ProviderError(
         name,
         detail,
-        transient=status in _TRANSIENT_STATUS,
+        # A keyless 402 means today's free quota is spent; the next keyless
+        # provider may still answer, so it is transient for routing.
+        transient=status in _TRANSIENT_STATUS or (name in KEYLESS and status == 402),
         status=status,
         kind=kind,
     )
@@ -1168,14 +1213,15 @@ async def _attempt(name: str, messages: list[dict], system: str | None = None) -
         raise ProviderError(name, "not configured", transient=False,
                             user_message=_not_configured_reason(name)[1])
     url, headers, body = _payload(name, messages, stream=False, system=system)
-    async with _async_client(name, _timeout()) as client:
+    async with _async_client(name, _timeout(name)) as client:
         response = await client.post(url, headers=headers, json=body)
         if response.status_code >= 400:
             raise _error_from_response(name, response)
         data = response.json()
     text, model = _text_from(name, data)
-    if not isinstance(text, str):
-        raise ProviderError(name, "the answer had no message content", transient=False,
+    if not isinstance(text, str) or not text.strip():
+        raise ProviderError(name, "the answer had no message content",
+                            transient=name in KEYLESS,
                             user_message=f"رد {label_for(name)} جه فاضي.")
     return text, model
 
@@ -1190,7 +1236,7 @@ async def _attempt_stream(name: str, messages: list[dict], system: str | None = 
         raise ProviderError(name, "not configured", transient=False,
                             user_message=_not_configured_reason(name)[1])
     url, headers, body = _payload(name, messages, stream=True, system=system)
-    async with _async_client(name, _timeout()) as client:
+    async with _async_client(name, _timeout(name)) as client:
         async with client.stream("POST", url, headers=headers, json=body) as response:
             if response.status_code >= 400:
                 # The body has to be read before it can be classified, and a
@@ -1247,9 +1293,11 @@ def _notice(attempts: list[dict], answered_by: str | None) -> str | None:
     """
     if not attempts or answered_by is None:
         return None
+    reason = attempts[0].get("user_message") or "المزوّد السحابي مردّش."
+    if answered_by in KEYLESS:
+        return f"{reason} الرد جاي من {label_for(answered_by)}."
     if answered_by not in LOCAL_NAMES:
         return None
-    reason = attempts[0].get("user_message") or "المزوّد السحابي مردّش."
     return f"{reason} الرد جاي من الموديل اللي على الجهاز."
 
 
@@ -1276,7 +1324,9 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
         raise ProviderUnavailable([])
     attempts: list[dict] = []
     for name in names:
-        tries = max(1, int(config.PROVIDER_MAX_ATTEMPTS))
+        # One bounded try for a keyless provider: its quota is shared per
+        # server IP, and the next keyless provider is the real retry.
+        tries = 1 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         for number in range(1, tries + 1):
             try:
                 text, model = await _attempt(name, messages, system)
@@ -1317,7 +1367,7 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
         raise ProviderUnavailable([])
     attempts: list[dict] = []
     for name in names:
-        tries = max(1, int(config.PROVIDER_MAX_ATTEMPTS))
+        tries = 1 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         number = 1
         while number <= tries:
             emitted = False
