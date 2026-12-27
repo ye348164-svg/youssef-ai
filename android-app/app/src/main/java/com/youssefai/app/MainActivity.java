@@ -862,6 +862,53 @@ public class MainActivity extends Activity {
         root.addView(text("الاسم: " + Store.name(this) + "  •  السن: " + Store.age(this),
                 16, MUTED, false));
 
+        root.addView(text("مفتاح Groq (اختياري)", 19, WHITE, true));
+        root.addView(text("لو عندك مفتاح Groq المجاني، الصقه هنا وهيتحفظ مشفر على "
+                + "السيرفر لحسابك ويشتغل على طول. من غيره الذكاء المجاني شغال برضه.",
+                15, MUTED, false));
+        EditText groqKey = input("الصق مفتاح Groq هنا",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        root.addView(groqKey, match());
+        TextView groqStatus = text("", 15, MUTED, false);
+        Button saveGroq = greenButton("حفظ المفتاح");
+        saveGroq.setOnClickListener(v -> {
+            String value = groqKey.getText().toString().trim();
+            if (value.isEmpty()) { toast("الصق المفتاح الأول"); return; }
+            saveGroq.setEnabled(false);
+            new Thread(() -> {
+                try {
+                    JSONObject body = new JSONObject().put("key", value);
+                    Api.post(SERVER, "/api/settings/groq-key", body,
+                            "Bearer " + Store.session(this));
+                    runOnUiThread(() -> {
+                        groqKey.setText("");
+                        groqStatus.setText("الحالة: محفوظ ✓");
+                        saveGroq.setEnabled(true);
+                        toast("اتحفظ واشتغل");
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        groqStatus.setText("الحالة: ما اتحفظش");
+                        saveGroq.setEnabled(true);
+                        toast("الحفظ فشل: " + e.getMessage());
+                    });
+                }
+            }).start();
+        });
+        root.addView(saveGroq, match());
+        root.addView(groqStatus);
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER, "/api/settings/groq-key",
+                        "Bearer " + Store.session(this));
+                boolean saved = reply.optBoolean("saved", false);
+                runOnUiThread(() -> groqStatus.setText(
+                        saved ? "الحالة: محفوظ ✓" : "الحالة: مش محفوظ"));
+            } catch (Exception ignored) {
+                runOnUiThread(() -> groqStatus.setText("الحالة: مش معروفة دلوقتي"));
+            }
+        }).start();
+
         root.addView(text("التحكم في التليفون", 19, WHITE, true));
         root.addView(text("اختياري: اقرن تليفونك عشان YOUSSEF AI يفتح تطبيقات "
                 + "ويكتب بإذنك. تقدر توقفه أو تلغي الإقران في أي وقت، "
