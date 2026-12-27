@@ -178,11 +178,17 @@ public class MainActivity extends Activity {
         diag("boot: filesDir=" + getFilesDir().getAbsolutePath());
         diag("boot: python home=" + home.getAbsolutePath() + " exists=" + home.exists());
         diag("boot: bootstrap=" + script.getAbsolutePath() + " exists=" + script.exists());
+        // The log can be shared from the first second: a screen that just sits
+        // there with no way to send the reason is worse than a failure message.
+        runOnUiThread(() -> share.setVisibility(View.VISIBLE));
         // Everything the user owns (model, database, workspace) lives here, outside
         // the code tree, so replacing the tree on an app update never touches it.
         File data = new File(getFilesDir(), "data");
+        // MIN_VALUE means "the interpreter has not returned yet".
+        final int[] bridgeResult = {Integer.MIN_VALUE};
         try {
             data.mkdirs();
+            say("بنقل بياناتك لمكانها الجديد…");
             migrateLegacyData(home, data);
             File stamp = new File(getFilesDir(), "pyroot.version");
             String version = installedVersion();
@@ -208,28 +214,56 @@ public class MainActivity extends Activity {
             diag("boot: starting the interpreter");
             String nativeLibs = getApplicationInfo().nativeLibraryDir;
             diag("boot: nativeLibraryDir=" + nativeLibs);
-            int code = PyBridge.start(home.getAbsolutePath(), script.getAbsolutePath(),
-                    log.getAbsolutePath(), nativeLibs, data.getAbsolutePath());
-            diag("boot: PyBridge.start returned " + code);
-            if (code != 0) {
-                fail("التشغيل فشل (كود " + code + ")", PyBridge.lastError());
-                return;
-            }
+            final String homePath = home.getAbsolutePath();
+            final String scriptPath = script.getAbsolutePath();
+            final String logPath = log.getAbsolutePath();
+            final String dataPath = data.getAbsolutePath();
+            // On its own thread, and the boot thread never waits for it. A call
+            // into the interpreter can block for as long as Python keeps running -
+            // that is what left the screen on "بشغّل الوكيل…" forever while the
+            // server was in fact answering on loopback. Whether the app is ready is
+            // decided by the health check below, not by this call returning.
+            Thread python = new Thread(() -> {
+                try {
+                    bridgeResult[0] = PyBridge.start(homePath, scriptPath, logPath,
+                            nativeLibs, dataPath);
+                    diag("boot: PyBridge.start returned " + bridgeResult[0]);
+                    if (bridgeResult[0] != 0) {
+                        diag("boot: PyBridge.lastError = " + PyBridge.lastError());
+                    }
+                } catch (Throwable problem) {
+                    bridgeResult[0] = -1;
+                    diag("boot: PyBridge.start threw " + problem);
+                }
+            }, "python-bridge");
+            python.start();
+            say("بشغّل بايثون…");
         } catch (Throwable problem) {
             diag("boot: threw " + problem);
             fail("فشل التحضير", String.valueOf(problem));
             return;
         }
 
-        for (int attempt = 0; attempt < 240; attempt++) {
+        long waitStarted = System.currentTimeMillis();
+        for (int attempt = 0; attempt < 180; attempt++) {
             if (healthy()) {
                 openApp();
                 return;
             }
+            // A number that moves says "still working"; a still screen says
+            // "broken" even when it is not.
+            if (attempt % 6 == 0) {
+                long seconds = (System.currentTimeMillis() - waitStarted) / 1000;
+                say("بستنى السيرفر… " + seconds + " ثانية");
+            }
             sleep(500);
         }
         diag("boot: the server never answered on 127.0.0.1:" + PORT);
-        fail("الوكيل ماردّش على 127.0.0.1:" + PORT, "");
+        String detail = "";
+        if (bridgeResult[0] != Integer.MIN_VALUE && bridgeResult[0] != 0) {
+            detail = PyBridge.lastError();
+        }
+        fail("الوكيل ماردّش على 127.0.0.1:" + PORT + " بعد ٩٠ ثانية", detail);
     }
 
     private boolean healthy() {

@@ -283,7 +283,24 @@ def main() -> int:
 
     _log(f"serving on http://127.0.0.1:{PORT} with model {state['model'] or 'none'}")
     print(f"YOUSSEF AI phone backend on http://127.0.0.1:{PORT} (model: {state['model'] or 'none'})", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+
+    # The server runs on its own thread and this function returns. It used to call
+    # uvicorn.run() directly, which never returns while serving: the JNI call back
+    # into Java never came back, so the app sat on "بشغّل الوكيل…" forever with a
+    # server that was in fact answering on loopback. The thread is not a daemon,
+    # so the process stays alive after this returns.
+    config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
+    server = uvicorn.Server(config)
+    server_thread = threading.Thread(target=server.run, name="phone-server", daemon=False)
+    server_thread.start()
+
+    deadline = time.time() + 30
+    while time.time() < deadline and not getattr(server, "started", False):
+        time.sleep(0.05)
+    if getattr(server, "started", False):
+        _log("server thread is listening; handing control back to the app")
+    else:
+        _log("server thread has not reported started yet; the app will keep waiting")
     return 0
 
 
