@@ -2,6 +2,9 @@ package com.youssefai.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -26,6 +29,11 @@ import android.speech.tts.UtteranceProgressListener;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.animation.Animation;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.AnimationSet;
+import android.view.animation.ScaleAnimation;
+import android.view.animation.TranslateAnimation;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
@@ -34,6 +42,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -81,6 +90,8 @@ public class MainActivity extends Activity {
     private MediaRecorder recorder;
     private File recordFile;
     private TextView voiceStatus;
+    private TextView voiceState;
+    private TextView voiceCircle;
     private TextView voiceTranscript;
     private Button voiceTalkButton;
     private Button voiceRecordButton;
@@ -169,6 +180,15 @@ public class MainActivity extends Activity {
         TextView title = text("  YOUSSEF AI", 20, WHITE, true);
         header.addView(title, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button conversations = greenButton("المحادثات");
+        conversations.setOnClickListener(v -> showConversations());
+        header.addView(conversations);
+        Button newChat = greenButton("جديدة");
+        newChat.setOnClickListener(v -> {
+            Store.setConversationId(this, 0);
+            showChat();
+        });
+        header.addView(newChat);
         Button settings = greenButton("الإعدادات");
         settings.setOnClickListener(v -> showSettings());
         header.addView(settings);
@@ -181,7 +201,7 @@ public class MainActivity extends Activity {
         root.addView(chatScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
-        typing = text("", 14, MUTED, false);
+        typing = text("المحادثة بتتحفظ تلقائيًا، مفيش زر حفظ.", 13, MUTED, false);
         typing.setPadding(dp(18), 0, dp(18), dp(4));
         root.addView(typing);
 
@@ -197,7 +217,17 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(10), dp(8), dp(10), dp(12));
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        GradientDrawable composerBg = new GradientDrawable();
+        composerBg.setColor(CARD);
+        composerBg.setCornerRadius(dp(30));
+        composerBg.setStroke(dp(1), Color.rgb(48, 52, 48));
+        bar.setBackground(composerBg);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        barParams.setMargins(dp(12), dp(6), dp(12), dp(14));
+        bar.setLayoutParams(barParams);
         Button attach = new Button(this);
         attach.setText("⋮");
         attach.setTextColor(WHITE);
@@ -207,7 +237,10 @@ public class MainActivity extends Activity {
         attach.setContentDescription("ارفع صورة أو ملف أو فيديو");
         attach.setOnClickListener(v -> pickAttachment());
         bar.addView(attach, new LinearLayout.LayoutParams(dp(52), dp(52)));
-        Button mic = greenButton("🎙");
+        Button mic = new Button(this);
+        mic.setText("🎙");
+        mic.setTextColor(WHITE);
+        mic.setBackgroundColor(Color.TRANSPARENT);
         mic.setContentDescription("محادثة صوتية وتسجيل ريكورد");
         mic.setTextSize(20);
         mic.setOnClickListener(v -> showVoice());
@@ -216,6 +249,7 @@ public class MainActivity extends Activity {
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         chatInput.setSingleLine(false);
         chatInput.setMaxLines(4);
+        chatInput.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1);
         inputParams.setMargins(dp(6), 0, dp(6), 0);
@@ -235,8 +269,106 @@ public class MainActivity extends Activity {
         root.addView(bar);
 
         setContentView(root);
-        addBubble("أهلًا " + Store.name(this) + "! أنا YOUSSEF AI. "
-                + "اسألني أي حاجة، أو قولي أعملك لعبة أو فيديو أو تطبيق.", false);
+        animateScreen(root);
+        long savedConversation = Store.conversationId(this);
+        if (savedConversation > 0) {
+            loadConversationMessages(savedConversation);
+        } else {
+            addBubble("أهلًا " + Store.name(this) + "! أنا YOUSSEF AI. "
+                    + "اسألني أي حاجة، أو قولي أعملك لعبة أو فيديو أو تطبيق.", false);
+        }
+    }
+
+    // ------------------------------------------- saved conversations (auto)
+    private void showConversations() {
+        voiceMode = false;
+        LinearLayout root = column();
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(20), dp(28), dp(20), dp(20));
+        root.addView(text("المحادثات السابقة", 26, WHITE, true));
+        root.addView(text("كل محادثة بتتحفظ تلقائيًا على السيرفر. دوس على أي محادثة عشان تفتحها وتكمل من مكان ما وقفت.", 15, MUTED, false));
+        Button fresh = greenButton("＋ محادثة جديدة");
+        fresh.setOnClickListener(v -> {
+            Store.setConversationId(this, 0);
+            showChat();
+        });
+        root.addView(fresh, match());
+        LinearLayout list = column();
+        root.addView(list, match());
+        TextView loading = text("بجيب محادثاتك…", 16, MUTED, false);
+        list.addView(loading);
+        Button back = greenButton("ارجع للشات");
+        back.setOnClickListener(v -> showChat());
+        root.addView(back, match());
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root);
+        setContentView(scroll);
+        animateScreen(scroll);
+        new Thread(() -> {
+            try {
+                JSONArray rows = Api.getArray(SERVER, "/api/conversations",
+                        "Bearer " + Store.session(this));
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    if (rows.length() == 0) {
+                        list.addView(text("لسه مفيش محادثات محفوظة. ابدأ محادثة جديدة وهتتحفظ لوحدها.", 16, MUTED, false));
+                        return;
+                    }
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.optJSONObject(i);
+                        if (row == null) continue;
+                        long id = row.optLong("id", 0);
+                        String title = row.optString("title", "محادثة");
+                        if (title.trim().isEmpty()) title = "محادثة";
+                        String when = row.optString("last_at", "");
+                        Button item = greenButton(title + (when.isEmpty() ? "" : "\n" + when));
+                        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                        item.setOnClickListener(v -> {
+                            Store.setConversationId(this, id);
+                            showChat();
+                        });
+                        list.addView(item, match());
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(text("معرفناش نجيب المحادثات: " + e.getMessage(), 16, MUTED, false));
+                });
+            }
+        }).start();
+    }
+
+    private void loadConversationMessages(long conversationId) {
+        typing.setText("بفتح محادثتك المحفوظة…");
+        new Thread(() -> {
+            try {
+                JSONArray rows = Api.getArray(SERVER,
+                        "/api/conversations/" + conversationId,
+                        "Bearer " + Store.session(this));
+                runOnUiThread(() -> {
+                    typing.setText("المحادثة بتتحفظ تلقائيًا، مفيش زر حفظ.");
+                    if (rows.length() == 0) {
+                        addBubble("أهلًا " + Store.name(this) + "! كمّل من هنا.", false);
+                        return;
+                    }
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.optJSONObject(i);
+                        if (row == null) continue;
+                        String content = row.optString("content", "");
+                        if (!content.isEmpty()) {
+                            addBubble(content, "user".equals(row.optString("role", "")));
+                        }
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    typing.setText("");
+                    addBubble("معرفناش نفتح المحادثة المحفوظة: " + e.getMessage(), false);
+                });
+            }
+        }).start();
     }
 
     private void sendMessage() {
@@ -480,16 +612,26 @@ public class MainActivity extends Activity {
     private void addBubble(String value, boolean mine) {
         TextView bubble = text(value, 16, mine ? Color.BLACK : WHITE, false);
         bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(mine ? GREEN : CARD);
-        bg.setCornerRadius(dp(16));
-        bubble.setBackground(bg);
+        if (mine) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(GREEN);
+            bg.setCornerRadius(dp(22));
+            bubble.setBackground(bg);
+        } else {
+            bubble.setBackgroundColor(Color.TRANSPARENT);
+            bubble.setPadding(dp(6), dp(10), dp(6), dp(10));
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         params.gravity = mine ? Gravity.START : Gravity.END;
         params.setMargins(dp(4), dp(5), dp(4), dp(5));
         messages.addView(bubble, params);
+        AnimationSet enter = new AnimationSet(true);
+        enter.addAnimation(new AlphaAnimation(0f, 1f));
+        enter.addAnimation(new TranslateAnimation(0, 0, dp(14), 0));
+        enter.setDuration(260);
+        bubble.startAnimation(enter);
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
     }
 
@@ -499,14 +641,27 @@ public class MainActivity extends Activity {
         LinearLayout root = column();
         root.setBackgroundColor(BG);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(24), dp(36), dp(24), dp(24));
+        root.setPadding(dp(24), dp(30), dp(24), dp(24));
 
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.mipmap.ic_launcher);
-        root.addView(icon, new LinearLayout.LayoutParams(dp(96), dp(96)));
-        root.addView(text("محادثة صوتية", 26, WHITE, true));
-        voiceStatus = text("دوس «اتكلم» وقول اللي عايزه، أو سجل ريكورد وابعه.",
-                17, MUTED, false);
+        root.addView(text("YOUSSEF AI لايف", 26, WHITE, true));
+
+        // One simple pulsing circle, like a live voice call.
+        voiceCircle = text("YE.", 44, Color.BLACK, true);
+        voiceCircle.setGravity(Gravity.CENTER);
+        GradientDrawable circleBg = new GradientDrawable();
+        circleBg.setShape(GradientDrawable.OVAL);
+        circleBg.setColor(GREEN);
+        voiceCircle.setBackground(circleBg);
+        LinearLayout.LayoutParams circleParams =
+                new LinearLayout.LayoutParams(dp(190), dp(190));
+        circleParams.setMargins(0, dp(28), 0, dp(18));
+        root.addView(voiceCircle, circleParams);
+        pulseVoiceCircle(1400);
+
+        voiceState = text("جاهز", 24, WHITE, true);
+        voiceState.setGravity(Gravity.CENTER);
+        root.addView(voiceState, match());
+        voiceStatus = text("اتكلم على طول، أنا سامعك.", 17, MUTED, false);
         voiceStatus.setGravity(Gravity.CENTER);
         root.addView(voiceStatus, match());
         voiceTranscript = text("", 18, WHITE, false);
@@ -523,13 +678,6 @@ public class MainActivity extends Activity {
         });
         root.addView(voiceTalkButton, match());
 
-        voiceRecordButton = greenButton("⏺ سجل ريكورد");
-        voiceRecordButton.setOnClickListener(v -> {
-            if (recording) stopRecordingAndSend();
-            else ensureMicPermission("record");
-        });
-        root.addView(voiceRecordButton, match());
-
         voiceMuteButton = greenButton(muted ? "🔊 شغل صوت الرد" : "🔇 اكتم صوت الرد");
         voiceMuteButton.setOnClickListener(v -> {
             muted = !muted;
@@ -540,24 +688,53 @@ public class MainActivity extends Activity {
         });
         root.addView(voiceMuteButton, match());
 
-        Button stop = greenButton("⏹ وقف");
-        stop.setOnClickListener(v -> stopVoice());
-        root.addView(stop, match());
+        voiceRecordButton = greenButton("⏺ سجل ريكورد");
+        voiceRecordButton.setOnClickListener(v -> {
+            if (recording) stopRecordingAndSend();
+            else ensureMicPermission("record");
+        });
+        root.addView(voiceRecordButton, match());
 
-        Button back = greenButton("ارجع للشات");
-        back.setOnClickListener(v -> {
+        Button end = greenButton("إنهاء");
+        end.setOnClickListener(v -> {
             stopVoice();
             voiceMode = false;
             showChat();
         });
-        root.addView(back, match());
+        root.addView(end, match());
 
+        setContentView(root);
+        animateScreen(root);
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
                     + "تقدر تسجل ريكورد وتبعته، وهنحاول نفرغه على السيرفر.");
             voiceTalkButton.setEnabled(false);
+        } else {
+            // Opening live means start listening right away, after permission.
+            liveConversation = true;
+            ensureMicPermission("live");
         }
-        setContentView(root);
+    }
+
+    private void pulseVoiceCircle(long durationMs) {
+        if (voiceCircle == null) return;
+        voiceCircle.clearAnimation();
+        ScaleAnimation pulse = new ScaleAnimation(
+                1.0f, 1.08f, 1.0f, 1.08f,
+                Animation.RELATIVE_TO_SELF, 0.5f,
+                Animation.RELATIVE_TO_SELF, 0.5f);
+        pulse.setDuration(durationMs);
+        pulse.setRepeatCount(Animation.INFINITE);
+        pulse.setRepeatMode(Animation.REVERSE);
+        voiceCircle.startAnimation(pulse);
+    }
+
+    private void setVoiceState(String state) {
+        if (voiceState != null) voiceState.setText(state);
+        if ("بيسمع".equals(state)) pulseVoiceCircle(700);
+        else if ("بيفكر".equals(state)) pulseVoiceCircle(450);
+        else if ("بيتكلم".equals(state)) pulseVoiceCircle(900);
+        else pulseVoiceCircle(1400);
     }
 
     private void ensureMicPermission(String action) {
@@ -782,8 +959,20 @@ public class MainActivity extends Activity {
                 }
             });
             Bundle params = new Bundle();
-            tts.speak(value, TextToSpeech.QUEUE_FLUSH, params, "youssef-reply");
+            tts.speak(spokenArabic(value), TextToSpeech.QUEUE_FLUSH, params,
+                    "youssef-reply");
         });
+    }
+
+    /** Make written Arabic easier for an Egyptian TTS voice to say. */
+    private String spokenArabic(String value) {
+        String out = value == null ? "" : value;
+        out = out.replaceAll("```[\\s\\S]*?```", " ");
+        out = out.replaceAll("https?://\\S+", " ");
+        out = out.replaceAll("[#*_`>|~]", " ");
+        out = out.replace("YOUSSEF AI", "يوسف إيه آي");
+        out = out.replaceAll("\\s+", " ").trim();
+        return out;
     }
 
     private void maybeListenAgain() {
@@ -807,7 +996,19 @@ public class MainActivity extends Activity {
                 }
                 ttsReady = result != TextToSpeech.LANG_MISSING_DATA
                         && result != TextToSpeech.LANG_NOT_SUPPORTED;
-                tts.setSpeechRate(1.0f);
+                try {
+                    android.speech.tts.Voice best = null;
+                    for (android.speech.tts.Voice voice : tts.getVoices()) {
+                        Locale loc = voice.getLocale();
+                        if (loc != null && "ar".equals(loc.getLanguage())) {
+                            if ("EG".equals(loc.getCountry())) { best = voice; break; }
+                            if (best == null) best = voice;
+                        }
+                    }
+                    if (best != null) tts.setVoice(best);
+                } catch (Exception ignored) {}
+                tts.setSpeechRate(0.96f);
+                tts.setPitch(1.0f);
             }
             runOnUiThread(ready);
         });
@@ -841,6 +1042,12 @@ public class MainActivity extends Activity {
 
     private void setVoiceStatus(String value) {
         if (voiceStatus != null) voiceStatus.setText(value);
+        String v = value == null ? "" : value;
+        if (v.contains("سامعك") || v.contains("دورك")) setVoiceState("بيسمع");
+        else if (v.contains("بيفكر") || v.contains("بحول كلامك")
+                || v.contains("ببعت الريكورد")) setVoiceState("بيفكر");
+        else if (v.contains("بيرد")) setVoiceState("بيتكلم");
+        else if (voiceMode) setVoiceState("جاهز");
     }
 
     @Override protected void onPause() {
@@ -947,9 +1154,64 @@ public class MainActivity extends Activity {
         root.addView(text("اختياري: اقرن تليفونك عشان YOUSSEF AI يفتح تطبيقات "
                 + "ويكتب بإذنك. تقدر توقفه أو تلغي الإقران في أي وقت، "
                 + "وإرسال أي رسالة محتاج تأكيدك الأول.", 15, MUTED, false));
-        EditText code = input("رمز الإقران (6 أرقام من موقع YOUSSEF AI)",
+        Button createPairing = greenButton("إنشاء رمز إقران");
+        root.addView(createPairing, match());
+        TextView pairingCode = text("", 42, GREEN, true);
+        pairingCode.setGravity(Gravity.CENTER);
+        pairingCode.setVisibility(View.GONE);
+        root.addView(pairingCode, match());
+        TextView pairingExpiry = text("", 15, MUTED, false);
+        pairingExpiry.setGravity(Gravity.CENTER);
+        pairingExpiry.setVisibility(View.GONE);
+        root.addView(pairingExpiry, match());
+        Button copyPairing = greenButton("نسخ الرمز");
+        copyPairing.setVisibility(View.GONE);
+        root.addView(copyPairing, match());
+        EditText code = input("رمز الإقران (6 أرقام)",
                 InputType.TYPE_CLASS_NUMBER);
         root.addView(code, match());
+        final String[] createdPairingCode = {""};
+        createPairing.setOnClickListener(v -> {
+            createPairing.setEnabled(false);
+            createPairing.setText("بيتعمل الرمز…");
+            new Thread(() -> {
+                try {
+                    JSONObject reply = Api.post(SERVER, "/api/phone/pairing",
+                            new JSONObject(), "Bearer " + Store.session(this));
+                    String created = reply.getString("code");
+                    int expires = reply.optInt("expires_in_seconds", 600);
+                    runOnUiThread(() -> {
+                        createdPairingCode[0] = created;
+                        pairingCode.setText(created);
+                        pairingCode.setVisibility(View.VISIBLE);
+                        pairingExpiry.setText("الرمز صالح لمدة "
+                                + Math.max(1, expires / 60) + " دقايق");
+                        pairingExpiry.setVisibility(View.VISIBLE);
+                        copyPairing.setVisibility(View.VISIBLE);
+                        code.setText(created);
+                        createPairing.setEnabled(true);
+                        createPairing.setText("إنشاء رمز إقران جديد");
+                        toast("الرمز جاهز، دوس اقرن التليفون");
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        createPairing.setEnabled(true);
+                        createPairing.setText("إنشاء رمز إقران");
+                        toast("ما اتعملش الرمز: " + e.getMessage());
+                    });
+                }
+            }).start();
+        });
+        copyPairing.setOnClickListener(v -> {
+            if (createdPairingCode[0].isEmpty()) return;
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                        "YOUSSEF AI pairing code", createdPairingCode[0]));
+                toast("الرمز اتنسخ");
+            }
+        });
         TextView status = text("", 15, MUTED, false);
 
         Button pair = greenButton("اقرن التليفون");
@@ -1010,6 +1272,14 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         refreshSettings(status);
+    }
+
+    private void animateScreen(View root) {
+        AnimationSet enter = new AnimationSet(true);
+        enter.addAnimation(new AlphaAnimation(0f, 1f));
+        enter.addAnimation(new TranslateAnimation(0, 0, dp(18), 0));
+        enter.setDuration(300);
+        root.startAnimation(enter);
     }
 
     private void refreshSettings(TextView status) {

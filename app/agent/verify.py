@@ -38,7 +38,7 @@ def verify_result(tool: str, args: dict, output) -> tuple[bool, str]:
             return _verify_media_info(output)
         if tool == "chart_svg":
             return _verify_chart(args, output)
-        if tool in ("video_slideshow", "video_generate"):
+        if tool in ("video_slideshow", "video_generate", "text_video"):
             return _verify_video(args, output)
         if tool == "device_status":
             return _verify_device_status(output)
