@@ -28,6 +28,18 @@ ENV AUTH_MODE=public \
     HOST=0.0.0.0 \
     DATABASE_PATH=/data/youssef_ai.db \
     WORKSPACE_DIR=/data/workspace \
+    AUDIT_ANCHOR_PATH=/data/audit_anchor.jsonl \
+    PROVIDER_SETTINGS_PATH=/data/provider_settings.json \
+    PROVIDER_KEYS_PATH=/data/provider_keys.json \
+    ALLOW_REGISTRATION=1 \
+    USER_DAILY_TASK_LIMIT=20 \
+    MAX_CONCURRENT_TOOL_RUNS=1 \
+    WORKER_POLL_MS=1000 \
+    EPHEMERAL_FS=0 \
+    SUPABASE_SNAPSHOT_ENABLED=1 \
+    SUPABASE_SNAPSHOT_INTERVAL_SECONDS=60 \
+    AI_PROVIDER=auto \
+    OLLAMA_ENABLED=0 \
     YOUSSEF_RUNTIME=server
 
 EXPOSE 8000

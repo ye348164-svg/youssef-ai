@@ -1,0 +1,16 @@
+# YOUSSEF AI on Railway Free — no card required.
+# Brain (Agent) runs here; durable user data also lives on Supabase.
+# Free limits, honestly: $5 usage/month, 0.5GB RAM, sleeps after
+# 5-10 min idle, 0.5GB volume. Attach the volume at /data in the
+# Railway dashboard (volumes cannot be declared in this file).
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "python run.py --host 0.0.0.0 --port $PORT"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 300
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+numReplicas = 1
