@@ -262,6 +262,22 @@ def users_register(body: UserInput):
         raise HTTPException(400, str(exc))
 
 
+class GuestInput(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    age: int = Field(ge=5, le=120)
+
+
+@app.post("/api/users/guest")
+def users_guest(body: GuestInput):
+    """Android first launch: name + age -> guest account + session token."""
+    from . import users as users_store
+
+    try:
+        return users_store.guest(body.name, body.age)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.post("/api/users/login")
 def users_login(body: UserInput):
     from . import users as users_store

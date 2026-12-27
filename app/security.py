@@ -294,7 +294,7 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
         if config.AUTH_MODE == "public":
             path = request.url.path
             open_public = ("/", "/api/health", "/static",
-                           "/api/users/register", "/api/users/login")
+                           "/api/users/register", "/api/users/login", "/api/users/guest")
             if any(path == p or path.startswith(p + "/") for p in open_public):
                 return await call_next(request)
             from .users import user_from_request

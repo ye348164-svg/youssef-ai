@@ -99,7 +99,7 @@ def resolve_token(token: str | None) -> dict | None:
     digest = hashlib.sha256(token.encode()).hexdigest()
     with connect() as c:
         row = c.execute(
-            "SELECT u.id, u.username FROM user_sessions s JOIN users u ON u.id=s.user_id "
+            "SELECT u.id, u.username, u.display_name, u.age FROM user_sessions s JOIN users u ON u.id=s.user_id "
             "WHERE s.token_hash=? AND s.expires_at>?",
             (digest, int(time.time())),
         ).fetchone()
@@ -139,3 +139,30 @@ def tasks_today(user_id: int) -> int:
             (user_id,),
         ).fetchone()
     return int(row["n"])
+
+
+def guest(display_name: str, age: int) -> dict:
+    """Create a guest account from a name + age (Android first launch).
+
+    The username and password are random and never shown; the session token
+    is the only credential the phone keeps. Same isolation as any account.
+    """
+    name = " ".join((display_name or "").split())[:60]
+    if len(name) < 2:
+        raise ValueError("اكتب اسمك الأول")
+    if not isinstance(age, int) or age < 5 or age > 120:
+        raise ValueError("اكتب سن صحيح")
+    if not config.ALLOW_REGISTRATION:
+        raise ValueError("registration is closed on this server")
+    username = "guest_" + secrets.token_hex(6)
+    salt = secrets.token_bytes(16)
+    with connect() as c:
+        cur = c.execute(
+            "INSERT INTO users(username, password_hash, salt, display_name, age)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (username, _hash_password(secrets.token_urlsafe(32), salt),
+             salt.hex(), name, age),
+        )
+        user_id = cur.lastrowid
+    return {"id": user_id, "username": username, "display_name": name,
+            "age": age, "guest": True, "token": _issue_session(user_id)}
