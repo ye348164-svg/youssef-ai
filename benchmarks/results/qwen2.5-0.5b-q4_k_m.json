@@ -1,0 +1,302 @@
+{
+  "summary": {
+    "model": "qwen2.5-0.5b-instruct-q4_k_m",
+    "engine": "llama.cpp llama-server",
+    "limit": 5,
+    "n_predict": 260,
+    "requests": 12,
+    "grammar_bytes": 2787,
+    "grammar_rules": 32,
+    "totals": {
+      "unconstrained": {
+        "accepted": 9,
+        "refused": 3,
+        "seconds": 197.2
+      },
+      "grammar": {
+        "accepted": 12,
+        "refused": 0,
+        "seconds": 188.5
+      }
+    }
+  },
+  "grammar": "ws ::= [ \\t\\n\\r]*\nstring ::= \"\\\"\" string-char* \"\\\"\"\nstring-char ::= [^\"\\\\\\x00-\\x1f] | \"\\\\\" string-escape\nstring-escape ::= [\"\\\\/bfnrt] | \"u\" hex hex hex hex\nhex ::= [0-9a-fA-F]\ninteger ::= \"-\"? integer-body\ninteger-body ::= \"0\" | [1-9] [0-9]*\nnumber ::= integer ( \".\" [0-9]+ )? ( [eE] [-+]? [0-9]+ )?\nboolean ::= \"true\" | \"false\"\nnull ::= \"null\"\nany-value ::= object | array | string | number | boolean | null\narray ::= \"[\" ws ( any-value ( ws \",\" ws any-value )* )? ws \"]\"\nobject ::= \"{\" ws ( member ( ws \",\" ws member )* )? ws \"}\"\nmember ::= string ws \":\" ws any-value\nanswer-step ::= \"\\\"action\\\"\" ws \":\" ws \"\\\"answer\\\"\" ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )?\nargs-calculator ::= \"{\" ws \"\\\"expression\\\"\" ws \":\" ws string ws \"}\"\nargs-shell-run ::= \"{\" ws \"\\\"command\\\"\" ws \":\" ws string ws \"}\" | \"{\" ws \"\\\"command\\\"\" ws \":\" ws string ws \",\" ws \"\\\"timeout_seconds\\\"\" ws \":\" ws integer ws \"}\"\nargs-workspace-list-path-head ::= [^\"\\\\\\x00-\\x1f ./\\\\]\nargs-workspace-list-path-tail ::= [^\"\\\\\\x00-\\x1f]\nargs-workspace-list-path-path ::= \"\\\"\" args-workspace-list-path-head args-workspace-list-path-tail* \"\\\"\"\nargs-workspace-list ::= \"{\" ws \"}\" | \"{\" ws \"\\\"path\\\"\" ws \":\" ws args-workspace-list-path-path ws \"}\"\nargs-workspace-read ::= \"{\" ws \"\\\"path\\\"\" ws \":\" ws string ws \"}\"\nargs-workspace-write ::= \"{\" ws \"\\\"path\\\"\" ws \":\" ws string ws \",\" ws \"\\\"content\\\"\" ws \":\" ws string ws \"}\" | \"{\" ws \"\\\"path\\\"\" ws \":\" ws string ws \",\" ws \"\\\"content\\\"\" ws \":\" ws string ws \",\" ws \"\\\"overwrite\\\"\" ws \":\" ws boolean ws \"}\"\nstep-body ::= answer-step | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"calculator\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-calculator ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"shell_run\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-shell-run ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"workspace_list\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-workspace-list ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"workspace_read\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-workspace-read ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"workspace_write\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-workspace-write ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )?\nstep ::= \"{\" ws step-body ws \"}\"\nsteps-1 ::= step\nsteps-2 ::= steps-1 ws \",\" ws step\nsteps-3 ::= steps-2 ws \",\" ws step\nsteps-4 ::= steps-3 ws \",\" ws step\nsteps-5 ::= steps-4 ws \",\" ws step\nplan ::= \"{\" ws \"\\\"steps\\\"\" ws \":\" ws \"[\" ws ( steps-5 | steps-4 | steps-3 | steps-2 | steps-1 ) ws \"]\" ws \"}\"\nroot ::= plan\n",
+  "rows": [
+    {
+      "request": "احسب 12*8",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.31,
+      "stop_type": "eos",
+      "prompt_tokens": 1188,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"12*8\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "احسب 12*8",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.22,
+      "stop_type": "eos",
+      "prompt_tokens": 1188,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"12*8\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "calculate (35+7)*3",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.21,
+      "stop_type": "eos",
+      "prompt_tokens": 1189,
+      "reply_tokens": 60,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"35+7*3\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "calculate (35+7)*3",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 15.9,
+      "stop_type": "eos",
+      "prompt_tokens": 1189,
+      "reply_tokens": 60,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"35+7*3\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اعرض ملفات مساحة العمل",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 16.6,
+      "stop_type": "eos",
+      "prompt_tokens": 1189,
+      "reply_tokens": 54,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {}, \"description\": \"اعرض ملفات مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "اعرض ملفات مساحة العمل",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 21.54,
+      "stop_type": "eos",
+      "prompt_tokens": 1189,
+      "reply_tokens": 54,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {}, \"description\": \"اعرض ملفات مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "list the files in the workspace",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 24.51,
+      "stop_type": "eos",
+      "prompt_tokens": 1187,
+      "reply_tokens": 59,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {}, \"description\": \"اعرض محتويات مجلد في مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "list the files in the workspace",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 18.25,
+      "stop_type": "eos",
+      "prompt_tokens": 1187,
+      "reply_tokens": 59,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {}, \"description\": \"اعرض محتويات مجلد في مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اقرا الملف notes.txt",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 12.73,
+      "stop_type": "eos",
+      "prompt_tokens": 1187,
+      "reply_tokens": 39,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"notes.txt\"}, \"description\": \"اقرب الملف notes.txt\"}]}"
+    },
+    {
+      "request": "اقرا الملف notes.txt",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 15.86,
+      "stop_type": "eos",
+      "prompt_tokens": 1187,
+      "reply_tokens": 39,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"notes.txt\"}, \"description\": \"اقرب الملف notes.txt\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "read the file todo.md and tell me what is in it",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.84,
+      "stop_type": "eos",
+      "prompt_tokens": 1193,
+      "reply_tokens": 56,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"todo.md\"}, \"description\": \"اكتب الملف\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "read the file todo.md and tell me what is in it",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.69,
+      "stop_type": "eos",
+      "prompt_tokens": 1193,
+      "reply_tokens": 56,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"todo.md\"}, \"description\": \"اكتب الملف\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اكتب في note.txt: مرحبا يا يوسف",
+      "mode": "unconstrained",
+      "accepted": false,
+      "reason": "the model did not return JSON",
+      "seconds": 13.35,
+      "stop_type": "eos",
+      "prompt_tokens": 1192,
+      "reply_tokens": 48,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"note.txt\", \"content\": \"مرحبا يا يوسف\", \"description\": \"اكتب الملف\"}]}]"
+    },
+    {
+      "request": "اكتب في note.txt: مرحبا يا يوسف",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.66,
+      "stop_type": "eos",
+      "prompt_tokens": 1192,
+      "reply_tokens": 52,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"note.txt\", \"content\": \"مرحبا يا يوسف\", \"overwrite\": false}, \"description\": \"اكتب الملف\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "write a file called plan.txt containing the word ready",
+      "mode": "unconstrained",
+      "accepted": false,
+      "reason": "the model did not return JSON",
+      "seconds": 13.06,
+      "stop_type": "eos",
+      "prompt_tokens": 1191,
+      "reply_tokens": 44,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"plan.txt\", \"content\": \" ready\", \"description\": \"اكتب الملف\"}]}]"
+    },
+    {
+      "request": "write a file called plan.txt containing the word ready",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.48,
+      "stop_type": "eos",
+      "prompt_tokens": 1191,
+      "reply_tokens": 49,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"plan.txt\", \"content\": \" ready\", \"overwrite\": false}, \"description\": \"اكتب الملف\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "ايه الفرق بين القسمة والطرح؟",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.93,
+      "stop_type": "eos",
+      "prompt_tokens": 1192,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"12/8\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "ايه الفرق بين القسمة والطرح؟",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.98,
+      "stop_type": "eos",
+      "prompt_tokens": 1192,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"12/8\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "what is the capital of Egypt?",
+      "mode": "unconstrained",
+      "accepted": false,
+      "reason": "the model did not return JSON",
+      "seconds": 26.68,
+      "stop_type": "limit",
+      "prompt_tokens": 1188,
+      "reply_tokens": 260,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"curl -s 'https://www.wikipedia.org/wiki/Egypt'\"}, \"description\": \"انقر على هذا الرابط لرؤية محتوى Wikipedia للقاهرة\"}]}\n\n{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"echo 'القاهرة هي الاسم الحقيقي للقاهرة'\"}, \"description\": \"انقر على هذا الرابط لرؤية محتوى Wikipedia للقاهرة\"}]}\n\n{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"echo 'القاهرة هي الاسم الحقيقي للقاهرة' | tr 'é' 'e'\", \"description\": \"انقر على هذا الرابط لرؤية محتوى Wikipedia للقاهرة\"}]}\n\n{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"echo 'القاهرة هي الاسم الحقيقي للقاهرة' | tr 'é' 'e'\", \"description\": \"انقر على هذا الرابط لرؤية محتوى Wikipedia للقاهرة\"}]}\n\n{\"steps\": [{\"action\": \"tool\", \""
+    },
+    {
+      "request": "what is the capital of Egypt?",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.15,
+      "stop_type": "eos",
+      "prompt_tokens": 1188,
+      "reply_tokens": 60,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"curl -s 'https://www.wikipedia.org/wiki/Egypt'\"}, \"description\": \"انقر على هذا الرابط لرؤية محتوى Wikipedia للقاهرة\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اقرا notes.txt وبعدين اكتب في summary.txt أول سطر منه",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 18.37,
+      "stop_type": "eos",
+      "prompt_tokens": 1197,
+      "reply_tokens": 126,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"notes.txt\"}, \"description\": \"اكتب الملف notes.txt\"}, {\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"tac notes.txt\"}, \"description\": \"اكتب أول سطر من الملف notes.txt\"}, {\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"summary.txt\", \"content\": \"مرحبا\", \"overwrite\": false}, \"description\": \"اكتب الملف summary.txt\"}]}"
+    },
+    {
+      "request": "اقرا notes.txt وبعدين اكتب في summary.txt أول سطر منه",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 18.28,
+      "stop_type": "eos",
+      "prompt_tokens": 1197,
+      "reply_tokens": 126,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"notes.txt\"}, \"description\": \"اكتب الملف notes.txt\"}, {\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"tac notes.txt\"}, \"description\": \"اكتب أول سطر من الملف notes.txt\"}, {\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"summary.txt\", \"content\": \"مرحبا\", \"overwrite\": false}, \"description\": \"اكتب الملف summary.txt\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "احسب عدد الملفات اللي في مساحة العمل",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.6,
+      "stop_type": "eos",
+      "prompt_tokens": 1193,
+      "reply_tokens": 65,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {\"path\": \"FILE_NAME_FROM_THE_REQUEST\"}, \"description\": \"اعرض محتويات مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "احسب عدد الملفات اللي في مساحة العمل",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.5,
+      "stop_type": "eos",
+      "prompt_tokens": 1193,
+      "reply_tokens": 65,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {\"path\": \"FILE_NAME_FROM_THE_REQUEST\"}, \"description\": \"اعرض محتويات مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    }
+  ]
+}
