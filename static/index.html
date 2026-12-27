@@ -323,6 +323,8 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
         <form class="composer" id="composer">
           <textarea id="prompt" rows="1" placeholder="اكتب رسالتك…" aria-label="رسالتك"></textarea>
           <button class="mic" id="mic" type="button" aria-label="تحدث" title="تحدث">🎙</button>
+          <button class="mic" id="voice-upload" type="button" aria-label="ارفع ملف صوتي" title="ارفع ملف صوتي">📎</button>
+          <input id="voice-file" type="file" accept="audio/*" hidden>
           <button class="mic" id="read-toggle" type="button" aria-label="قراءة الردود" title="قراءة الردود">🔊</button>
           <button class="send" id="send" type="submit" aria-label="إرسال">➤</button>
         </form>
@@ -1969,7 +1971,52 @@ if ($('audit-day')){
     // server voice provider. If the server has no voice provider, the
     // note says so plainly instead of a silent button.
     let recorder = null, chunks = [], readingWeb = false, lastSpokenWeb = '';
+    // Free browser voice first: Web Speech recognition (ar-EG) where the
+    // browser supports it (Chrome/Edge; not everywhere), speechSynthesis
+    // for replies. Server voice stays as the fallback, and the note says
+    // plainly when neither exists on this device.
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognizer = null;
+    const submitText = (text) => {
+      const prompt = document.getElementById('prompt');
+      if (prompt && text) { prompt.value = text; document.getElementById('composer').requestSubmit(); }
+    };
+    const uploadBtn = document.getElementById('voice-upload');
+    const fileInput = document.getElementById('voice-file');
+    if (uploadBtn && fileInput) {
+      uploadBtn.onclick = () => fileInput.click();
+      fileInput.onchange = async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        setNote('بحوّل الملف الصوتي لنص…');
+        const form = new FormData(); form.append('file', file, file.name);
+        try {
+          const res = await fetch('/api/voice/transcribe', {method: 'POST', body: form});
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) { setNote(data.detail || 'تحويل الصوت مش مفعّل على السيرفر، والمتصفح ده مش بيدعم التعرف على الكلام.'); return; }
+          submitText(data.text); setNote('');
+        } catch (e) { setNote('معرفتش أوصل للسيرفر عشان أحوّل الصوت.'); }
+        fileInput.value = '';
+      };
+    }
+    if (!Recognition) setNote('المتصفح ده مش بيدعم التعرف على الكلام؛ التسجيل ورفع ملف صوتي لسه شغالين لو صوت السيرفر مفعّل.');
     mic.onclick = async () => {
+      if (Recognition) {
+        if (recognizer) { recognizer.stop(); recognizer = null; mic.classList.remove('listening'); return; }
+        recognizer = new Recognition();
+        recognizer.lang = 'ar-EG'; recognizer.interimResults = true;
+        recognizer.onresult = (ev) => {
+          let finalText = '';
+          for (const r of ev.results) if (r.isFinal) finalText += r[0].transcript;
+          if (finalText) { submitText(finalText.trim()); setNote(''); }
+        };
+        recognizer.onerror = (ev) => { mic.classList.remove('listening'); recognizer = null;
+          setNote(ev.error === 'not-allowed' ? 'المتصفح رفض إذن المايك.' : 'التعرف على الكلام وقف: ' + ev.error); };
+        recognizer.onend = () => { mic.classList.remove('listening'); recognizer = null; };
+        recognizer.start(); mic.classList.add('listening');
+        setNote('بتكلم بالعربي… دوس تاني عشان توقف.');
+        return;
+      }
       if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({audio: true});
@@ -2006,7 +2053,7 @@ if ($('audit-day')){
         readingWeb = !readingWeb;
         readToggle.textContent = readingWeb ? '🔊' : '🔇';
         readToggle.classList.toggle('off', !readingWeb);
-        setNote(readingWeb ? 'هقرا الردود بصوت من السيرفر لو مفعّل.' : '');
+        setNote(readingWeb ? 'هقرا الردود بصوت المتصفح بالعربي لو متاح، وإلا بصوت السيرفر.' : '');
       };
       const messagesEl = document.getElementById('messages');
       let timer = null;
@@ -2019,6 +2066,14 @@ if ($('audit-day')){
         const text = (clone.textContent || '').trim().slice(0, 2000);
         if (!text || text === lastSpokenWeb) return;
         lastSpokenWeb = text;
+        if (window.speechSynthesis) {
+          const utter = new SpeechSynthesisUtterance(text);
+          const arabic = speechSynthesis.getVoices().find(v => (v.lang || '').toLowerCase().startsWith('ar'));
+          if (arabic) { utter.voice = arabic; utter.lang = arabic.lang; }
+          else utter.lang = 'ar-EG';
+          speechSynthesis.cancel(); speechSynthesis.speak(utter);
+          return;
+        }
         try {
           const res = await fetch('/api/voice/speak', {method: 'POST',
             headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})});

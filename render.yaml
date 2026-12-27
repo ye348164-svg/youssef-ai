@@ -8,7 +8,7 @@ services:
     runtime: python
     plan: free
     region: frankfurt
-    branch: feature/mission-cycle-4
+    branch: feature/mission-cycle-5
     buildCommand: pip install --no-cache-dir -r requirements.txt
     startCommand: python run.py --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
@@ -62,15 +62,22 @@ services:
       - key: AUTH_SESSION_SECRET
         generateValue: true
       # Model provider (optional until a key exists; app says so honestly).
+      # Free intelligence (docs/free-providers.md): Groq first, OpenRouter
+      # free models as automatic fallback, Gemini third. Keys are set in
+      # the Render dashboard only; without a key the app says so plainly.
       - key: AI_PROVIDER
-        value: openai_compatible
+        value: auto
       - key: OLLAMA_ENABLED
         value: "0"
-      - key: CLOUD_BASE_URL
+      - key: GROQ_API_KEY
         sync: false
-      - key: CLOUD_API_KEY
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: OPENROUTER_API_KEY
         sync: false
-      - key: CLOUD_MODEL
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
+      - key: GEMINI_API_KEY
         sync: false
       - key: VOICE_PROVIDER
         sync: false

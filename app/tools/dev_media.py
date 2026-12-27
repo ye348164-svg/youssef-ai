@@ -136,8 +136,15 @@ def code_test(path: str = "", framework: str = "pytest", timeout_seconds: int = 
     summary = re.search(r"(\d+) failed", text)
     if summary:
         failed = int(summary.group(1))
+    # The fix loop needs the failures, not 64KB of output: pull the FAILED
+    # lines and the first error lines so the model can repair and re-run.
+    failures = [line.strip() for line in text.splitlines()
+                if line.startswith("FAILED") or "Error" in line or "assert" in line.lower()][:20]
     return {
         "framework": framework, "command": " ".join(argv),
+        "failures": failures,
+        "next_step": ("اقرأ failures، صلّح السبب، وشغّل code_test تاني لحد ما يعدي"
+                      if process.returncode else "الاختبارات عدّت"),
         "exit_code": process.returncode, "passed": passed, "failed": failed,
         "output": text, "output_bytes": total, "truncated": truncated,
         "duration_ms": int((time.monotonic() - started) * 1000),
@@ -191,8 +198,17 @@ def _scaffold_files(name: str, template: str) -> tuple[str, dict[str, str]]:
     slug = (name or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,60}", slug):
         raise ToolError("project name must be letters, digits, '-' or '_'")
+    if template == "android-game":
+        root = Path(__file__).resolve().parents[2] / "templates" / "android-game"
+        if not root.is_dir():
+            raise ToolError("android-game template is missing from this deployment")
+        files = {}
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                files[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
+        return slug, files
     if template not in _TEMPLATES:
-        raise ToolError(f"template must be one of {sorted(_TEMPLATES)}")
+        raise ToolError(f"template must be one of {sorted(_TEMPLATES) + ['android-game']}")
     return slug, {path: body.replace("{name}", slug)
                   for path, body in _TEMPLATES[template].items()}
 

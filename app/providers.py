@@ -74,16 +74,20 @@ OPENAI = "openai"
 ANTHROPIC = "anthropic"
 GEMINI = "gemini"
 OPENAI_COMPATIBLE = "openai_compatible"
+GROQ = "groq"
+OPENROUTER = "openrouter"
+# Providers that speak the OpenAI chat wire format.
+OPENAI_WIRE = (OPENAI, OPENAI_COMPATIBLE, GROQ, OPENROUTER)
 
 BUILTIN = "builtin"
 LOCAL = "local"
 CLOUD = "cloud"
 
 # The providers that need a key before they may be called at all.
-KEYED = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE)
+KEYED = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, GROQ, OPENROUTER)
 # The order an automatic choice prefers them in. Local is not in this list: the
 # on-device model is the fallback, not the first pick, when a key exists.
-AUTO_ORDER = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE)
+AUTO_ORDER = (GROQ, OPENROUTER, GEMINI, OPENAI, ANTHROPIC, OPENAI_COMPATIBLE)
 # The names that mean "the model on this machine".
 LOCAL_NAMES = (OLLAMA,)
 
@@ -116,6 +120,8 @@ SPECS: dict[str, Spec] = {
     OPENAI_COMPATIBLE: Spec(
         OPENAI_COMPATIBLE, CLOUD, {"chat": True, "stream": True, "planning": False}, "سيرفر متوافق مع OpenAI"
     ),
+    GROQ: Spec(GROQ, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True}, "Groq (مجاني)"),
+    OPENROUTER: Spec(OPENROUTER, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True}, "OpenRouter (موديلات مجانية)"),
 }
 
 # What a provider's own error body said, in words the user can act on. The keys
@@ -275,7 +281,10 @@ def chain() -> list[str]:
     elif chosen == provider_settings.AUTO:
         names = [name for name in AUTO_ORDER if is_configured(name)] + [OLLAMA]
     else:
-        names = [chosen, OLLAMA]
+        # Chosen first, then every other configured cloud provider (so a
+        # free provider that hit its daily cap falls back to the next free
+        # one), then the on-device model.
+        names = [chosen] + [n for n in AUTO_ORDER if n != chosen and is_configured(n)] + [OLLAMA]
     ordered: list[str] = []
     for name in names:
         if name in SPECS and name not in ordered and is_configured(name):
@@ -377,7 +386,7 @@ def _probe_target(name: str) -> tuple[str, dict]:
     """The cheapest request that proves a provider answers and the key works."""
     if name == OLLAMA:
         return f"{config.OLLAMA_BASE_URL}/api/tags", {}
-    if name in (OPENAI, OPENAI_COMPATIBLE):
+    if name in OPENAI_WIRE:
         return f"{base_url(name)}/models", {"Authorization": f"Bearer {keys.get_key(name)}"}
     if name == ANTHROPIC:
         # Anthropic has no cheap ping, and /models is the closest thing: it
@@ -775,7 +784,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
     """
     primary = provider_settings.choice()
     providers = []
-    for name in (MOCK, OLLAMA, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE):
+    for name in (MOCK, OLLAMA, GROQ, OPENROUTER, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE):
         spec = SPECS[name]
         state = health(name, timeout=timeout)
         described = keys.describe(name) if name in KEYED else {"present": False, "source": "", "hint": ""}
@@ -897,7 +906,7 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
             "stream": bool(stream),
         }
         return f"{config.OLLAMA_BASE_URL}/api/chat", {}, body
-    if name in (OPENAI, OPENAI_COMPATIBLE):
+    if name in OPENAI_WIRE:
         body = {
             "model": model_for(name),
             "messages": [{"role": "system", "content": head}, *_turns(rest)],
@@ -1083,7 +1092,7 @@ def _text_from(name: str, data: dict) -> tuple[str | None, str | None]:
         return None, None
     if name == OLLAMA:
         return (data.get("message") or {}).get("content"), data.get("model") or config.OLLAMA_MODEL
-    if name in (OPENAI, OPENAI_COMPATIBLE):
+    if name in OPENAI_WIRE:
         choices = data.get("choices") or []
         text = ((choices[0].get("message") or {}).get("content")) if choices else None
         return text, data.get("model") or model_for(name)
@@ -1121,7 +1130,7 @@ def _stream_pieces(name: str, data: dict) -> tuple[list[str], bool]:
     if name == OLLAMA:
         piece = (data.get("message") or {}).get("content") or ""
         return ([piece] if piece else []), bool(data.get("done"))
-    if name in (OPENAI, OPENAI_COMPATIBLE):
+    if name in OPENAI_WIRE:
         choices = data.get("choices") or []
         if not choices:
             return [], False

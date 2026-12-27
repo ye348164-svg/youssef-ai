@@ -35,6 +35,8 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 CLOUD_API_KEY = os.getenv("CLOUD_API_KEY", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
 
 # --- Cloud providers: where each one lives, and what it runs -----------------
@@ -48,6 +50,9 @@ GEMINI_BASE_URL = os.getenv(
 ).rstrip("/")
 # Any endpoint that speaks the OpenAI chat API, on an address the user set.
 CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
+# Free tiers, no card (docs/free-providers.md). Keys stay server-side in env.
+GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 
 # A default model per provider. It is only a starting point: the interface fills
 # a list from the provider's own /models once a key works, because a model name
@@ -56,6 +61,8 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 CLOUD_MODEL = os.getenv("CLOUD_MODEL", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
 
 # Where the non-secret choice (which provider, which model) is remembered. Next
 # to the database, so a restart keeps what the user picked.

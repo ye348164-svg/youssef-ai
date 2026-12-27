@@ -703,6 +703,8 @@ def get_provider_settings():
         "choices": [
             {"name": provider_settings.AUTO, "label": "تلقائي: السحابي لو فيه مفتاح، وإلا المحلي"},
             {"name": provider_settings.LOCAL, "label": "المحلي الأول"},
+            {"name": providers.GROQ, "label": providers.SPECS[providers.GROQ].label},
+            {"name": providers.OPENROUTER, "label": providers.SPECS[providers.OPENROUTER].label},
             {"name": providers.OPENAI, "label": providers.SPECS[providers.OPENAI].label},
             {"name": providers.ANTHROPIC, "label": providers.SPECS[providers.ANTHROPIC].label},
             {"name": providers.GEMINI, "label": providers.SPECS[providers.GEMINI].label},
@@ -1216,6 +1218,97 @@ def devices_check(need: str = ""):
     from .devices import check_need
 
     return check_need(need)
+
+
+# ---------------------------------------------------------- phone control
+# Server half of docs/phone-control.md. The companion Android app is not
+# built/verified here; these endpoints are the protocol it will speak.
+class PhoneCommandInput(BaseModel):
+    device_id: str = Field(max_length=80)
+    type: str = Field(max_length=40)
+    payload: dict = Field(default_factory=dict)
+
+
+def _phone_user() -> str:
+    return str(_current_user_id() or "local")
+
+
+@app.post("/api/phone/pairing")
+def phone_pairing():
+    from . import phone_control
+    return phone_control.create_pairing(_phone_user())
+
+
+@app.post("/api/phone/pair")
+def phone_pair(body: dict):
+    from . import phone_control
+    try:
+        return phone_control.pair_device(str(body.get("code") or ""), str(body.get("name") or ""))
+    except phone_control.PhoneControlError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/phone/devices")
+def phone_devices():
+    from . import phone_control
+    return {"devices": phone_control.list_devices(_phone_user())}
+
+
+@app.delete("/api/phone/devices/{device_id}")
+def phone_revoke(device_id: str):
+    from . import phone_control
+    phone_control.revoke_device(_phone_user(), device_id)
+    return {"revoked": True}
+
+
+@app.post("/api/phone/stop")
+def phone_stop(body: dict):
+    from . import phone_control
+    return phone_control.set_killswitch(_phone_user(), bool(body.get("stopped", True)))
+
+
+@app.post("/api/phone/commands")
+def phone_enqueue(body: PhoneCommandInput):
+    from . import phone_control
+    try:
+        return phone_control.enqueue(_phone_user(), body.device_id, body.type, body.payload)
+    except phone_control.PhoneControlError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/phone/commands/{command_id}/confirm")
+def phone_confirm(command_id: str, body: dict):
+    from . import phone_control
+    try:
+        return phone_control.confirm(_phone_user(), command_id, bool(body.get("approve")))
+    except phone_control.PhoneControlError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/phone/poll")
+def phone_poll(request: Request):
+    from . import phone_control
+    try:
+        return phone_control.poll(request.headers.get("x-device-token", ""))
+    except phone_control.PhoneControlError as exc:
+        raise HTTPException(401, str(exc))
+
+
+@app.post("/api/phone/ack")
+def phone_ack(request: Request, body: dict):
+    from . import phone_control
+    try:
+        return phone_control.ack(request.headers.get("x-device-token", ""),
+                                 str(body.get("command_id") or ""),
+                                 bool(body.get("ok")), str(body.get("detail") or ""))
+    except phone_control.PhoneControlError as exc:
+        raise HTTPException(401, str(exc))
+
+
+@app.get("/api/phone/audit")
+def phone_audit():
+    from . import phone_control
+    return {"events": phone_control.audit_list(_phone_user())}
 
 
 @app.get("/api/projects")

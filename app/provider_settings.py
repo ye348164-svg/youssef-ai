@@ -29,7 +29,7 @@ LOCAL = "local"
 
 # The order an automatic choice prefers. A local model is not in it: the phone
 # model is the fallback, not the first pick, when a key exists.
-AUTO_ORDER = ("openai", "anthropic", "gemini", "openai_compatible")
+AUTO_ORDER = ("groq", "openrouter", "gemini", "openai", "anthropic", "openai_compatible")
 
 # Where each provider's address and default model live in ``config``. Read
 # through these names rather than copied at import, so a test (or an operator)
@@ -39,18 +39,22 @@ ADDRESS_ATTR = {
     "anthropic": "ANTHROPIC_BASE_URL",
     "gemini": "GEMINI_BASE_URL",
     "openai_compatible": "CLOUD_BASE_URL",
+    "groq": "GROQ_BASE_URL",
+    "openrouter": "OPENROUTER_BASE_URL",
 }
 MODEL_ATTR = {
     "openai": "OPENAI_MODEL",
     "anthropic": "ANTHROPIC_MODEL",
     "gemini": "GEMINI_MODEL",
     "openai_compatible": "CLOUD_MODEL",
+    "groq": "GROQ_MODEL",
+    "openrouter": "OPENROUTER_MODEL",
 }
 
 # "mock" is not offered in the interface. It is here because the test suite runs
 # the whole app on it, and because a machine with no model and no key still has
 # to answer something that is not a fake model reply.
-CHOICES = (AUTO, LOCAL, "mock", "openai", "anthropic", "gemini", "openai_compatible")
+CHOICES = (AUTO, LOCAL, "mock", "groq", "openrouter", "openai", "anthropic", "gemini", "openai_compatible")
 
 # Reentrant: ``update`` holds the lock while it reads the state, and the read
 # takes it again. A plain Lock deadlocks there, silently, on the first save.
