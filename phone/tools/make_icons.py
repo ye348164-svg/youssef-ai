@@ -133,6 +133,169 @@ def circle_mask(size: int) -> Image.Image:
     return mask
 
 
+def ink_only(image: Image.Image, background: tuple) -> Image.Image:
+    """The logo's ink with the background keyed out.
+
+    A logo is not a photo: the background is part of the design, so it belongs on
+    the background layer, and the foreground must be transparent where it is. That
+    is also what stops a seam showing when a launcher tints or animates the two
+    layers separately.
+    """
+    source = image.convert("RGB")
+    out = Image.new("RGBA", source.size, (0, 0, 0, 0))
+    pixels = source.load()
+    target = out.load()
+    base = background[:3]
+    for y in range(source.height):
+        for x in range(source.width):
+            pixel = pixels[x, y]
+            distance = max(abs(pixel[channel] - base[channel]) for channel in range(3))
+            # A JPEG background is not one exact colour: it is #000000 plus noise.
+            # A floor keeps that noise from turning the whole frame into foreground,
+            # and the ramp above it keeps the letters' anti-aliased edge.
+            if distance <= 32:
+                continue
+            alpha = min(255, (distance - 32) * 4)
+            target[x, y] = (pixel[0], pixel[1], pixel[2], alpha)
+    return out
+
+
+def ink_bbox(image: Image.Image) -> tuple:
+    box = image.getbbox()
+    return box if box else (0, 0, image.width, image.height)
+
+
+def write_logo(res: Path, ink: Image.Image, colour: tuple, fill: float = 0.94) -> None:
+    """The whole lockup, as large as the safe zone allows, never cropped."""
+    box = ink_bbox(ink)
+    lockup = ink.crop(box)
+    for name, scale in DENSITIES.items():
+        canvas = int(ADAPTIVE_CANVAS_DP * scale)
+        safe = int(SAFE_ZONE_DP * scale)
+        room = int(safe * fill)
+        # Fit the lockup by its longer side, so a wide wordmark uses the full
+        # width of the safe zone and the dot is never the thing that gets cut.
+        ratio = min(room / lockup.width, room / lockup.height)
+        width = max(1, int(lockup.width * ratio))
+        height = max(1, int(lockup.height * ratio))
+        art = lockup.resize((width, height), Image.LANCZOS)
+        layer = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+        layer.paste(art, ((canvas - width) // 2, (canvas - height) // 2), art)
+        folder = res / f"mipmap-{name}"
+        folder.mkdir(parents=True, exist_ok=True)
+        layer.save(folder / "ic_launcher_foreground.png")
+
+    anydpi = res / "mipmap-anydpi-v26"
+    anydpi.mkdir(parents=True, exist_ok=True)
+    for name in ("ic_launcher", "ic_launcher_round"):
+        (anydpi / f"{name}.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <background android:drawable="@color/ic_launcher_background" />\n'
+            '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+            '</adaptive-icon>\n',
+            encoding="utf-8",
+        )
+    values = res / "values"
+    values.mkdir(parents=True, exist_ok=True)
+    (values / "colors.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+        f'    <color name="ic_launcher_background">#{colour[0]:02X}{colour[1]:02X}{colour[2]:02X}</color>\n'
+        '</resources>\n',
+        encoding="utf-8",
+    )
+
+    # Legacy icons are the same design flattened onto the background.
+    for name, scale in DENSITIES.items():
+        size = int(LEGACY_DP * scale)
+        folder = res / f"mipmap-{name}"
+        folder.mkdir(parents=True, exist_ok=True)
+        room = int(size * 0.86)
+        ratio = min(room / lockup.width, room / lockup.height)
+        width = max(1, int(lockup.width * ratio))
+        height = max(1, int(lockup.height * ratio))
+        art = lockup.resize((width, height), Image.LANCZOS)
+        square = Image.new("RGBA", (size, size), colour)
+        square.paste(art, ((size - width) // 2, (size - height) // 2), art)
+        square.convert("RGB").save(folder / "ic_launcher.png")
+        round_icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        round_icon.paste(square, (0, 0))
+        round_icon.putalpha(circle_mask(size))
+        round_icon.save(folder / "ic_launcher_round.png")
+
+
+def write_logo_preview(path: Path, ink: Image.Image, colour: tuple) -> None:
+    """The icon as a launcher draws it, at launcher size and at store size.
+
+    An adaptive icon is a 108dp canvas, and the launcher masks the whole canvas:
+    the visible part is the middle ~72dp. So the preview has to render the canvas
+    and mask *that*, not draw the logo onto a full icon, or it flatters the result.
+    """
+    box = ink_bbox(ink)
+    lockup = ink.crop(box)
+    scale = 3  # xxhdpi
+
+    def adaptive_canvas(px_per_dp: int) -> Image.Image:
+        canvas = ADAPTIVE_CANVAS_DP * px_per_dp
+        safe = int(SAFE_ZONE_DP * px_per_dp * 0.94)
+        ratio = min(safe / lockup.width, safe / lockup.height)
+        width = max(1, int(lockup.width * ratio))
+        height = max(1, int(lockup.height * ratio))
+        art = lockup.resize((width, height), Image.LANCZOS)
+        icon = Image.new("RGBA", (canvas, canvas), colour)
+        icon.paste(art, ((canvas - width) // 2, (canvas - height) // 2), art)
+        return icon
+
+    def masked(icon: Image.Image, kind: str) -> Image.Image:
+        size = icon.size[0]
+        out = icon.copy()
+        if kind == "circle":
+            out.putalpha(circle_mask(size))
+        elif kind == "squircle":
+            out.putalpha(rounded_mask(size, 0.28))
+        return out
+
+    def full_bleed(size: int) -> Image.Image:
+        """The store icon: the design edge to edge, no mask, logo bigger."""
+        room = int(size * 0.78)
+        ratio = min(room / lockup.width, room / lockup.height)
+        width = max(1, int(lockup.width * ratio))
+        height = max(1, int(lockup.height * ratio))
+        art = lockup.resize((width, height), Image.LANCZOS)
+        icon = Image.new("RGBA", (size, size), colour)
+        icon.paste(art, ((size - width) // 2, (size - height) // 2), art)
+        return icon
+
+    launcher_px = 48 * scale           # what the launcher draws at xxhdpi
+    mdpi_px = 48                       # the worst case: a 48px icon
+    store_px = 512
+
+    panel = launcher_px * 3 + 40
+    canvas = Image.new("RGB", (panel + store_px + 60, max(store_px, launcher_px * 2) + 90),
+                       (24, 26, 30))
+    draw = ImageDraw.Draw(canvas)
+
+    base = adaptive_canvas(scale)
+    x = 20
+    for kind in ("circle", "squircle", "square"):
+        icon = masked(base, kind).resize((launcher_px, launcher_px), Image.LANCZOS)
+        canvas.paste(icon, (x, 20), icon)
+        draw.text((x, 20 + launcher_px + 6), f"48dp {kind}", fill=(180, 186, 196))
+        x += launcher_px + 10
+
+    # The 48px worst case, magnified with nearest neighbour: legible or not is
+    # decided here, not in the pretty 144px version.
+    tiny = masked(adaptive_canvas(1), "circle").resize((mdpi_px, mdpi_px), Image.LANCZOS)
+    tiny_big = tiny.resize((mdpi_px * 3, mdpi_px * 3), Image.NEAREST)
+    canvas.paste(tiny_big, (20, launcher_px + 50), tiny_big)
+    draw.text((20, launcher_px + 50 + mdpi_px * 3 + 6), "48px (mdpi) x3", fill=(180, 186, 196))
+
+    store = full_bleed(store_px)
+    canvas.paste(store, (panel + 40, 20), store)
+    draw.text((panel + 40, 20 + store_px + 6), f"{store_px}px store", fill=(180, 186, 196))
+    canvas.save(path)
+
+
 def write_adaptive(res: Path, image: Image.Image, colour: tuple) -> None:
     for name, scale in DENSITIES.items():
         canvas = int(ADAPTIVE_CANVAS_DP * scale)
@@ -212,10 +375,32 @@ def main() -> int:
     parser.add_argument("--source", required=True)
     parser.add_argument("--res", required=True)
     parser.add_argument("--preview", default="")
+    parser.add_argument("--mode", choices=("photo", "logo"), default="photo")
+    parser.add_argument("--background", default="", help="logo mode: hex colour of the background, e.g. 000000")
     args = parser.parse_args()
 
     source = Path(args.source)
     res = Path(args.res)
+
+    if args.mode == "logo":
+        raw = Image.open(source).convert("RGB")
+        if args.background:
+            value = args.background.lstrip("#")
+            colour = (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16), 255)
+        else:
+            colour = background_colour(raw.convert("RGBA"))
+        ink = ink_only(raw, colour)
+        box = ink_bbox(ink)
+        write_logo(res, ink, colour)
+        print(f"logo {source.name} {raw.size[0]}x{raw.size[1]}, background "
+              f"#{colour[0]:02X}{colour[1]:02X}{colour[2]:02X} kept as the background layer")
+        print(f"lockup {box[2] - box[0]}x{box[3] - box[1]} fitted whole inside the "
+              f"{SAFE_ZONE_DP}dp safe zone of a {ADAPTIVE_CANVAS_DP}dp canvas, never cropped")
+        if args.preview:
+            write_logo_preview(Path(args.preview), ink, colour)
+            print("preview:", args.preview)
+        return 0
+
     image = load_square(source)
     colour = background_colour(image)
     write_adaptive(res, image, colour)
