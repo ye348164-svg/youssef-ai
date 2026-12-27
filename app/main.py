@@ -1181,6 +1181,70 @@ class MilestoneEdit(BaseModel):
     status: str
 
 
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+
+@app.post("/api/files/upload")
+async def upload_attachment(file: UploadFile = File(...)):
+    """Store one chat attachment in the caller's isolated workspace.
+
+    Public mode already requires a logged-in account in middleware; local
+    mode is loopback-only. The file is saved under a generated name (the
+    client's filename is only reported back), size-capped while streaming,
+    and basic media metadata is returned. Visual/video content analysis is
+    not claimed: the response says so plainly.
+    """
+    import re
+    import uuid
+
+    from .tools.dev_media import media_info
+    from .tools.sandbox import workspace_root
+
+    original = (file.filename or "file").strip() or "file"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", original)[-80:].strip("._") or "file"
+    relative = f"uploads/{uuid.uuid4().hex[:12]}-{safe}"
+    root = workspace_root()
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    size = 0
+    try:
+        with target.open("xb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_ATTACHMENT_BYTES:
+                    raise HTTPException(413, "الملف أكبر من الحد المسموح (25MB)")
+                out.write(chunk)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    if size == 0:
+        target.unlink(missing_ok=True)
+        raise HTTPException(400, "الملف فاضي")
+    info = {}
+    try:
+        info = media_info(relative)
+    except Exception:
+        info = {}
+    content_type = file.content_type or "application/octet-stream"
+    kind = ("image" if content_type.startswith("image/")
+            else "video" if content_type.startswith("video/")
+            else "audio" if content_type.startswith("audio/") else "file")
+    return {
+        "name": original,
+        "path": relative,
+        "size": size,
+        "content_type": content_type,
+        "kind": kind,
+        "info": info,
+        "analysis_supported": False,
+        "message": "المرفق اترفع واتحفظ في مساحتك. تحليل محتوى الصورة أو الفيديو "
+                   "بصريًا لسه مش مفعّل، فأنا شايف اسم الملف ونوعه وحجمه وبياناته الأساسية بس.",
+    }
+
+
 @app.get("/api/voice/status")
 def voice_status():
     from . import voice

@@ -3,6 +3,8 @@ package com.youssefai.app;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -21,6 +23,36 @@ final class Api {
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
         try (OutputStream out = conn.getOutputStream()) {
             out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return read(conn);
+    }
+
+    /** Upload one recorded voice note for server transcription. */
+    static JSONObject uploadAudio(String server, String path, File file,
+                                  String contentType, String token) throws Exception {
+        return uploadFile(server, path, file, contentType, token);
+    }
+
+    /** Upload one attachment (image, video or file) to the server. */
+    static JSONObject uploadFile(String server, String path, File file,
+                                 String contentType, String token) throws Exception {
+        HttpURLConnection conn = open(server, path, token);
+        String boundary = "----YoussefAi" + System.currentTimeMillis();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        try (OutputStream out = conn.getOutputStream()) {
+            String head = "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"file\"; filename=\""
+                    + file.getName() + "\"\r\n"
+                    + "Content-Type: " + contentType + "\r\n\r\n";
+            out.write(head.getBytes(StandardCharsets.UTF_8));
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            }
+            out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         }
         return read(conn);
     }
