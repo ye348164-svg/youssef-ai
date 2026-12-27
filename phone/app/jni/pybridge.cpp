@@ -87,6 +87,52 @@ void capture_python_error(const char * where) {
     std::fflush(g_log);
 }
 
+/* Every script and self-test line runs in a dict this file builds itself.
+ * PyEval_GetGlobals() is NULL when nothing is running yet, and CPython answers
+ * a NULL globals with "globals must be a real dict" - which is exactly what the
+ * first phone run reported. A script also needs __file__ (bootstrap.py reads it
+ * to find the app tree) and __name__ __main__, so they are set here. */
+PyObject * new_globals(const char * filename) {
+    PyObject * globals = PyDict_New();
+    if (globals == nullptr) {
+        return nullptr;
+    }
+    PyObject * builtins = PyEval_GetBuiltins();
+    if (builtins == nullptr) {
+        builtins = PyImport_ImportModule("builtins");
+        if (builtins != nullptr) {
+            PyDict_SetItemString(globals, "__builtins__", builtins);
+            Py_DECREF(builtins);
+        } else {
+            PyErr_Clear();
+        }
+    } else {
+        PyDict_SetItemString(globals, "__builtins__", builtins);
+    }
+    PyObject * name = PyUnicode_FromString("__main__");
+    if (name != nullptr) {
+        PyDict_SetItemString(globals, "__name__", name);
+        Py_DECREF(name);
+    }
+    if (filename != nullptr) {
+        PyObject * file = PyUnicode_FromString(filename);
+        if (file != nullptr) {
+            PyDict_SetItemString(globals, "__file__", file);
+            Py_DECREF(file);
+        }
+    }
+    Py_INCREF(Py_None);
+    PyDict_SetItemString(globals, "__package__", Py_None);
+    PyDict_SetItemString(globals, "__spec__", Py_None);
+    PyDict_SetItemString(globals, "__loader__", Py_None);
+    Py_DECREF(Py_None);
+    if (PyErr_Occurred()) {
+        Py_DECREF(globals);
+        return nullptr;
+    }
+    return globals;
+}
+
 /* Log what the interpreter believes about itself, so a wrong home or a missing
  * stdlib is visible in the log instead of inferred from a failure. */
 void log_interpreter_state() {
@@ -125,7 +171,7 @@ void log_interpreter_state() {
 /* The self-test the phone needed: one line per import, and the first one that
  * fails says which module and why. It runs before the server, so a broken tree
  * is a readable line rather than a server that never answers. */
-void self_test() {
+bool self_test() {
     log_line("self-test: interpreter is up, checking what the app needs");
     const char * checks[] = {
         "import sys, os; print('self-test: os ok', os.getcwd(), flush=True)",
@@ -138,16 +184,25 @@ void self_test() {
         nullptr,
     };
     for (int i = 0; checks[i] != nullptr; ++i) {
-        PyObject * result = PyRun_String(checks[i], Py_file_input, PyEval_GetGlobals(), PyEval_GetGlobals());
+        PyObject * globals = new_globals("<self-test>");
+        if (globals == nullptr) {
+            capture_python_error("building the self-test globals");
+            std::fprintf(g_log, "self-test FAILED: no globals dict for: %s\n", checks[i]);
+            std::fflush(g_log);
+            return false;
+        }
+        PyObject * result = PyRun_String(checks[i], Py_file_input, globals, globals);
+        Py_DECREF(globals);
         if (result == nullptr) {
             capture_python_error(checks[i]);
             std::fprintf(g_log, "self-test FAILED at: %s\n", checks[i]);
             std::fflush(g_log);
-            return;
+            return false;
         }
         Py_DECREF(result);
     }
     log_line("self-test: all checks passed");
+    return true;
 }
 
 }  // namespace
@@ -239,6 +294,26 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
     }
     PyMem_RawFree(wide_home);
 
+    /* Without a program name CPython leaves sys.executable empty, and code that
+     * asks for it gets '' instead of a path. Name the interpreter the app ships
+     * inside its own tree so sys.executable and sys.prefix agree. */
+    {
+        std::string exe = std::string(home) + "/bin/python3.13";
+        wchar_t * wide_exe = Py_DecodeLocale(exe.c_str(), nullptr);
+        if (wide_exe != nullptr) {
+            PyStatus exe_status = PyConfig_SetString(&config, &config.program_name, wide_exe);
+            if (!PyStatus_Exception(exe_status)) {
+                PyConfig_SetString(&config, &config.executable, wide_exe);
+            }
+            PyMem_RawFree(wide_exe);
+        }
+        char * argv[] = { const_cast<char *>(script), nullptr };
+        PyStatus argv_status = PyConfig_SetBytesArgv(&config, 1, argv);
+        if (PyStatus_Exception(argv_status)) {
+            log_line("could not set sys.argv: %s", argv_status.err_msg ? argv_status.err_msg : "?");
+        }
+    }
+
     status = Py_InitializeFromConfig(&config);
     PyConfig_Clear(&config);
     if (PyStatus_Exception(status)) {
@@ -257,9 +332,9 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
     log_line("interpreter initialised");
     log_interpreter_state();
 
-    self_test();
-    if (PyErr_Occurred()) {
-        /* The self-test already reported which import failed. */
+    if (!self_test()) {
+        /* The self-test already reported which import failed. capture_python_error
+         * clears the exception, so the return value - not PyErr_Occurred - decides. */
         env->ReleaseStringUTFChars(python_home, home);
         env->ReleaseStringUTFChars(script_path, script);
         env->ReleaseStringUTFChars(log_path, log);
@@ -275,15 +350,21 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
         result = 2;
     } else {
         log_line("running %s", script);
-        PyObject * main_module = PyImport_AddModule("__main__");
-        PyObject * globals = main_module ? PyModule_GetDict(main_module) : nullptr;
-        PyObject * outcome = PyRun_FileExFlags(file, script, Py_file_input, globals, globals, 1, nullptr);
-        if (outcome == nullptr) {
-            capture_python_error("bootstrap.py");
+        PyObject * globals = new_globals(script);
+        if (globals == nullptr) {
+            std::fclose(file);
+            capture_python_error("building the globals for bootstrap.py");
             result = 1;
         } else {
-            Py_DECREF(outcome);
-            set_error("");
+            PyObject * outcome = PyRun_FileExFlags(file, script, Py_file_input, globals, nullptr, 1, nullptr);
+            Py_DECREF(globals);
+            if (outcome == nullptr) {
+                capture_python_error("bootstrap.py");
+                result = 1;
+            } else {
+                Py_DECREF(outcome);
+                set_error("");
+            }
         }
     }
     log_line("=== pybridge exit %d ===", result);

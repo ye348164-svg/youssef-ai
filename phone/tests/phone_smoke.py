@@ -166,41 +166,58 @@ def main() -> int:
     parser.add_argument("--max-tokens", type=int, default=48)
     parser.add_argument("--deps", default=os.environ.get("PHONE_DEPS", ""))
     parser.add_argument("--keep", action="store_true", help="keep the data directory")
+    parser.add_argument("--phase", choices=("all", "pre", "post"), default="all",
+                        help="split the run in two when a single 120s call is too short")
+    parser.add_argument("--data", default="", help="reuse this data directory instead of a temp one")
     parser.add_argument("--stage", default="",
                         help="run against an unpacked copy of the shipped tree instead of the repo")
     args = parser.parse_args()
 
     model = Path(args.model).resolve()
-    data = Path(tempfile.mkdtemp(prefix="phone-smoke-"))
+    if args.data:
+        data = Path(args.data)
+        data.mkdir(parents=True, exist_ok=True)
+    else:
+        data = Path(tempfile.mkdtemp(prefix="phone-smoke-"))
     server = Server(args.python, data, args.port, model, args.max_tokens, args.deps, args.stage)
     try:
         server.start()
-        status, health = call(args.port, "GET", "/api/health")
-        check("health", status == 200, json.dumps(health, ensure_ascii=False)[:200])
+        if args.phase != "post":
+            status, health = call(args.port, "GET", "/api/health")
+            check("health", status == 200, json.dumps(health, ensure_ascii=False)[:200])
 
-        status, phone = call(args.port, "GET", "/phone/status")
-        check("status route", status == 200 and phone.get("model_name"), json.dumps(phone, ensure_ascii=False)[:300])
-        check("model loaded", bool(phone.get("loaded")), phone.get("describe") or phone.get("error") or "")
+            status, phone = call(args.port, "GET", "/phone/status")
+            check("status route", status == 200 and phone.get("model_name"), json.dumps(phone, ensure_ascii=False)[:300])
+            check("model loaded", bool(phone.get("loaded")), phone.get("describe") or phone.get("error") or "")
 
-        status, catalogue = call(args.port, "GET", "/phone/models")
-        blob = json.dumps(catalogue, ensure_ascii=False)
-        recommended = [m for m in (catalogue or {}).get("models", []) if m.get("recommended")]
-        check("the model list names a recommended default",
-              status == 200 and bool(recommended), blob[:200])
-        check("the default carries its own context and reasoning setting",
-              bool(recommended) and recommended[0].get("ctx") == 4096 and recommended[0].get("think") is False,
-              json.dumps(recommended[:1], ensure_ascii=False)[:200])
+            status, catalogue = call(args.port, "GET", "/phone/models")
+            blob = json.dumps(catalogue, ensure_ascii=False)
+            recommended = [m for m in (catalogue or {}).get("models", []) if m.get("recommended")]
+            check("the model list names a recommended default",
+                  status == 200 and bool(recommended), blob[:200])
+            check("the default carries its own context and reasoning setting",
+                  bool(recommended) and recommended[0].get("ctx") == 4096 and recommended[0].get("think") is False,
+                  json.dumps(recommended[:1], ensure_ascii=False)[:200])
 
-        status, runtime = call(args.port, "GET", "/api/runtime/status")
-        text = json.dumps(runtime, ensure_ascii=False)
-        check("provider sees the on-device model", "on-device" in text or model.name in text, text[:300])
+            status, runtime = call(args.port, "GET", "/api/runtime/status")
+            text = json.dumps(runtime, ensure_ascii=False)
+            check("provider sees the on-device model", "on-device" in text or model.name in text, text[:300])
 
-        status, answer = call(args.port, "POST", "/api/chat", {"message": "قول أهلاً في كلمة واحدة"})
-        reply = (answer or {}).get("answer") or (answer or {}).get("reply") or ""
-        check("chat answered by the local model", status == 200 and bool(reply.strip()), str(answer)[:300])
+            status, answer = call(args.port, "POST", "/api/chat", {"message": "قول أهلاً في كلمة واحدة"})
+            reply = (answer or {}).get("answer") or (answer or {}).get("reply") or ""
+            check("chat answered by the local model", status == 200 and bool(reply.strip()), str(answer)[:300])
 
-        status, memory = call(args.port, "POST", "/api/memories", {"content": "امتحان الفيزياء يوم الأحد الساعة ٩", "kind": "note", "tags": "دراسة"})
-        check("memory written", status in (200, 201), json.dumps(memory, ensure_ascii=False)[:200])
+        if args.phase == "post":
+            # The database from the previous phase is already here; the only thing
+            # to prove is that it survived a process that ended.
+            pass
+        else:
+            status, memory = call(args.port, "POST", "/api/memories",
+                                  {"content": "امتحان الفيزياء يوم الأحد الساعة ٩", "kind": "note", "tags": "دراسة"})
+            check("memory written", status in (200, 201), json.dumps(memory, ensure_ascii=False)[:200])
+        if args.phase == "pre":
+            print("\nPRE PHASE PASSED", flush=True)
+            return 0
         server.stop()
         server.start()
         status, listed = call(args.port, "GET", "/api/memories")
@@ -251,7 +268,7 @@ def main() -> int:
         return 0
     finally:
         server.stop()
-        if not args.keep:
+        if not args.keep and not args.data:
             shutil.rmtree(data, ignore_errors=True)
         else:
             print("data kept at", data)
