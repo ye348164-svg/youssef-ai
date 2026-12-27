@@ -31,8 +31,9 @@ admits one the planner throws away. The grammar admits:
   that tool's own schema (required arguments present, optional arguments in a
   declared order, `additionalProperties: false`), and an optional `description`.
 
-For the current registry, at the default ten-step limit, that is about 2.8 KB of
-grammar in 32 rules. It is regenerated on every plan call (a millisecond) rather
+For the current registry, at the default ten-step limit, that is 3014 bytes of
+grammar in 37 rules (2787 bytes and 32 rules at a five-step limit, which is what
+the benchmark used). It is regenerated on every plan call (a millisecond) rather
 than cached, so a tool registered a moment ago is already in it.
 
 ## Which mechanism is actually used

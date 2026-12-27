@@ -108,7 +108,7 @@ def test_the_grammar_stays_small():
     """Prefill cost is the reason to keep it small: a 0.5B model has little context.
 
     The ceiling is deliberately loose (it is a tripwire for an explosion, not a
-    target). The current registry generates about 2.8 KB and 32 rules at the
+    target). The current registry generates 3014 bytes and 37 rules at the
     default step limit.
     """
     grammar = build_plan_grammar(build_default_registry(), 10)
