@@ -21,31 +21,27 @@ only the index holds the folded copy.
 """
 
 import difflib
-import re
 import sqlite3
 
 from . import config
 from .db import connect
-
-# Arabic letters that people write differently but read the same. Folding them
-# is what makes "مِلَفّات" and "ملفات" one memory instead of two.
-_FOLD = str.maketrans(
-    {
-        "أ": "ا",
-        "إ": "ا",
-        "آ": "ا",
-        "ٱ": "ا",
-        "ى": "ي",
-        "ئ": "ي",
-        "ؤ": "و",
-        "ة": "ه",
-    }
+# The text folding, the stopwords, the coverage measure and the gate itself live
+# in app/relevance.py, because lessons need exactly the same ones: two copies of
+# this is how the memory gate got fixed and the lessons gate did not.
+from .relevance import (
+    CANDIDATE_POOL,
+    floor_of as relevance_floor,
+    MIN_CONTENT_CHARS,
+    PREFIX_FROM,
+    STOPWORDS,
+    SUBSTRING_WINDOW,
+    content_tokens,
+    coverage,
+    match_expression,
+    normalize,
+    select,
+    token_expression,
 )
-_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
-# Harakat, Quranic marks and tatweel carry no meaning for matching.
-_MARKS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
-_PUNCT = re.compile(r"[^\w\s]+", re.UNICODE)
-_SPACES = re.compile(r"\s+")
 
 # How close two memories must be to count as the same one. 0.92 catches a
 # repeated sentence with a different ending or an added word, and leaves two
@@ -74,122 +70,6 @@ FTS_TRIGGERS = (
     "VALUES ('delete', old.id, old.search_text); "
     "INSERT INTO memories_fts(rowid, search_text) VALUES (new.id, new.search_text); END",
 )
-
-
-# --------------------------------------------------------------------- text
-def normalize(text: str) -> str:
-    """The comparison form of a memory: case, marks and punctuation folded away."""
-    value = (text or "").strip().lower()
-    value = value.translate(_ARABIC_DIGITS).translate(_FOLD)
-    value = _MARKS.sub("", value)
-    value = _PUNCT.sub(" ", value)
-    return _SPACES.sub(" ", value).strip()
-
-
-def _fts_tokens(text: str) -> list[str]:
-    """Words for a MATCH expression, quoted so no FTS operator can be injected."""
-    words = re.findall(r"\w+", normalize(text), re.UNICODE)
-    return [word for word in words if len(word) > 1][:16]
-
-
-def _match_expression(text: str) -> str:
-    tokens = _fts_tokens(text)
-    # Quoting each token turns the user's words into data: a stray AND, NEAR or
-    # * cannot change the query into something else.
-    return " OR ".join('"' + token.replace('"', '""') + '"' for token in tokens)
-
-
-# --------------------------------------------------------------- relevance
-# Words that say how to answer, not what the question is about. They are
-# stripped before a retrieval query is built, because that query ORs its words:
-# one "is" or one "في" is enough to match almost every memory ever written, and
-# a memory that has nothing to do with the question is worse than no memory at
-# all -- the model reads it as context and answers about it. The lists are plain
-# text on purpose: extending them is a one-line edit, no code change.
-ENGLISH_STOPWORDS = """
-a about above after again against all also am an and any are as at be because
-been before being below between both but by can could did do does doing down
-during each few for from further had has have having he her here hers him his
-how i if in into is it its itself just me more most my no nor not now of off on
-once only or other our out over own same she should so some such than that the
-their them then there these they this those through to too under until up very
-was we were what when where which while who whom why will with would you your
-yours
-"""
-
-# The same idea in Arabic, the way people actually type it in Egypt and in MSA.
-# They are folded by normalize(), so "إلى" and "الى" end up as one word.
-ARABIC_STOPWORDS = """
-في من على عن الى إلى ان أن إن انا أنا انت أنت انتي انتم نحن احنا هو هي هم هما
-كان كانت كانوا يكون تكون اكون هذا هذه ده دي دة دول ذلك تلك هؤلاء الذي التي
-الذين اللي ما ماذا لماذا ليه ليش متى اين أين كيف هل نعم ممكن يا و او أو ثم قد
-لقد لا لم لن ليس كل بعض غير بين عند عندما مع بعد قبل حتى حتي زي برضو كمان بس
-مش مفيش فيه فيها عشان علشان يعني خلاص طب كده كذا ايه إيه ايش ازيك إزيك ازاي
-عامل حكاية حكايه بتاع بتاعة
-"""
-
-# Words that tell the assistant what to do with the answer. They appear in most
-# messages and say nothing about the topic, so they measure nothing.
-INSTRUCTION_WORDS = """
-please answer answers question questions tell say said explain give list write
-wrote word words sentence اكتب جملة جمله كلمة كلمه
-"""
-
-STOPWORDS = frozenset(
-    normalize(word)
-    for word in (ENGLISH_STOPWORDS + ARABIC_STOPWORDS + INSTRUCTION_WORDS).split()
-    if normalize(word)
-)
-
-# A one-letter word is not a topic. Two letters can be ("UK", "3D").
-MIN_CONTENT_CHARS = 2
-# A content word of this length or more also matches a longer word that starts
-# with it, so "start" finds "starts" and "school" finds "schools". The search
-# tokenizer does not stem, and this is the smallest honest substitute for it.
-PREFIX_FROM = 3
-# How many rows a search may look at before the relevance gate decides.
-CANDIDATE_POOL = 40
-# How many recent rows the no-index fallback scans.
-SUBSTRING_WINDOW = 500
-
-
-def content_tokens(text: str) -> list[str]:
-    """The words of a query that say what it is about, in order, once each.
-
-    Stopwords and single letters are dropped. What is left is the topic the
-    memories have to share before any of them is worth showing.
-    """
-    words = re.findall(r"\w+", normalize(text), re.UNICODE)
-    seen: set[str] = set()
-    tokens: list[str] = []
-    for word in words:
-        if len(word) < MIN_CONTENT_CHARS or word in STOPWORDS or word in seen:
-            continue
-        seen.add(word)
-        tokens.append(word)
-    return tokens[:16]
-
-
-def _contains(token: str, words: set[str]) -> bool:
-    """Whether a memory contains this word, allowing a plural or a verb ending."""
-    if token in words:
-        return True
-    if len(token) < PREFIX_FROM:
-        return False
-    return any(word.startswith(token) for word in words)
-
-
-def coverage(tokens: list[str], content: str) -> float:
-    """The fraction of the query's content words that this memory contains."""
-    if not tokens:
-        return 0.0
-    words = set(re.findall(r"\w+", normalize(content), re.UNICODE))
-    return sum(1 for token in tokens if _contains(token, words)) / len(tokens)
-
-
-def _token_expression(tokens: list[str]) -> str:
-    """A MATCH expression over already-chosen content words, prefix-aware."""
-    return " OR ".join('"' + token.replace('"', '""') + '"*' for token in tokens[:16])
 
 
 # -------------------------------------------------------------------- index
@@ -383,7 +263,7 @@ def search_memories(query: str, limit: int = 20) -> dict:
     if not text:
         return {"engine": "none", "results": [], "count": 0}
     if fts_available():
-        expression = _match_expression(text)
+        expression = match_expression(text)
         if expression:
             try:
                 with connect() as c:
@@ -419,7 +299,7 @@ def search_memories(query: str, limit: int = 20) -> dict:
 def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
     """Rows that share at least one content word with the query, and the engine that found them."""
     if fts_available():
-        expression = _token_expression(tokens)
+        expression = token_expression(tokens)
         if expression:
             try:
                 with connect() as c:
@@ -455,20 +335,17 @@ def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
 def find_relevant(query: str, limit: int | None = None, min_coverage: float | None = None) -> dict:
     """The memories that genuinely bear on this query, or none at all.
 
-    A memory is kept only when it contains at least one of the query's content
-    words *and* covers ``min_coverage`` of them (config.MEMORY_MIN_COVERAGE,
-    half by default). Nothing relevant means an empty list: an unrelated memory
-    is not neutral, it changes the answer, so an empty section is the correct
-    output and a misleading one is the bug.
+    The decision itself is relevance.select, which lessons use too: a memory is
+    kept only when it contains at least one of the query's content words *and*
+    covers the floor of them (config.MEMORY_MIN_COVERAGE, half by default).
+    Nothing relevant means an empty list: an unrelated memory is not neutral, it
+    changes the answer, so an empty section is the correct output and a
+    misleading one is the bug.
 
     Returns the kept rows plus the numbers a prompt report needs: how many
     candidates were considered, how many were kept, and the floor used.
     """
     cap = config.MEMORY_RETRIEVAL_LIMIT if limit is None else max(1, min(int(limit), 20))
-    if min_coverage is None:
-        floor = config.MEMORY_MIN_COVERAGE
-    else:
-        floor = max(0.0, min(float(min_coverage), 1.0))
     tokens = content_tokens(query)
     report = {
         "results": [],
@@ -476,30 +353,23 @@ def find_relevant(query: str, limit: int | None = None, min_coverage: float | No
         "tokens": tokens,
         "considered": 0,
         "kept": 0,
-        "min_coverage": floor,
+        "min_coverage": relevance_floor(min_coverage),
+        "reason": "",
     }
     if not tokens:
         # Nothing in the question names a topic: every memory would be a guess.
-        report["engine"] = "no-content-words"
+        report.update({"engine": "no-content-words", "reason": "no-content-words"})
         return report
     candidates, engine = _candidates(tokens)
-    scored = []
-    for item in candidates:
-        score = coverage(tokens, item["content"])
-        # At least one content word has to match, whatever the floor says; the
-        # floor then decides how much of the question that word has to cover.
-        if score <= 0.0 or score + 1e-9 < floor:
-            continue
-        scored.append((score, item))
-    # The best coverage first, then the search rank (bm25 is negative: lower is
-    # better), then the newest. No padding to fill the cap: a memory that is
-    # not relevant is not added to make the list look complete.
-    scored.sort(key=lambda pair: (-pair[0], float(pair[1].get("score") or 0.0), -int(pair[1]["id"])))
-    kept = []
-    for score, item in scored[:cap]:
-        item["coverage"] = round(score, 3)
-        kept.append(item)
-    report.update({"results": kept, "engine": engine, "considered": len(candidates), "kept": len(kept)})
+    report = select(
+        query,
+        candidates,
+        cap=cap,
+        floor=min_coverage,
+        tokens=tokens,
+        text_of=lambda item: item["content"],
+    )
+    report["engine"] = engine
     return report
 
 
