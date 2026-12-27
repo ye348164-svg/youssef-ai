@@ -33,7 +33,7 @@ def _path_setup() -> None:
         os.path.join(ROOT, "lib", "python3.13"),
         os.path.join(ROOT, "lib", "python3.13", "lib-dynload"),
         os.path.join(HERE, "shims"),
-        os.path.join(ROOT, "site-packages"),
+        os.path.join(ROOT, "lib", "python3.13", "site-packages"),
     ):
         if entry and entry not in sys.path:
             sys.path.append(entry)
