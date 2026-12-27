@@ -171,14 +171,28 @@ class BasicPlanner:
                                   description="افحص البيئة والأجهزة المتاحة فعليًا"))
             dev_handled = True
         elif any(word in lowered for word in VIDEO_WORDS):
+            kind = ("anime" if any(w in lowered for w in ("أنمي", "انمي", "anime"))
+                    else "cinematic" if any(w in lowered for w in ("سينمائي", "سينماي", "واقعي", "cinematic"))
+                    else "cartoon" if any(w in lowered for w in ("كرتون", "cartoon"))
+                    else "explainer" if any(w in lowered for w in ("شرح", "تعليمي", "explainer"))
+                    else "social" if any(w in lowered for w in ("سوشيال", "تيك توك", "ريلز", "social"))
+                    else "animation" if any(w in lowered for w in ("أنيميشن", "انيميشن", "animation"))
+                    else None)
             images = re.findall(r"[\w\-\u0600-\u06FF]+\.(?:png|jpe?g|webp)", text, re.I)
-            if images:
+            if kind:
+                prompt = self._after_colon(text) or text
+                steps.append(PlanStep(index=0, action="tool", tool="video_generate",
+                                      args={"kind": kind, "prompt": prompt,
+                                            "output": "video.mp4", "seconds": 5,
+                                            "aspect_ratio": "9:16"},
+                                      description=f"ولّد فيديو {kind} (محتاج موافقة، كريديت مجاني محدود)"))
+            elif images:
                 steps.append(PlanStep(index=0, action="tool", tool="video_slideshow",
                                       args={"images": ",".join(images), "output": "video.mp4"},
                                       description="جمّع الصور في فيديو MP4 (محتاج موافقة)"))
             else:
                 steps.append(PlanStep(index=0, action="answer",
-                                      description="صور الفيديو ناقصة: اذكر أسماء صور موجودة في مساحة العمل، مثال: اعمل فيديو من a.png و b.png"))
+                                      description="نوع الفيديو أو صوره ناقصة: قول سينمائي/أنمي/كرتون/شرح/سوشيال مع الوصف، أو اذكر صورًا موجودة، مثال: اعمل فيديو أنمي: بطل يجري في مدينة"))
             dev_handled = True
         elif any(word in lowered for word in TEST_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="code_test",
