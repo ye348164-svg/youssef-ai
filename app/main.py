@@ -691,6 +691,65 @@ def _format_tool_task(task: dict) -> str:
     return "\n".join(lines)
 
 
+# How long chat waits for the phone to confirm an open-app command before
+# answering honestly that it was sent but not confirmed yet.
+_PHONE_OPEN_CONFIRM_SECONDS = 6.0
+
+
+def _direct_open_app_route(message: str):
+    """«افتح تيكتوك» goes straight to the paired phone, never to the model.
+
+    The user's own explicit command is the confirmation for opening an app
+    (a non-sensitive action); sending/typing still waits for confirmation.
+    The reply states what actually happened: opened, failed, not paired,
+    or sent-but-unconfirmed (permission may be off).
+    """
+    from .agent.planner import parse_open_app_command
+
+    app = parse_open_app_command(message)
+    if not app:
+        return None
+    from . import phone_control
+    from .tools import practical
+    from .tools.base import ToolError
+
+    try:
+        queued = practical.phone_command("open", app=app)
+    except ToolError as exc:
+        return {"answer": f"معرفتش أفتح {app}: {exc}",
+                "tool": "phone_command",
+                "task": {"status": "failed"}, "approval": None}
+    user_id = str(_current_user_id() or "local")
+    command_id = queued.get("command_id") or ""
+    import time as _time
+
+    deadline = _time.monotonic() + _PHONE_OPEN_CONFIRM_SECONDS
+    status = phone_control.command_status(user_id, command_id) or {}
+    while status.get("status") in ("pending", "delivered") \
+            and _time.monotonic() < deadline:
+        _time.sleep(0.25)
+        status = phone_control.command_status(user_id, command_id) or {}
+    state = status.get("status")
+    if state == "done":
+        answer = f"تمام ✅ فتحت {app} على تليفونك."
+        task_status = "completed"
+    elif state == "failed":
+        detail = status.get("result") or "التليفون ما قدرش ينفذ الأمر"
+        answer = f"حاولت أفتح {app} بس ما نفعش: {detail}"
+        task_status = "failed"
+    elif state == "expired":
+        answer = (f"بعت أمر فتح {app} بس صلاحيته خلصت قبل ما التليفون "
+                  "ينفذه. اتأكد إن إذن التحكم مفعّل واطلب تاني.")
+        task_status = "failed"
+    else:
+        answer = (f"تمام، بعت أمر فتح {app} لتليفونك المقترن. لو ما فتحش "
+                  "خلال ثواني، اتأكد إن إذن التحكم مفعّل من إعدادات أندرويد.")
+        task_status = "completed"
+    return {"answer": answer, "tool": "phone_command",
+            "task": {"status": task_status, "command_id": command_id},
+            "approval": None}
+
+
 def _chat_tool_route(message: str):
     """Run actionable chat requests through Agent tools, not model refusal."""
     text = " ".join((message or "").strip().split())
@@ -710,6 +769,11 @@ def _chat_tool_route(message: str):
         task = ORCHESTRATOR.resume(updated["task_id"]) if updated.get("task_id") else None
         return {"answer": _format_tool_task(task), "tool": updated.get("tool"),
                 "task": task, "approval": updated}
+    # Direct phone commands («افتح التيكتوك») execute on the paired phone
+    # at once; the model is never asked and cannot claim it has no tool.
+    direct = _direct_open_app_route(text)
+    if direct is not None:
+        return direct
     # Honest computer/phone explanation, routed to the real device probe.
     if any(word in lowered for word in ("كمبيوتر خاص", "تليفون خاص", "عندك كمبيوتر", "عندك تليفون")):
         task = ORCHESTRATOR.run("عندك كمبيوتر وتليفون؟")

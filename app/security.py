@@ -293,9 +293,12 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
 
         if config.AUTH_MODE == "public":
             path = request.url.path
+            # Phone poll/ack authenticate with the device token inside the
+            # endpoint; without this the paired phone could never receive
+            # commands in public mode.
             open_public = ("/", "/api/health", "/static",
                            "/api/users/register", "/api/users/login", "/api/users/guest",
-                           "/api/phone/pair")
+                           "/api/phone/pair", "/api/phone/poll", "/api/phone/ack")
             if any(path == p or path.startswith(p + "/") for p in open_public):
                 return await call_next(request)
             from .users import user_from_request

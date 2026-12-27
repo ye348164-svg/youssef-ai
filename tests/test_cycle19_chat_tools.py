@@ -136,10 +136,11 @@ def test_chat_explains_computer_and_phone_honestly(client, monkeypatch):
 
 
 def test_phone_command_without_pairing_refuses_clearly(client, monkeypatch):
+    # Cycle 21: opening an app is a direct command; unpaired fails at once
+    # with a clear reason instead of waiting for «وافق».
     headers = guest_headers(client, monkeypatch)
     first = client.post("/api/chat", headers=headers,
                         json={"message": "افتح تيك توك"})
     assert first.json()["tool"] == "phone_command"
-    done = client.post("/api/chat", headers=headers, json={
-        "message": "وافق", "conversation_id": first.json()["conversation_id"]})
-    assert "مش مقترن" in done.json()["answer"]
+    assert first.json()["task_status"] == "failed"
+    assert "مش مقترن" in first.json()["answer"]
