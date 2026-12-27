@@ -40,10 +40,26 @@ KEY_ENV = {
     "openai_compatible": "CLOUD_API_KEY",
     "groq": "GROQ_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "magic_hour": "MAGIC_HOUR_API_KEY",
+    "supabase_url": "SUPABASE_URL",
+    "supabase_publishable": "SUPABASE_PUBLISHABLE_KEY",
+    "supabase_secret": "SUPABASE_SECRET_KEY",
 }
 
+# Fields shown as a password-style card in the app and on the web. Values are
+# stored encrypted per user and are never returned by any endpoint.
+CARD_FIELDS = (
+    ("groq", "مفتاح Groq", "ذكاء أسرع وتفريغ ريكورد"),
+    ("openrouter", "مفتاح OpenRouter", "نماذج مجانية احتياطية"),
+    ("gemini", "مفتاح Gemini", "ذكاء Google المجاني بحدود"),
+    ("magic_hour", "مفتاح Magic Hour", "فيديو سينمائي وأنمي بحدود مجانية"),
+    ("supabase_url", "رابط Supabase", "رابط المشروع https://...supabase.co"),
+    ("supabase_publishable", "مفتاح Supabase العام", "Publishable key"),
+    ("supabase_secret", "مفتاح Supabase السري", "Secret key — للسيرفر بس"),
+)
+
 MIN_KEY_LENGTH = 8
-MAX_KEY_LENGTH = 400
+MAX_KEY_LENGTH = 2000
 
 _lock = threading.Lock()
 # The copy this process holds. Never written anywhere unless a path is set.
@@ -197,12 +213,20 @@ def _save_file() -> None:
             pass
 
 
+def _validate(name: str, cleaned: str) -> str:
+    if name == "supabase_url":
+        if not (cleaned.startswith("https://") and ".supabase.co" in cleaned):
+            raise KeyError_("رابط Supabase لازم يكون https وينتهي بـ supabase.co")
+        return cleaned.rstrip("/")
+    return cleaned
+
+
 def set_key(name: str, value: str) -> dict:
     """Keep a key for this provider, after checking it looks like one."""
     name = (name or "").strip().lower()
     if name not in KEY_ENV:
         raise KeyError_(f"مفيش مزوّد بالاسم ده: {name}")
-    cleaned = _clean(value)
+    cleaned = _validate(name, _clean(value))
     with _lock:
         _load_file()
         _keys[name] = cleaned
@@ -242,7 +266,7 @@ def set_user_key(user_id, name: str, value: str) -> dict:
         raise KeyError_(f"مفيش مزوّد بالاسم ده: {name}")
     if user_id is None:
         raise KeyError_("لازم تكون مسجل عشان تحفظ مفتاحك.")
-    cleaned = _clean(value)
+    cleaned = _validate(name, _clean(value))
     with _lock:
         _load_file()
         _user_keys.setdefault(str(user_id), {})[name] = cleaned

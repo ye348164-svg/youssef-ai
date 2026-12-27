@@ -433,6 +433,7 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
           <div class="field" style="margin-top:14px"><label>مين يرد</label>
             <select id="prov-choice"></select></div>
           <div class="list" id="prov-rows" style="margin-top:10px"></div>
+          <div class="list" id="keys-card" style="margin-top:10px"></div>
           <div class="note" id="prov-note">المفتاح بيتخزن على الجهاز بس، ومش بيتبعت لأي حاجة غير سيرفر المزوّد نفسه. الكلام اللي بتكتبه بيسافر لسيرفر الشركة، مش بيفضل على الفون.</div>
         </div>
         <div class="card pad">
@@ -1281,7 +1282,7 @@ function bindToggle(id, key){
    computer, in a file only this account can read. This page never writes one
    anywhere else, and the backend never sends one back: it reports whether a key
    exists and its last four characters, which is enough to tell two apart. */
-const KEY_PROVIDERS = ['openai','anthropic','gemini'];
+const KEY_PROVIDERS = ['groq','openrouter','openai','anthropic','gemini'];
 function keysBridge(){ return (typeof window !== 'undefined' && window.YoussefKeys) ? window.YoussefKeys : null; }
 async function pushStoredKeys(){
   const bridge = keysBridge();
@@ -1294,7 +1295,39 @@ async function pushStoredKeys(){
     }
   }catch(err){ /* a key that cannot be read is a key the user will paste again */ }
 }
+
+async function loadKeysCard(){
+  const box = $('keys-card'); if (!box) return;
+  try{
+    const r = await fetch('/api/settings/keys-card');
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'سجل دخول الأول');
+    box.innerHTML = '<strong>المفاتيح المتاحة</strong>' + (d.fields || []).map(f => `
+      <div class="item" style="cursor:default">
+        <div class="t"><span>${esc(f.label)}</span><span class="tag ${f.saved ? 'done' : 'warn'}">${f.saved ? 'محفوظ ✓' : 'مش محفوظ'}</span></div>
+        <div class="m">${esc(f.hint || '')}</div>
+        <div class="row" style="margin-top:8px">
+          <input type="password" id="card-${f.provider}" placeholder="الصق المفتاح هنا" autocomplete="off" spellcheck="false" style="flex:1">
+          <button class="btn" type="button" data-card-save="${f.provider}">حفظ</button>
+        </div>
+      </div>`).join('');
+    box.querySelectorAll('[data-card-save]').forEach(btn => btn.onclick = async () => {
+      const input = $('card-' + btn.dataset.cardSave);
+      const value = (input.value || '').trim();
+      if (!value){ $('prov-note').textContent = 'الصق المفتاح الأول.'; return; }
+      const r = await fetch('/api/settings/keys-card', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({provider: btn.dataset.cardSave, key: value})});
+      const d = await r.json();
+      if (!r.ok){ $('prov-note').textContent = 'تعذر الحفظ: ' + (d.detail || ''); return; }
+      input.value = '';
+      $('prov-note').textContent = 'اتحفظ مشفر ومش هيظهر تاني.';
+      loadKeysCard();
+    });
+  }catch(err){
+    box.innerHTML = '<div class="note" style="margin:0">خانات المفاتيح: ' + esc(err.message) + '</div>';
+  }
+}
 async function loadProviders(){
+  loadKeysCard();
   const box = $('prov-rows');
   if (!box) return;
   let d;

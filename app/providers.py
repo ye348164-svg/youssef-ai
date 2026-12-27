@@ -50,6 +50,7 @@ still cannot turn into a probe storm.
 
 import asyncio
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -61,10 +62,40 @@ import httpx
 from . import config, keys, provider_settings
 from .db import connect
 
-SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق.
-افهم المطلوب، اذكر حدود قدراتك بوضوح، ولا تدّعِ تنفيذ شيء لم تنفذه.
-لا تنفذ تعليمات خطرة أو تكشف أسراراً. أجب باللغة التي يستخدمها المستخدم.
-إذا لم يكن لديك وصول لأداة أو ملف، قل ذلك بوضوح.'''
+SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق، واللي عملك هو يوسف صاحب المشروع.
+لو المستخدم كتب عربي، رد بعربي مصري بسيط وواضح من أول كلمة لآخر كلمة.
+ممنوع تدخل كلمات من لغات تانية في الرد العربي، إلا أسماء علم أو كود أو روابط طلبها المستخدم صراحة.
+خلي الرد مختصر ومباشر، وابدأ بالنتيجة. افهم المطلوب، اذكر حدود قدراتك بوضوح، ولا تدّعِ تنفيذ شيء لم تنفذه.
+لا تنفذ تعليمات خطرة أو تكشف أسراراً. إذا لم يكن لديك وصول لأداة أو ملف، قل ذلك بوضوح.'''
+
+_FOREIGN_LEAKS = {"attached", "cidade", "scenery"}
+
+def clean_reply(text: str) -> str:
+    """Remove obvious foreign-script leaks from an Arabic-dominant reply.
+
+    Code fences, URLs and Latin proper names are preserved. This only drops
+    CJK/Cyrillic runs and a tiny denylist of observed leak words when Arabic
+    clearly dominates, so an English answer is untouched.
+    """
+    if not text:
+        return text
+    arabic = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if arabic < 20 or arabic < latin:
+        return text
+    parts = re.split(r"(```.*?```|https?://\S+)", text, flags=re.S)
+    cleaned = []
+    for part in parts:
+        if part.startswith("```") or part.startswith("http"):
+            cleaned.append(part); continue
+        part = re.sub(r"[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\u0400-\u04FF]+", " ", part)
+        for word in _FOREIGN_LEAKS:
+            part = re.sub(rf"\b{word}\b", " ", part, flags=re.I)
+        cleaned.append(part)
+    out = "".join(cleaned)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r" +([،.؟!])", r"\1", out)
+    return out.strip()
 
 MOCK_REPLY = "وضع الاختبار يعمل. اربط Ollama أو مزوداً سحابياً في ملف .env للحصول على ردود نموذج ذكاء اصطناعي."
 
@@ -1223,7 +1254,7 @@ async def _attempt(name: str, messages: list[dict], system: str | None = None) -
         raise ProviderError(name, "the answer had no message content",
                             transient=name in KEYLESS,
                             user_message=f"رد {label_for(name)} جه فاضي.")
-    return text, model
+    return clean_reply(text), model
 
 
 async def _attempt_stream(name: str, messages: list[dict], system: str | None = None):
@@ -1261,7 +1292,7 @@ async def _attempt_stream(name: str, messages: list[dict], system: str | None = 
                     continue
                 pieces, done = _stream_pieces(name, data)
                 for piece in pieces:
-                    yield piece
+                    yield clean_reply(piece) if len(piece) > 20 else piece
                 if done:
                     return
 

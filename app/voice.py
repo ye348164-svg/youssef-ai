@@ -31,16 +31,28 @@ def _base_url() -> str:
     return ""
 
 
+def _groq_key() -> str:
+    try:
+        from . import keys
+        return keys.get_key("groq")
+    except Exception:
+        return ""
+
+
 def status() -> dict:
     configured = bool(_base_url() and config.VOICE_API_KEY)
+    groq = bool(_groq_key())
     return {
-        "configured": configured,
-        "provider": config.VOICE_PROVIDER or None,
-        "stt_model": config.STT_MODEL if configured else None,
+        "configured": configured or groq,
+        "provider": config.VOICE_PROVIDER or ("groq" if groq else None),
+        "stt_model": config.STT_MODEL if configured else (
+            "whisper-large-v3-turbo" if groq else None),
         "tts_model": config.TTS_MODEL if configured else None,
-        "reason": "" if configured else (
-            "الصوت مش مفعّل على السيرفر ده: محتاج مزود صوت (VOICE_PROVIDER وVOICE_API_KEY) "
-            "في إعدادات السيرفر. على تطبيق التليفون الصوت بيشتغل بصوت أندرويد نفسه."
+        "fallback": "android_speech_recognizer",
+        "reason": "" if (configured or groq) else (
+            "تفريغ الريكورد على السيرفر محتاج مفتاح Groq المجاني في خانة "
+            "المفاتيح في الإعدادات. لحد ما يتحط، المايك اللايف بيشتغل "
+            "بتعرّف أندرويد نفسه على التليفون."
         ),
     }
 
@@ -54,6 +66,28 @@ def _require() -> str:
 
 def transcribe(audio: bytes, filename: str = "voice.webm",
                content_type: str = "audio/webm", language: str = "ar") -> dict:
+    # A saved Groq key (free tier) transcribes voice notes with Whisper.
+    if not (_base_url() and config.VOICE_API_KEY) and _groq_key():
+        if not audio:
+            raise ValueError("الملف الصوتي فاضي")
+        if len(audio) > MAX_AUDIO_BYTES:
+            raise ValueError("الملف الصوتي أكبر من الحد المسموح (15MB)")
+        with httpx.Client(timeout=45, trust_env=False) as client:
+            response = client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {_groq_key()}"},
+                files={"file": (filename or "voice.m4a", audio,
+                                content_type or "audio/mp4")},
+                data={"model": "whisper-large-v3-turbo",
+                      "language": language or "ar"},
+            )
+        if response.status_code != 200:
+            raise VoiceUnavailable(
+                f"Groq رفض تفريغ الريكورد ({response.status_code}). "
+                "استخدم المايك اللايف بتعرّف أندرويد.")
+        text = str(response.json().get("text") or "").strip()
+        return {"text": text, "model": "whisper-large-v3-turbo",
+                "provider": "groq"}
     base = _require()
     if not audio:
         raise ValueError("الملف الصوتي فاضي")
