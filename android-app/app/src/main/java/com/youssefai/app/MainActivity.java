@@ -103,9 +103,69 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         if (Store.session(this).isEmpty() || Store.name(this).isEmpty()) {
             showWelcome();
-        } else {
+        } else if (!handleWakeIntent(getIntent())) {
             showChat();
         }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!Store.session(this).isEmpty() && !Store.name(this).isEmpty()) {
+            handleWakeIntent(intent);
+        }
+    }
+
+    /** Wake word heard anywhere: open live, greet out loud, then listen
+     *  for the request (or run the request said in the same breath). */
+    private boolean handleWakeIntent(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(
+                WakeWordService.EXTRA_WAKE, false)) return false;
+        String command = intent.getStringExtra(WakeWordService.EXTRA_COMMAND);
+        intent.removeExtra(WakeWordService.EXTRA_WAKE);
+        intent.removeExtra(WakeWordService.EXTRA_COMMAND);
+        muted = false;
+        showVoice(false);
+        liveConversation = true;
+        setVoiceStatus("أهلًا عايز إيه؟");
+        if (voiceTranscript != null) {
+            voiceTranscript.setText(command == null || command.trim().isEmpty()
+                    ? "" : "انت: " + command.trim());
+        }
+        speakWakeGreeting(command == null ? "" : command.trim());
+        return true;
+    }
+
+    private void speakWakeGreeting(String command) {
+        ensureTts(() -> {
+            Runnable next = () -> {
+                if (!voiceMode || !liveConversation) return;
+                if (command.isEmpty()) {
+                    setVoiceStatus("سامعك… اتكلم");
+                    ensureMicPermission("live");
+                } else {
+                    sendChatMessage(command, true);
+                }
+            };
+            if (!ttsReady || tts == null) {
+                setVoiceStatus("أهلًا عايز إيه؟ (صوت الرد مش متاح على الجهاز)");
+                next.run();
+                return;
+            }
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String utteranceId) {
+                    runOnUiThread(() -> setVoiceState("بيتكلم"));
+                }
+                @Override public void onDone(String utteranceId) {
+                    runOnUiThread(next);
+                }
+                @Override public void onError(String utteranceId) {
+                    runOnUiThread(next);
+                }
+            });
+            tts.speak("أهلًا عايز إيه؟", TextToSpeech.QUEUE_FLUSH,
+                    new Bundle(), "youssef-wake-greeting");
+        });
     }
 
     // ------------------------------------------------------------- welcome
@@ -791,7 +851,10 @@ public class MainActivity extends Activity {
     }
 
     // --------------------------------------------------------------- voice
-    private void showVoice() {
+    private void showVoice() { showVoice(true); }
+
+    private void showVoice(boolean autoListen) {
+        WakeWordService.pause(this);
         voiceMode = true;
         LinearLayout root = column();
         root.setBackgroundColor(BG);
@@ -854,6 +917,7 @@ public class MainActivity extends Activity {
         end.setOnClickListener(v -> {
             stopVoice();
             voiceMode = false;
+            WakeWordService.resume(this);
             showChat();
         });
         root.addView(end, match());
@@ -864,7 +928,7 @@ public class MainActivity extends Activity {
             setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
                     + "تقدر تسجل ريكورد وتبعته، وهنحاول نفرغه على السيرفر.");
             voiceTalkButton.setEnabled(false);
-        } else {
+        } else if (autoListen) {
             // Opening live means start listening right away, after permission.
             liveConversation = true;
             ensureMicPermission("live");
@@ -896,11 +960,29 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED) {
             if ("record".equals(action)) startRecording();
+            else if ("wake".equals(action)) startWakeWord();
             else startListening();
             return;
         }
         pendingVoiceAction = action;
-        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION);
+        if ("wake".equals(action) && Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO,
+                    Manifest.permission.POST_NOTIFICATIONS}, MIC_PERMISSION);
+        } else {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                    MIC_PERMISSION);
+        }
+    }
+
+    private void startWakeWord() {
+        Store.setWakeWordEnabled(this, true);
+        try {
+            WakeWordService.start(this);
+            toast("كلمة التنبيه شغالة: قول «يوسف ايه آي» من أي مكان");
+        } catch (Exception e) {
+            Store.setWakeWordEnabled(this, false);
+            toast("معرفناش نشغل كلمة التنبيه: " + e.getMessage());
+        }
     }
 
     @Override public void onRequestPermissionsResult(int requestCode,
@@ -910,18 +992,26 @@ public class MainActivity extends Activity {
         boolean granted = grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (!granted) {
-            setVoiceStatus("من غير إذن المايك مش هقدر أسمعك أو أسجل. "
-                    + "دوس الزر تاني ووافق لما أندرويد يسألك.");
+            if ("wake".equals(pendingVoiceAction)) {
+                Store.setWakeWordEnabled(this, false);
+                toast("من غير إذن المايك كلمة التنبيه مش هتشتغل");
+            } else {
+                setVoiceStatus("من غير إذن المايك مش هقدر أسمعك أو أسجل. "
+                        + "دوس الزر تاني ووافق لما أندرويد يسألك.");
+            }
             liveConversation = false;
+            pendingVoiceAction = "";
             return;
         }
         if ("record".equals(pendingVoiceAction)) startRecording();
+        else if ("wake".equals(pendingVoiceAction)) startWakeWord();
         else if ("live".equals(pendingVoiceAction)) startListening();
         pendingVoiceAction = "";
     }
 
     private void startListening() {
         if (!voiceMode || listening || sending || recording) return;
+        WakeWordService.pause(this);
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
                     + "استخدم تسجيل الريكورد بدل الكلام اللايف.");
@@ -1011,6 +1101,7 @@ public class MainActivity extends Activity {
 
     private void startRecording() {
         if (recording || sending || listening) return;
+        WakeWordService.pause(this);
         liveConversation = false;
         if (tts != null) tts.stop();
         try {
@@ -1208,6 +1299,8 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         if (voiceMode) stopVoice();
+        // Back to listening for «يوسف ايه آي» from any other app.
+        WakeWordService.resume(this);
     }
 
     @Override protected void onDestroy() {
@@ -1343,6 +1436,43 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+
+        root.addView(text("كلمة التنبيه — «يوسف ايه آي»", 19, WHITE, true));
+        root.addView(text("اختياري ومقفول لحد ما تشغله بنفسك: لو شغلته، "
+                + "التطبيق هيسمع بالمايك طول الوقت عشان لما تقول "
+                + "«يوسف ايه آي» من أي مكان يفتح اللايف ويرد "
+                + "«أهلًا عايز إيه؟» وبعدها يسمع طلبك وينفذه. "
+                + "هيظهر إشعار ثابت طول ما هو شغال وتقدر توقفه منه أو "
+                + "من هنا في أي وقت. تنبيه: الاستماع المستمر بيستهلك "
+                + "بطارية وبيانات، والتعرف على الصوت بتاع أندرويد ممكن "
+                + "يعالج الصوت حسب قواعد خدمة الصوت في جهازك، وأندرويد "
+                + "ممكن يوقف الخدمة لوحده لتوفير البطارية أو لو تطبيق "
+                + "تاني احتاج المايك، وساعتها شغلها من هنا تاني.",
+                15, MUTED, false));
+        TextView wakeStatus = text("", 15, MUTED, false);
+        Button wakeToggle = greenButton("");
+        Runnable refreshWake = () -> {
+            boolean on = Store.wakeWordEnabled(this);
+            wakeToggle.setText(on ? "إيقاف كلمة التنبيه"
+                    : "تشغيل كلمة التنبيه «يوسف ايه آي»");
+            wakeStatus.setText(on
+                    ? "الحالة: شغالة — قول «يوسف ايه آي» من أي مكان"
+                    : "الحالة: مقفولة — المايك مش بيسمع في الخلفية");
+        };
+        wakeToggle.setOnClickListener(v -> {
+            if (Store.wakeWordEnabled(this)) {
+                Store.setWakeWordEnabled(this, false);
+                WakeWordService.stop(this);
+                toast("كلمة التنبيه اتقفلت");
+            } else {
+                ensureMicPermission("wake");
+            }
+            refreshWake.run();
+            new Handler(Looper.getMainLooper()).postDelayed(refreshWake, 900);
+        });
+        root.addView(wakeToggle, match());
+        root.addView(wakeStatus);
+        refreshWake.run();
 
         root.addView(text("التحكم في التليفون", 19, WHITE, true));
         root.addView(text("اختياري: اقرن تليفونك عشان YOUSSEF AI يفتح تطبيقات "
