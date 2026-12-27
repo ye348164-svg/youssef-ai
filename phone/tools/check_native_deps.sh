@@ -50,10 +50,22 @@ for name in $GUARANTEED; do
 done
 
 status=0
-printf '%-58s %-10s %s\n' "library" "machine" "unresolved dependencies"
+printf '%-56s %-10s %-8s %s\n' "library" "machine" "pages" "unresolved dependencies"
 printf '%.0s-' {1..110}; echo
 for file in "${shipped_libs[@]}"; do
   machine="$("$readelf" -h "$file" 2>/dev/null | sed -n 's/^ *Machine: *//p')"
+  # Android 15 can run on 16 KB pages, and a library whose LOAD segments are
+  # aligned to 4 KB does not load there. Every shipped library must be at least
+  # 16 KB aligned.
+  align="$("$readelf" -l "$file" 2>/dev/null | awk '/LOAD/{print $NF}' | sort -u | tail -1)"
+  pages="ok"
+  if [ -n "$align" ]; then
+    value=$((align))
+    if [ "$value" -lt 16384 ]; then
+      pages="4K!"
+      status=1
+    fi
+  fi
   missing=""
   while IFS= read -r need; do
     [ -z "$need" ] && continue
@@ -62,12 +74,12 @@ for file in "${shipped_libs[@]}"; do
       status=1
     fi
   done < <("$readelf" -d "$file" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
-  printf '%-58s %-10s %s\n' "$(basename "$file")" "${machine:-?}" "${missing:-ok}"
+  printf '%-56s %-10s %-8s %s\n' "$(basename "$file")" "${machine:-?}" "$pages" "${missing:-ok}"
 done
 
 echo
 if [ "$status" -ne 0 ]; then
-  echo "FAIL a shipped library needs something the APK does not carry and Android does not guarantee"
+  echo "FAIL a shipped library needs something the APK does not carry and Android does not guarantee, or is not 16 KB page aligned"
   exit 1
 fi
 echo "OK every dependency of every shipped library resolves"

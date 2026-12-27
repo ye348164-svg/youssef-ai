@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,20 @@ class Server:
                 self.proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        # The port is fixed on purpose, so a restart has to wait for it to be free
+        # instead of racing it. On the phone the server starts once, and if the port
+        # is taken the app says so; here the test owns both ends.
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", self.port))
+                return
+            except OSError:
+                time.sleep(0.3)
+            finally:
+                probe.close()
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:

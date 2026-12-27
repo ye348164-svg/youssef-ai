@@ -236,8 +236,30 @@ def main() -> int:
     app.router.add_api_route("/phone/status", phone_status, methods=["GET"], include_in_schema=False)
     app.router.add_api_route("/phone/models", phone_models, methods=["GET"], include_in_schema=False)
 
+    # The port is fixed, not chosen: a random port makes every log line and every
+    # test unreproducible, and turns a failure into a mystery. If it is taken, say
+    # so instead of quietly listening somewhere else.
+    import socket
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # Without this a socket left in TIME_WAIT by a previous run makes the check
+    # fail and the app refuse to start after a crash, which is the moment it most
+    # needs to start.
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        probe.bind(("127.0.0.1", PORT))
+    except OSError as exc:
+        _log(f"port {PORT} is already in use: {exc}")
+        raise SystemExit(
+            f"المنفذ {PORT} مشغول ({exc}). فيه نسخة تانية من التطبيق شغالة، "
+            f"أو تطبيق تاني واخد المنفذ. اقفلها وأعد المحاولة."
+        ) from None
+    finally:
+        probe.close()
+
     import uvicorn
 
+    _log(f"serving on http://127.0.0.1:{PORT} with model {state['model'] or 'none'}")
     print(f"YOUSSEF AI phone backend on http://127.0.0.1:{PORT} (model: {state['model'] or 'none'})", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
     return 0

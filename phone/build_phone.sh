@@ -62,12 +62,14 @@ echo "== 1. the interpreter tree that ships as assets"
 stage="$OUT/stage"
 mkdir -p "$stage/lib/python3.13" "$stage/lib/python3.13/site-packages"
 # The stdlib, minus what a phone never runs.
+# The complete standard library. No module is dropped because a measurement said
+# it was unused: a module nobody imported in a test can be the one that matters on
+# a phone, and a few megabytes cost nothing. The only files left out are the ones
+# that cannot work here at all (ssl.py needs _ssl, and there is no OpenSSL on this
+# target), and caches, which CPython regenerates.
 (cd "$ANDROID_PY/lib/python3.13" && tar cf - \
-    --exclude='test' --exclude='tests' --exclude='idlelib' --exclude='tkinter' \
-    --exclude='ensurepip' --exclude='lib2to3' --exclude='turtledemo' --exclude='pydoc_data' \
-    --exclude='venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='config-3.13*' \
-    --exclude='lib-dynload' --exclude='lib-dynload/_test*' --exclude='lib-dynload/xxlimited*' \
-    --exclude='ssl.py' --exclude='_ssl*' .) \
+    --exclude='ssl.py' --exclude='_ssl*' --exclude='__pycache__' --exclude='*.pyc' \
+    --exclude='lib-dynload' .) \
   | (cd "$stage/lib/python3.13" && tar xf -)
 cp -r "$DEPS"/. "$stage/lib/python3.13/site-packages/"
 find "$stage/lib/python3.13/site-packages" -maxdepth 1 -name '*.dist-info' -prune -exec rm -rf {} +
@@ -131,7 +133,12 @@ echo "== 3. zip the python tree"
 echo "   pyroot.zip: $(du -h "$OUT/assets/pyroot.zip" | cut -f1)"
 
 echo "== 4. the JNI bridge"
-"$CLANGXX" -shared -fPIC -O2 -std=c++17 \
+# -static-libstdc++: the NDK's libc++_shared.so is built for 4 KB pages, and on a
+# 16 KB page device it will not load. Static removes the dependency entirely, so
+# there is one less library to get wrong.
+# -Wl,-z,max-page-size=16384: Android 15 can run devices with 16 KB pages, and a
+# library whose LOAD segments are aligned to 4 KB fails to load there.
+"$CLANGXX" -shared -fPIC -O2 -std=c++17 -Wl,-z,max-page-size=16384 -static-libstdc++ \
   -I"$ANDROID_PY/include/python3.13" \
   "$here/app/jni/pybridge.cpp" \
   -L"$OUT/lib/$ABI" -lpython3.13 -llog \
@@ -158,18 +165,6 @@ javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$PLATFORM_
 echo "== 7. dex"
 "$BUILD_TOOLS/d8" --release --lib "$PLATFORM_JAR" --min-api "$MIN_SDK" --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
-
-echo "== 7b. the C++ runtime the JNI bridge needs"
-# libpybridge is compiled with the NDK's default STL, which is libc++_shared, so
-# the APK has to carry it. A phone proved this the hard way: the first launch died
-# with "library libc++_shared.so not found" before a single line of Python ran.
-# The NDK lays its sysroot out by target triple, not by ABI name.
-CXX_TRIPLE="aarch64-linux-android"
-[ "$ABI" = "x86_64" ] && CXX_TRIPLE="x86_64-linux-android"
-CXX_SHARED="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$CXX_TRIPLE/libc++_shared.so"
-cp "$CXX_SHARED" "$OUT/lib/$ABI/libc++_shared.so"
-"$STRIP" --strip-unneeded "$OUT/lib/$ABI/libc++_shared.so"
-echo "   libc++_shared.so: $(du -h "$OUT/lib/$ABI/libc++_shared.so" | cut -f1)"
 
 echo "== 8. package"
 cp "$OUT/pkg/base.apk" "$OUT/unsigned.apk"
