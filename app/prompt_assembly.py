@@ -106,7 +106,8 @@ def assemble(
                          "dropped": 0, "items": 0, "considered": 0, "kept": 0,
                          "min_coverage": None})
 
-    lesson_block = {"text": "", "chars": 0, "cap": limits["lessons"], "dropped": 0, "used_ids": []}
+    lesson_block = {"text": "", "chars": 0, "cap": limits["lessons"], "dropped": 0, "used_ids": [],
+                    "considered": 0, "kept": 0, "min_coverage": None}
     if with_lessons:
         lesson_block = lessons.render(text, limits["lessons"])
         sections.append(
@@ -117,11 +118,18 @@ def assemble(
                 "dropped": lesson_block["dropped"],
                 "items": len(lesson_block["used_ids"]),
                 "ids": lesson_block["used_ids"],
+                # How many lessons the search offered and how many the relevance
+                # gate let through. Zero kept is a result, not a failure: it
+                # means no stored lesson was about this message.
+                "considered": lesson_block.get("considered", 0),
+                "kept": lesson_block.get("kept", len(lesson_block["used_ids"])),
+                "min_coverage": lesson_block.get("min_coverage"),
             }
         )
     else:
         sections.append({"name": "lessons", "chars": 0, "cap": limits["lessons"],
-                         "dropped": 0, "items": 0, "ids": []})
+                         "dropped": 0, "items": 0, "ids": [], "considered": 0, "kept": 0,
+                         "min_coverage": None})
 
     parts = [base_text]
     if context["text"]:

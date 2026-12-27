@@ -40,7 +40,13 @@ import re
 import sqlite3
 
 from .db import connect
-from .memory import normalize
+from .relevance import (
+    SUBSTRING_WINDOW,
+    content_tokens,
+    normalize,
+    select,
+    token_expression,
+)
 from .services import audit
 
 HINT = "hint"
@@ -180,14 +186,6 @@ def fingerprint(trigger: str, wrong: str) -> str:
 
 def _search_text(trigger: str, wrong: str, correct: str) -> str:
     return normalize(" ".join((trigger, wrong, correct)))
-
-
-def _tokens(text: str) -> list[str]:
-    return [word for word in re.findall(r"\w+", normalize(text), re.UNICODE) if len(word) > 1][:16]
-
-
-def _match_expression(text: str) -> str:
-    return " OR ".join('"' + token.replace('"', '""') + '"' for token in _tokens(text))
 
 
 def _row(row) -> dict:
@@ -356,13 +354,23 @@ def safe_capture(*args, **kwargs) -> dict | None:
 
 
 # ------------------------------------------------------------------- retrieval
-def _candidates(query: str) -> list[dict]:
+def _haystack(row) -> str:
+    """The text a lesson is matched on: what went wrong, and what to do instead."""
+    return row["search_text"] or normalize(" ".join((row["trigger"], row["wrong"], row["correct"])))
+
+
+def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
+    """Every lesson a search puts on the table, and the engine that found them.
+
+    This is candidate gathering, not the decision: a lesson reaches the prompt
+    only after ``relevance.select`` has scored it. The search expression is built
+    from content words only (``relevance.token_expression``), because the old one
+    ORed every word longer than one character, so "is" or "في" alone was enough to
+    match a lesson about something else entirely.
+    """
     _ensure()
-    text = (query or "").strip()
-    if not text:
-        return []
     if fts_available():
-        expression = _match_expression(text)
+        expression = token_expression(tokens)
         if expression:
             try:
                 with connect() as c:
@@ -372,55 +380,84 @@ def _candidates(query: str) -> list[dict]:
                         "WHERE lessons_fts MATCH ? AND l.status <> ? ORDER BY score LIMIT 20",
                         (expression, RETIRED),
                     ).fetchall()
-                found = [_row(row) for row in rows]
-                words = _tokens(text)
-                for row, item in zip(rows, found):
+                found = []
+                for row in rows:
+                    item = _row(row)
                     item["score"] = float(row["score"])
-                    haystack = row["search_text"] or normalize(
-                        " ".join((row["trigger"], row["wrong"], row["correct"]))
-                    )
-                    # How many of the query's words this lesson actually contains.
-                    # BM25 alone lets a lesson that shares one common word outrank
-                    # one that shares the rare word the user actually typed.
-                    item["hits"] = sum(1 for word in words if word in haystack)
-                return found
+                    item["search_text"] = _haystack(row)
+                    found.append(item)
+                return found, "fts5"
             except sqlite3.Error:
                 pass  # a broken index must not break a reply
-    words = [word for word in normalize(text).split() if word]
+    # No index: the same question answered by a scan. Slower, not different.
     with connect() as c:
         rows = c.execute(
-            "SELECT * FROM lessons WHERE status <> ? ORDER BY id DESC LIMIT 500", (RETIRED,)
+            "SELECT * FROM lessons WHERE status <> ? ORDER BY id DESC LIMIT ?",
+            (RETIRED, SUBSTRING_WINDOW),
         ).fetchall()
     found = []
     for row in rows:
-        haystack = row["search_text"] or normalize(" ".join((row["trigger"], row["wrong"], row["correct"])))
-        if all(word in haystack for word in words):
-            item = _row(row)
-            item["score"] = 0.0
-            item["hits"] = sum(1 for word in words if word in haystack)
-            found.append(item)
-    return found
+        item = _row(row)
+        item["score"] = 0.0
+        item["search_text"] = _haystack(row)
+        found.append(item)
+    return found, "substring"
+
+
+def _order(item: dict) -> tuple:
+    """A promoted rule outranks a hint, then the best coverage wins.
+
+    This is the rule that was here before the gate: a rule survived a repeat or
+    the user's own confirmation, so it goes first. What changed is that a lesson
+    has to be about the message before it is ranked at all.
+    """
+    return (
+        0 if item["status"] == RULE else 1,
+        -float(item.get("coverage") or 0.0),
+        float(item.get("score") or 0.0),
+        -int(item["id"]),
+    )
 
 
 def retrieve(query: str, limit: int = RETRIEVE_LIMIT) -> dict:
     """The lessons worth putting in front of the model for this message.
 
-    A promoted rule outranks a hint: it survived a repeat or the user's own
-    confirmation. Within a group, the search order decides.
+    A lesson is kept only when it shares at least one content word with the
+    message and covers the same floor memories must cover
+    (``config.MEMORY_MIN_COVERAGE``). Nothing relevant means no lessons at all:
+    a lesson that is not about this message is not harmless advice, it is a
+    wrong instruction, which is how two lessons about a failed ``workspace_read``
+    ended up in the prompt for a question about the capital of Japan.
+
+    ``candidates`` is how many lessons the search put on the table; ``kept`` is
+    how many survived the gate.
     """
     cap = max(1, min(int(limit or RETRIEVE_LIMIT), 10))
-    found = _candidates(query)
-    # More shared words first, then a promoted rule over a hint, then the search
-    # order. A rule that has nothing to do with this message is still not shown.
-    found.sort(
-        key=lambda item: (
-            -int(item.get("hits", 0)),
-            0 if item["status"] == RULE else 1,
-            float(item.get("score", 0.0)),
-            -item["id"],
-        )
+    tokens = content_tokens(query)
+    if not tokens:
+        return {
+            "items": [],
+            "candidates": 0,
+            "considered": 0,
+            "kept": 0,
+            "tokens": [],
+            "min_coverage": select(query, [], cap=cap)["min_coverage"],
+            "engine": "no-content-words",
+            "reason": "no-content-words",
+        }
+    found, engine = _candidates(tokens)
+    report = select(
+        query,
+        found,
+        cap=cap,
+        tokens=tokens,
+        text_of=lambda item: item["search_text"],
+        order=_order,
     )
-    return {"items": found[:cap], "candidates": len(found)}
+    report["items"] = report["results"]
+    report["candidates"] = report["considered"]
+    report["engine"] = engine
+    return report
 
 
 HEADER = (
@@ -439,12 +476,10 @@ def render(query: str, char_cap: int = RETRIEVE_CHAR_CAP) -> dict:
     found = retrieve(query)
     lines: list[str] = []
     used: list[int] = []
-    dropped = 0
     total = len(HEADER)
     for item in found["items"]:
         line = f"- ({item['status']}) {item['trigger']} → {item['correct']}"
         if total + len(line) + 1 > cap:
-            dropped += 1
             continue
         lines.append(line)
         used.append(item["id"])
@@ -457,8 +492,13 @@ def render(query: str, char_cap: int = RETRIEVE_CHAR_CAP) -> dict:
         "chars": len(text),
         "cap": cap,
         "used_ids": used,
-        "dropped": dropped + max(0, found["candidates"] - len(found["items"])),
-        "engine": "fts5" if fts_available() else "substring",
+        # Every lesson the search put on the table, minus the ones the model
+        # actually reads: the gate's refusals and the character cap's, together.
+        "dropped": max(0, found["candidates"] - len(used)),
+        "considered": found["considered"],
+        "kept": len(used),
+        "min_coverage": found["min_coverage"],
+        "engine": found["engine"],
     }
 
 

@@ -155,6 +155,7 @@ EXPECT = {
     "R22": "The tool list is exactly what the app ships, and an unknown tool is refused.",
     "R23": "The same fact is stored once.",
     "R24": "Only a memory that is relevant to the question reaches the prompt.",
+    "R25": "Only a lesson that is relevant to the message reaches the prompt.",
 }
 
 

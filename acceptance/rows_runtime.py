@@ -305,6 +305,56 @@ def r24_retrieval_is_relevant(st: Stack, row: Row) -> None:
     row.finish(all(checks))
 
 
+def r25_lessons_are_relevant(st: Stack, row: Row) -> None:
+    """A lesson from a failure is not pushed into an unrelated question.
+
+    R24's defect, one table over. The lessons search ORed every word of the
+    message with no coverage floor, so two lessons about a failed
+    ``workspace_read`` reached a question about the capital of Japan. This row
+    really fails a read (the executor's own capture path writes the lesson),
+    then asks the question and reads the prompt the app actually sent.
+    """
+    from .rows_chat import _chat_bodies, _prompt_text
+
+    status, _body = st.post(row, "/api/tools/workspace_read/run", {"args": {"path": "missing-r25.txt"}})
+    captured = st.db(
+        "SELECT id, trigger FROM lessons WHERE trigger LIKE 'workspace_read failed%' ORDER BY id DESC LIMIT 1"
+    )
+
+    before = len(st.proxy_records())
+    chat_status, chat = st.post(row, "/api/chat", {"message": "What is the capital of Japan? Answer in one word."})
+    bodies = _chat_bodies(st.records_since(before))
+    sent = _prompt_text(bodies[0]) if bodies else ""
+    report = (chat or {}).get("prompt_report") or {}
+    section = next((item for item in report.get("sections", []) if item.get("name") == "lessons"), {})
+    row.notes.append("prompt the app sent for the Japan question: " + clip(sent, 400))
+
+    checks = [
+        row.ok(status in (400, 404), f"the read of a missing file failed (HTTP {status})"),
+        row.ok(bool(captured), f"that failure was written down as a lesson: {clip(captured, 200)}"),
+        row.ok(chat_status == 200, f"the Japan question was answered (HTTP {chat_status})"),
+        row.ok("[[SECTION:lessons" not in sent, "no lesson section reached a question about Japan"),
+        row.ok("[[SECTION:user-context]]" not in sent, "no memory section reached it either"),
+        row.ok(
+            section.get("kept") == 0,
+            f"the report says {section.get('kept')} lesson(s) kept of {section.get('considered')} considered",
+        ),
+    ]
+
+    # And a message that really is about that failure still gets the lesson: the
+    # gate must be a gate, not a mute button.
+    before = len(st.proxy_records())
+    st.post(row, "/api/chat", {"message": "workspace read failed, what should I check?"})
+    bodies = _chat_bodies(st.records_since(before))
+    matched = _prompt_text(bodies[0]) if bodies else ""
+    checks.append(
+        row.ok("[[SECTION:lessons" in matched, "a question about the same failure still carries the lesson")
+    )
+    if not all(checks):
+        row.fail("the lessons gate let an unrelated lesson through, or swallowed a relevant one")
+    row.finish(all(checks))
+
+
 ROWS = [
     ("R14", "Provider failure: honest error, no invented reply", r14_provider_failure_is_honest),
     ("R15", "Provider recovery after a restart", r15_provider_recovery),
@@ -317,6 +367,7 @@ ROWS = [
     ("R22", "The tool registry matches what the app claims", r22_tool_registry),
     ("R23", "The same memory is stored once", r23_memory_duplicate),
     ("R24", "Only a relevant memory reaches the prompt", r24_retrieval_is_relevant),
+    ("R25", "Only a relevant lesson reaches the prompt", r25_lessons_are_relevant),
 ]
 
 MODEL_ROWS = {"R05", "R21"}
