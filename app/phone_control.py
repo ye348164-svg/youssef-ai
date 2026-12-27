@@ -43,6 +43,7 @@ COMMAND_TTL_SECONDS = 120
 KNOWN_APPS = {
     "tiktok": "com.zhiliaoapp.musically",
     "تيك توك": "com.zhiliaoapp.musically",
+    "تيكتوك": "com.zhiliaoapp.musically",
     "whatsapp": "com.whatsapp",
     "واتساب": "com.whatsapp",
     "efootball": "jp.konami.pesam",
@@ -51,6 +52,26 @@ KNOWN_APPS = {
     "يوتيوب": "com.google.android.youtube",
     "telegram": "org.telegram.messenger",
     "تليجرام": "org.telegram.messenger",
+    "instagram": "com.instagram.android",
+    "انستجرام": "com.instagram.android",
+    "facebook": "com.facebook.katana",
+    "فيسبوك": "com.facebook.katana",
+    "messenger": "com.facebook.orca",
+    "ماسنجر": "com.facebook.orca",
+    "chrome": "com.android.chrome",
+    "كروم": "com.android.chrome",
+    "gmail": "com.google.android.gm",
+    "maps": "com.google.android.apps.maps",
+    "spotify": "com.spotify.music",
+    "netflix": "com.netflix.mediaclient",
+    "x": "com.twitter.android",
+    "snapchat": "com.snapchat.android",
+    "capcut": "com.lemon.lvoverseas",
+    "roblox": "com.roblox.client",
+    "pubg": "com.tencent.ig",
+    "free fire": "com.dts.freefireth",
+    "minecraft": "com.mojang.minecraftpe",
+    "الإعدادات": "com.android.settings",
 }
 
 COMMAND_TYPES = ("open_app", "tap_text", "type_text", "back", "home", "send_message")
@@ -272,6 +293,17 @@ def confirm(user_id: str, command_id: str, approve: bool) -> dict:
         c.execute("UPDATE phone_commands SET status=? WHERE id=?", (status, command_id))
     _audit(user_id, "command_confirmed" if approve else "command_rejected", row["type"])
     return {"command_id": command_id, "status": status}
+
+
+def command_status(user_id: str, command_id: str) -> dict | None:
+    """Status/result of one of the user's commands, for a truthful reply."""
+    _ensure()
+    with connect() as c:
+        row = c.execute(
+            "SELECT status,result FROM phone_commands WHERE id=? AND user_id=?",
+            (command_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def poll(token: str) -> dict:

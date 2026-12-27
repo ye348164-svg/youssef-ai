@@ -49,6 +49,91 @@ PHONE_WORDS = ("افتح تيك توك", "افتح واتساب", "افتح يو
 DEVICE_WORDS = ("عندك تليفون", "عندك كمبيوتر", "الأجهزة المتاحة", "الاجهزة المتاحة",
                 "device status", "what devices")
 
+# Opening an app on the paired phone is a direct command, not a question for
+# the model. People write it many ways («افتح التيكتوك», «افتح تيكتوك»,
+# «شغّل الواتس», "open TikTok"), so matching is done on a normalized form
+# instead of a handful of exact phrases that silently miss most spellings.
+_APP_ALIASES = {
+    "تيكتوك": "TikTok", "تيك توك": "TikTok", "tiktok": "TikTok",
+    "tik tok": "TikTok",
+    "واتساب": "WhatsApp", "واتس اب": "WhatsApp", "واتس": "WhatsApp",
+    "whatsapp": "WhatsApp",
+    "يوتيوب": "YouTube", "youtube": "YouTube",
+    "انستجرام": "Instagram", "انستغرام": "Instagram", "انستا": "Instagram",
+    "instagram": "Instagram",
+    "فيسبوك": "Facebook", "فيس بوك": "Facebook", "فيس": "Facebook",
+    "facebook": "Facebook",
+    "ماسنجر": "Messenger", "messenger": "Messenger",
+    "تليجرام": "Telegram", "تيليجرام": "Telegram", "telegram": "Telegram",
+    "اي فوتبول": "eFootball", "ايفوتبول": "eFootball", "بيس": "eFootball",
+    "efootball": "eFootball",
+    "كروم": "Chrome", "جوجل كروم": "Chrome", "chrome": "Chrome",
+    "جيميل": "Gmail", "جميل": "Gmail", "gmail": "Gmail",
+    "خرايط": "Maps", "خرائط": "Maps", "خرايط جوجل": "Maps",
+    "خرائط جوجل": "Maps", "maps": "Maps", "google maps": "Maps",
+    "كاميرا": "الكاميرا", "camera": "الكاميرا",
+    "معرض": "المعرض", "صور": "المعرض", "gallery": "المعرض",
+    "ساعه": "الساعة", "منبه": "الساعة", "clock": "الساعة",
+    "حاسبه": "الحاسبة", "اله حاسبه": "الحاسبة", "calculator": "الحاسبة",
+    "سبوتيفاي": "Spotify", "spotify": "Spotify",
+    "نتفليكس": "Netflix", "netflix": "Netflix",
+    "تويتر": "X", "اكس": "X", "twitter": "X",
+    "سناب شات": "Snapchat", "سناب": "Snapchat", "snapchat": "Snapchat",
+    "كاب كات": "CapCut", "كابكت": "CapCut", "capcut": "CapCut",
+    "روبلوكس": "Roblox", "roblox": "Roblox",
+    "ببجي": "PUBG", "pubg": "PUBG",
+    "فري فاير": "Free Fire", "free fire": "Free Fire",
+    "ماين كرافت": "Minecraft", "minecraft": "Minecraft",
+    "اعدادات التليفون": "الإعدادات", "phone settings": "الإعدادات",
+}
+# «افتح الملف/الرابط/المحادثة» is not a phone command.
+_NOT_APPS = {"ملف", "رابط", "لينك", "محادثه", "شات", "كتاب", "صفحه", "موقع",
+             "اعدادات", "باب", "نافذه", "file", "link", "chat", "settings"}
+_OPEN_VERB_RE = re.compile(
+    r"^(?:لو سمحت\s+|من فضلك\s+|please\s+)?"
+    r"(?:(?:ممكن|تقدر|عايزك|عاوزك|ياريت)\s+(?:تفتح|تشغل|تفتحلي|تشغللي)\s+"
+    r"|(?:افتح|افتحلي|افتح لي|شغل|شغللي|شغل لي|دخلني علي|وديني علي|"
+    r"open|launch|start|run)\s+)"
+    r"(?:لي\s+)?(?:تطبيق\s+|ابليكيشن\s+|app\s+|application\s+)?(.+)$"
+)
+
+
+def _normalize_command(text: str) -> str:
+    value = (text or "").strip().lower()
+    value = re.sub(r"[\u064b-\u0652\u0640]", "", value)  # diacritics/tatweel
+    for src, dst in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ٱ", "ا"),
+                     ("ؤ", "و"), ("ئ", "ي"), ("ى", "ي"), ("ة", "ه")):
+        value = value.replace(src, dst)
+    value = re.sub(r"[؟?!.,،؛:;\"'«»“”()\[\]]", " ", value)
+    return " ".join(value.split())
+
+
+def parse_open_app_command(text: str) -> str | None:
+    """Canonical app name for a direct «افتح …» command, else None.
+
+    Deterministic and model-free: «افتح التيكتوك» and «افتح تيكتوك» both
+    resolve to TikTok. Questions («ازاي افتح تيكتوك؟») do not match because
+    the open verb must lead the message.
+    """
+    normalized = _normalize_command(text)
+    match = _OPEN_VERB_RE.match(normalized)
+    if not match:
+        return None
+    app = match.group(1).strip()
+    for suffix in (" علي تليفوني", " في تليفوني", " علي التليفون",
+                   " on my phone", " please", " لو سمحت"):
+        if app.endswith(suffix):
+            app = app[: -len(suffix)].strip()
+    if app.startswith("ال") and len(app) > 2:
+        app = app[2:].strip()
+    if not app or app.split()[0] in _NOT_APPS or len(app) > 40 or len(app.split()) > 4:
+        return None
+    if app in _APP_ALIASES:
+        return _APP_ALIASES[app]
+    if not re.fullmatch(r"[\w\u0600-\u06ff ]+", app):
+        return None
+    return app
+
 
 @dataclass
 class PlanStep:
@@ -152,8 +237,15 @@ class BasicPlanner:
                     )
                 )
 
+        # Opening an app on the paired phone wins over every other rule:
+        # it is a direct command for the phone tool, never a model question.
+        phone_app = None if url else parse_open_app_command(text)
+        if phone_app:
+            steps.append(PlanStep(index=0, action="tool", tool="phone_command",
+                                  args={"action": "open", "app": phone_app},
+                                  description=f"افتح {phone_app} على تليفونك المقترن"))
         # Practical chat tools: search, reminders, tables, posters, phone.
-        if not url and any(word in lowered for word in WEB_SEARCH_WORDS):
+        elif not url and any(word in lowered for word in WEB_SEARCH_WORDS):
             query = self._after_colon(text) or self._quoted(text) or text
             for word in WEB_SEARCH_WORDS:
                 query = query.replace(word, " ")
@@ -190,14 +282,6 @@ class BasicPlanner:
                                   args={"path": f"poster-{int(_time.time()) % 100000}.svg",
                                         "title": title[:80], "subtitle": "YE."},
                                   description="اعمل صورة بوستر (محتاج موافقة)"))
-        elif any(word in lowered for word in PHONE_WORDS):
-            app = ("TikTok" if "تيك" in lowered or "tiktok" in lowered
-                   else "WhatsApp" if "واتس" in lowered or "whatsapp" in lowered
-                   else "YouTube" if "يوتيوب" in lowered or "youtube" in lowered
-                   else "Instagram")
-            steps.append(PlanStep(index=0, action="tool", tool="phone_command",
-                                  args={"action": "open", "app": app},
-                                  description=f"افتح {app} على تليفونك المقترن (محتاج موافقة)"))
 
         # Development and media: scaffold, tests, code search, media, charts.
         # These run before the generic file rules, whose keywords they share.

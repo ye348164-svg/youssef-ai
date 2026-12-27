@@ -299,29 +299,49 @@ public class MainActivity extends Activity {
         LinearLayout root = column();
         root.setBackgroundColor(BG);
 
+        // Clean horizontal header: YE mark + one-line title on one side,
+        // quiet round icon buttons on the other. The title never wraps
+        // letter-by-letter because the buttons are fixed-size icons.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(12), dp(16), dp(12));
+        header.setPadding(dp(14), dp(10), dp(14), dp(10));
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
-        header.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView title = text("  YOUSSEF AI", 20, WHITE, true);
-        header.addView(title, new LinearLayout.LayoutParams(0,
+        header.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout titleBox = column();
+        titleBox.setPadding(dp(10), 0, dp(10), 0);
+        TextView title = text("YOUSSEF AI", 19, WHITE, true);
+        title.setSingleLine(true);
+        title.setPadding(0, 0, 0, 0);
+        titleBox.addView(title);
+        TextView subtitle = text("مساعدك الشخصي", 12, MUTED, false);
+        subtitle.setSingleLine(true);
+        subtitle.setPadding(0, 0, 0, 0);
+        titleBox.addView(subtitle);
+        header.addView(titleBox, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button conversations = greenButton("المحادثات");
+        Button conversations = iconButton("☰", "المحادثات السابقة");
         conversations.setOnClickListener(v -> showConversations());
-        header.addView(conversations);
-        Button newChat = greenButton("جديدة");
+        header.addView(conversations,
+                new LinearLayout.LayoutParams(dp(44), dp(44)));
+        Button newChat = iconButton("＋", "محادثة جديدة");
         newChat.setOnClickListener(v -> {
             Store.setConversationId(this, 0);
             showChat();
         });
-        header.addView(newChat);
-        Button settings = greenButton("الإعدادات");
+        LinearLayout.LayoutParams newParams =
+                new LinearLayout.LayoutParams(dp(44), dp(44));
+        newParams.setMargins(dp(6), 0, dp(6), 0);
+        header.addView(newChat, newParams);
+        Button settings = iconButton("⚙", "الإعدادات");
         settings.setOnClickListener(v -> showSettings());
-        header.addView(settings);
+        header.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
         root.addView(header);
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(34, 38, 34));
+        root.addView(divider, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
         chatScroll = new ScrollView(this);
         messages = column();
@@ -346,12 +366,13 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        bar.setPadding(dp(6), dp(5), dp(6), dp(5));
         GradientDrawable composerBg = new GradientDrawable();
-        composerBg.setColor(CARD);
+        composerBg.setColor(Color.rgb(30, 32, 38));
         composerBg.setCornerRadius(dp(30));
-        composerBg.setStroke(dp(1), Color.rgb(48, 52, 48));
+        composerBg.setStroke(dp(1), Color.rgb(58, 64, 58));
         bar.setBackground(composerBg);
+        bar.setElevation(dp(6));
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -365,7 +386,7 @@ public class MainActivity extends Activity {
         attach.setBackgroundColor(Color.TRANSPARENT);
         attach.setContentDescription("ارفع صورة أو ملف أو فيديو");
         attach.setOnClickListener(v -> pickAttachment());
-        bar.addView(attach, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        bar.addView(attach, new LinearLayout.LayoutParams(dp(46), dp(50)));
         Button mic = new Button(this);
         mic.setText("🎙");
         mic.setTextColor(WHITE);
@@ -373,8 +394,8 @@ public class MainActivity extends Activity {
         mic.setContentDescription("محادثة صوتية وتسجيل ريكورد");
         mic.setTextSize(20);
         mic.setOnClickListener(v -> showVoice());
-        bar.addView(mic, new LinearLayout.LayoutParams(dp(52), dp(52)));
-        chatInput = input("اكتب رسالتك…", InputType.TYPE_CLASS_TEXT
+        bar.addView(mic, new LinearLayout.LayoutParams(dp(46), dp(50)));
+        chatInput = input("اسأل YOUSSEF AI…", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         chatInput.setSingleLine(false);
         chatInput.setMaxLines(4);
@@ -394,7 +415,7 @@ public class MainActivity extends Activity {
         circle.setColor(GREEN);
         send.setBackground(circle);
         send.setOnClickListener(v -> sendMessage());
-        bar.addView(send, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        bar.addView(send, new LinearLayout.LayoutParams(dp(50), dp(50)));
         root.addView(bar);
 
         setContentView(root);
@@ -740,16 +761,21 @@ public class MainActivity extends Activity {
 
     private void addBubble(String value, boolean mine) {
         TextView bubble = text(value, 16, mine ? Color.BLACK : WHITE, false);
-        bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
+        bubble.setPadding(dp(15), dp(11), dp(15), dp(11));
+        bubble.setLineSpacing(dp(3), 1.08f);
+        bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.84f));
+        GradientDrawable bg = new GradientDrawable();
         if (mine) {
-            GradientDrawable bg = new GradientDrawable();
             bg.setColor(GREEN);
             bg.setCornerRadius(dp(22));
-            bubble.setBackground(bg);
         } else {
-            bubble.setBackgroundColor(Color.TRANSPARENT);
-            bubble.setPadding(dp(6), dp(10), dp(6), dp(10));
+            // Assistant replies sit on a quiet card, ChatGPT/Gemini-style,
+            // instead of bare text floating on the background.
+            bg.setColor(Color.rgb(24, 26, 30));
+            bg.setCornerRadius(dp(20));
+            bg.setStroke(dp(1), Color.rgb(42, 46, 42));
         }
+        bubble.setBackground(bg);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1631,6 +1657,23 @@ public class MainActivity extends Activity {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(CARD);
         bg.setCornerRadius(dp(12));
+        view.setBackground(bg);
+        return view;
+    }
+
+    /** Quiet round icon button for the header (not a big green slab). */
+    private Button iconButton(String glyph, String description) {
+        Button view = new Button(this);
+        view.setText(glyph);
+        view.setTextColor(WHITE);
+        view.setTextSize(19);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setContentDescription(description);
+        view.setPadding(0, 0, 0, 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(CARD);
+        bg.setStroke(dp(1), Color.rgb(48, 52, 48));
         view.setBackground(bg);
         return view;
     }
