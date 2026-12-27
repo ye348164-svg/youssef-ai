@@ -11,6 +11,7 @@ rule and the promise that nothing leaves this machine.
 """
 
 import json
+import threading
 
 import httpx
 
@@ -82,8 +83,40 @@ def runtime_status(timeout: float = 5.0) -> dict:
     return providers.status_snapshot(timeout=timeout)
 
 
-def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0) -> str:
+_constraint_lock = threading.Lock()
+_last_constraint: dict | None = None
+
+
+def _remember_constraint(state: dict) -> None:
+    """Keep the constraint decision of the last plan request, for the status page."""
+    global _last_constraint
+    with _constraint_lock:
+        _last_constraint = {
+            key: state.get(key)
+            for key in ("mechanism", "enforced", "reason", "checked_at", "cached")
+        }
+
+
+def last_constraint() -> dict | None:
+    """Which decoding constraint the most recent plan request carried, and why."""
+    with _constraint_lock:
+        return dict(_last_constraint) if _last_constraint else None
+
+
+def complete_json(
+    prompt: str,
+    system: str | None = None,
+    timeout: float = 120.0,
+    grammar: str | None = None,
+    schema: dict | None = None,
+) -> str:
     """One blocking call to the local model, asking for JSON back.
+
+    ``grammar`` (GBNF, generated from the tool registry) and ``schema`` (the same
+    plan as JSON schema) are the constraint the caller wants; which one is sent
+    is decided by what this engine has been shown to honour. When it honours
+    neither, the request keeps plain JSON mode and ``last_constraint()`` says so
+    instead of letting the caller believe the constraint was applied.
 
     Only the local engine is used. There is no cloud fallback: a planner that
     silently reaches a paid service would break both the budget rule and the
@@ -91,6 +124,12 @@ def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0
     """
     if (config.AI_PROVIDER or "").strip().lower() != "ollama":
         raise LLMUnavailable("the planner needs AI_PROVIDER=ollama; the mock provider cannot plan")
+    constraint = providers.decoding_constraint(
+        grammar=grammar,
+        schema=schema,
+        timeout=min(float(timeout), config.CONSTRAINT_PROBE_TIMEOUT_SECONDS),
+    )
+    _remember_constraint(constraint)
     payload = {
         "model": config.OLLAMA_MODEL,
         "messages": [
@@ -98,7 +137,7 @@ def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0
             {"role": "user", "content": prompt},
         ],
         "stream": False,
-        "format": "json",
+        **constraint["fields"],
         "options": {"temperature": 0},
     }
     try:
