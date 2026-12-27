@@ -424,6 +424,11 @@ public class MainActivity extends Activity {
         }
         if (voiceMode) setVoiceStatus("YOUSSEF AI بيفكر…");
         else typing.setText("YOUSSEF AI بيكتب…");
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (!sending) return;
+            if (voiceMode) setVoiceStatus("استنى شوية، لسه بيفكر…");
+            else if (typing != null) typing.setText("استنى شوية، لسه بيكتب…");
+        }, 6000);
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject().put("message", message);
@@ -854,6 +859,7 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ settings
+    // Key card replaces the old single /api/settings/groq-key field.
     private void showSettings() {
         LinearLayout root = column();
         root.setBackgroundColor(BG);
@@ -862,50 +868,78 @@ public class MainActivity extends Activity {
         root.addView(text("الاسم: " + Store.name(this) + "  •  السن: " + Store.age(this),
                 16, MUTED, false));
 
-        root.addView(text("مفتاح Groq (اختياري)", 19, WHITE, true));
-        root.addView(text("لو عندك مفتاح Groq المجاني، الصقه هنا وهيتحفظ مشفر على "
-                + "السيرفر لحسابك ويشتغل على طول. من غيره الذكاء المجاني شغال برضه.",
-                15, MUTED, false));
-        EditText groqKey = input("الصق مفتاح Groq هنا",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        root.addView(groqKey, match());
-        TextView groqStatus = text("", 15, MUTED, false);
-        Button saveGroq = greenButton("حفظ المفتاح");
-        saveGroq.setOnClickListener(v -> {
-            String value = groqKey.getText().toString().trim();
-            if (value.isEmpty()) { toast("الصق المفتاح الأول"); return; }
-            saveGroq.setEnabled(false);
-            new Thread(() -> {
-                try {
-                    JSONObject body = new JSONObject().put("key", value);
-                    Api.post(SERVER, "/api/settings/groq-key", body,
-                            "Bearer " + Store.session(this));
-                    runOnUiThread(() -> {
-                        groqKey.setText("");
-                        groqStatus.setText("الحالة: محفوظ ✓");
-                        saveGroq.setEnabled(true);
-                        toast("اتحفظ واشتغل");
-                    });
-                } catch (Exception e) {
-                    runOnUiThread(() -> {
-                        groqStatus.setText("الحالة: ما اتحفظش");
-                        saveGroq.setEnabled(true);
-                        toast("الحفظ فشل: " + e.getMessage());
-                    });
-                }
-            }).start();
-        });
-        root.addView(saveGroq, match());
-        root.addView(groqStatus);
+        root.addView(text("المفاتيح المتاحة (اختياري) — مفتاح Groq (اختياري) وغيره", 19, WHITE, true));
+        root.addView(text("كل خانة زي كلمة السر: الصق المفتاح واحفظ، وهيتحفظ "
+                + "مشفر على السيرفر لحسابك ومش هيظهر تاني. من غير أي مفتاح "
+                + "الذكاء المجاني شغال برضه.", 15, MUTED, false));
+        String[][] keyFields = {
+            {"groq", "مفتاح Groq", "ذكاء أسرع وتفريغ ريكورد"},
+            {"openrouter", "مفتاح OpenRouter", "نماذج مجانية احتياطية"},
+            {"gemini", "مفتاح Gemini", "ذكاء Google بحدود مجانية"},
+            {"magic_hour", "مفتاح Magic Hour", "فيديو سينمائي وأنمي بحدود مجانية"},
+            {"supabase_url", "رابط Supabase", "https://...supabase.co"},
+            {"supabase_publishable", "مفتاح Supabase العام", "Publishable key"},
+            {"supabase_secret", "مفتاح Supabase السري", "Secret key — للسيرفر بس"},
+        };
+        java.util.Map<String, TextView> keyStatus = new java.util.HashMap<>();
+        for (String[] field : keyFields) {
+            String provider = field[0];
+            root.addView(text(field[1], 16, WHITE, true));
+            root.addView(text(field[2], 13, MUTED, false));
+            EditText keyInput = input("الصق " + field[1] + " هنا",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            root.addView(keyInput, match());
+            TextView statusLine = text("الحالة: …", 14, MUTED, false);
+            keyStatus.put(provider, statusLine);
+            Button save = greenButton("حفظ " + field[1]);
+            save.setOnClickListener(v -> {
+                String value = keyInput.getText().toString().trim();
+                if (value.isEmpty()) { toast("الصق المفتاح الأول"); return; }
+                save.setEnabled(false);
+                new Thread(() -> {
+                    try {
+                        JSONObject body = new JSONObject()
+                                .put("provider", provider).put("key", value);
+                        Api.post(SERVER, "/api/settings/keys-card", body,
+                                "Bearer " + Store.session(this));
+                        runOnUiThread(() -> {
+                            keyInput.setText("");
+                            statusLine.setText("الحالة: محفوظ ✓");
+                            save.setEnabled(true);
+                            toast("اتحفظ واشتغل");
+                        });
+                    } catch (Exception e) {
+                        runOnUiThread(() -> {
+                            statusLine.setText("الحالة: ما اتحفظش");
+                            save.setEnabled(true);
+                            toast("الحفظ فشل: " + e.getMessage());
+                        });
+                    }
+                }).start();
+            });
+            root.addView(save, match());
+            root.addView(statusLine);
+        }
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER, "/api/settings/groq-key",
+                JSONObject reply = Api.get(SERVER, "/api/settings/keys-card",
                         "Bearer " + Store.session(this));
-                boolean saved = reply.optBoolean("saved", false);
-                runOnUiThread(() -> groqStatus.setText(
-                        saved ? "الحالة: محفوظ ✓" : "الحالة: مش محفوظ"));
+                org.json.JSONArray fields = reply.optJSONArray("fields");
+                runOnUiThread(() -> {
+                    if (fields == null) return;
+                    for (int i = 0; i < fields.length(); i++) {
+                        JSONObject f = fields.optJSONObject(i);
+                        if (f == null) continue;
+                        TextView line = keyStatus.get(f.optString("provider"));
+                        if (line != null) line.setText(f.optBoolean("saved", false)
+                                ? "الحالة: محفوظ ✓" : "الحالة: مش محفوظ");
+                    }
+                });
             } catch (Exception ignored) {
-                runOnUiThread(() -> groqStatus.setText("الحالة: مش معروفة دلوقتي"));
+                runOnUiThread(() -> {
+                    for (TextView line : keyStatus.values())
+                        line.setText("الحالة: مش معروفة دلوقتي");
+                });
             }
         }).start();
 

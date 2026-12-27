@@ -375,16 +375,18 @@ def _video_inputs(images: str, output: str, seconds_per_image: int, audio: str):
     return paths, resolved, resolve_path(output), seconds, audio_target
 
 
-def preview_video(images: str, output: str, seconds_per_image: int = 2, audio: str = "") -> dict:
+def preview_video(images: str, output: str, seconds_per_image: int = 2, audio: str = "", style: str = "cinematic") -> dict:
     paths, _, target, seconds, audio_target = _video_inputs(images, output, seconds_per_image, audio)
     return {"action": "assemble an MP4 slideshow locally with ffmpeg",
             "images": paths, "output": output,
             "duration_seconds": seconds * len(paths),
             "audio": audio or None, "overwrites": target.exists(),
+            "style": style if style in ("cinematic", "anime", "social") else "cinematic",
+            "motion": "zoompan Ken Burns + fade",
             "ffmpeg_available": shutil.which("ffmpeg") is not None}
 
 
-def video_slideshow(images: str, output: str, seconds_per_image: int = 2, audio: str = "") -> dict:
+def video_slideshow(images: str, output: str, seconds_per_image: int = 2, audio: str = "", style: str = "cinematic") -> dict:
     """Assemble workspace images (and optional audio) into a real MP4.
 
     Local assembly only: no generated footage is claimed. Without ffmpeg
@@ -403,9 +405,19 @@ def video_slideshow(images: str, output: str, seconds_per_image: int = 2, audio:
     argv = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file)]
     if audio_target is not None:
         argv += ["-i", str(audio_target), "-shortest"]
-    argv += ["-vf", "scale=720:1280:force_original_aspect_ratio=decrease,"
-                    "pad=720:1280:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
-             "-r", "30", "-c:v", "libx264", "-preset", "veryfast"]
+    style = style if style in ("cinematic", "anime", "social") else "cinematic"
+    grade = {"cinematic": "eq=contrast=1.08:saturation=1.05,vignette=PI/5",
+             "anime": "eq=contrast=1.12:saturation=1.35:brightness=0.02,unsharp=5:5:0.6",
+             "social": "eq=contrast=1.1:saturation=1.2"}[style]
+    frames = seconds * 30
+    vf = ("scale=1440:2560:force_original_aspect_ratio=increase,"
+          "crop=1440:2560,"
+          f"zoompan=z='min(zoom+0.0012,1.18)':d={frames}:"
+          "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=30,"
+          f"{grade},fade=t=in:st=0:d=0.35,format=yuv420p")
+    argv += ["-vf", vf, "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "23", "-movflags", "+faststart",
+             "-t", str(seconds * len(paths))]
     if audio_target is not None:
         argv += ["-c:a", "aac"]
     argv += [str(target)]
@@ -421,7 +433,7 @@ def video_slideshow(images: str, output: str, seconds_per_image: int = 2, audio:
         tail = (process.stderr or b"").decode("utf-8", "replace")[-500:]
         raise ToolError(f"ffmpeg failed to assemble the video: {tail.strip()}")
     info = media_info(output)
-    return {"output": output, "images": len(paths),
+    return {"output": output, "images": len(paths), "style": style,
             "duration_seconds": info.get("duration_seconds"),
             "bytes": target.stat().st_size,
             "duration_ms": int((time.monotonic() - started) * 1000)}
@@ -458,7 +470,8 @@ DEV_MEDIA_TOOLS = [
     Tool(name="video_slideshow",
          description="جمّع صور من مساحة العمل في فيديو MP4 حقيقي محليًا (ffmpeg)، مع صوت اختياري.",
          params={"images": "مسارات الصور مفصولة بفواصل", "output": "مسار ملف .mp4",
-                 "seconds_per_image": "ثواني كل صورة (١-١٠)", "audio": "مسار صوت اختياري"},
+                 "seconds_per_image": "ثواني كل صورة (١-١٠)", "audio": "مسار صوت اختياري",
+                 "style": "cinematic أو anime أو social"},
          func=video_slideshow, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_PROCESS,
          timeout=130, dry_run=preview_video),
     Tool(name="chart_svg", description="اعمل رسمًا بيانيًا SVG من بيانات label:value.",

@@ -760,6 +760,22 @@ class GroqKeyInput(BaseModel):
     key: str = Field(min_length=1, max_length=400)
 
 
+def _save_card_key(uid, name: str, value: str) -> dict:
+    """Owner keys are server-wide; everyone else's stay private.
+
+    The verified owner (identity.current_is_owner, from OWNER_EMAILS /
+    OWNER_USER_IDS server config) writes the global key every user spends.
+    A normal user writes only their own scoped key and can never replace
+    the global one. Local single-owner mode (uid None) is the owner.
+    """
+    from . import identity as _identity
+    if uid is None or _identity.current_is_owner():
+        described = keys.set_key(name, value)
+        return {**described, "scope": "global"}
+    described = keys.set_user_key(uid, name, value)
+    return {**described, "scope": "private"}
+
+
 @app.get("/api/settings/groq-key")
 def get_groq_key_status():
     """Whether a Groq key is saved for the caller; never the value."""
@@ -782,14 +798,56 @@ def put_groq_key(body: GroqKeyInput):
     if uid is None and config.AUTH_MODE == "public":
         raise HTTPException(401, "سجل دخول الأول.")
     try:
-        if uid is not None:
-            described = keys.set_user_key(uid, "groq", body.key)
-        else:
-            described = keys.set_key("groq", body.key)
+        described = _save_card_key(uid, "groq", body.key)
     except keys.KeyError_ as exc:
         raise HTTPException(400, str(exc))
     providers.clear_health_cache()
-    return {"saved": True, "provider": "groq", "source": described["source"]}
+    return {"saved": True, "provider": "groq",
+            "source": described["source"], "scope": described["scope"]}
+
+
+class KeyCardInput(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    key: str = Field(min_length=1, max_length=2000)
+
+
+@app.get("/api/settings/keys-card")
+def get_keys_card():
+    """Password-style key card state: labels and saved flags, never values."""
+    uid = _current_user_id()
+    if uid is None and config.AUTH_MODE == "public":
+        raise HTTPException(401, "سجل دخول الأول.")
+    fields = []
+    for name, label, hint in keys.CARD_FIELDS:
+        described = keys.describe_user(uid, name) if uid is not None else keys.describe(name)
+        fields.append({"provider": name, "label": label, "hint": hint,
+                       "saved": bool(described["present"]),
+                       "source": described["source"],
+                       "scope": "private" if described["source"] == "user" else "global"})
+    from . import identity as _identity
+    return {"fields": fields,
+            "you_are_owner": bool(uid is None or _identity.current_is_owner()),
+            "note": "مفتاح المالك بيشتغل للسيرفر كله وكل المستخدمين. "
+                    "مفتاح أي مستخدم عادي خاص بيه بس ومش بيبدل مفتاح السيرفر."}
+
+
+@app.post("/api/settings/keys-card")
+def put_keys_card(body: KeyCardInput):
+    """Save one card field encrypted for the caller; never echo it back."""
+    uid = _current_user_id()
+    if uid is None and config.AUTH_MODE == "public":
+        raise HTTPException(401, "سجل دخول الأول.")
+    allowed = {name for name, _, _ in keys.CARD_FIELDS}
+    name = (body.provider or "").strip().lower()
+    if name not in allowed:
+        raise HTTPException(400, "الخانة دي مش متاحة.")
+    try:
+        described = _save_card_key(uid, name, body.key)
+    except keys.KeyError_ as exc:
+        raise HTTPException(400, str(exc))
+    providers.clear_health_cache()
+    return {"saved": True, "provider": name,
+            "source": described["source"], "scope": described["scope"]}
 
 
 @app.post("/api/settings/keys/bulk")

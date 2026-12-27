@@ -52,7 +52,11 @@ class VideoProviderUnavailable(VideoProviderError):
 
 
 def _api_key() -> str:
-    return os.getenv("MAGIC_HOUR_API_KEY", "").strip()
+    try:
+        from . import keys
+        return keys.get_key("magic_hour")
+    except Exception:
+        return os.getenv("MAGIC_HOUR_API_KEY", "").strip()
 
 
 def provider_status() -> dict:

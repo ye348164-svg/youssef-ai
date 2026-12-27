@@ -30,7 +30,7 @@ def test_groq_key_saved_encrypted_per_user(client, monkeypatch):
 
     r = client.post("/api/settings/groq-key", json={"key": FAKE}, headers=ah)
     assert r.status_code == 200, r.text
-    assert r.json() == {"saved": True, "provider": "groq", "source": "user"}
+    assert r.json() == {"saved": True, "provider": "groq", "source": "user", "scope": "private"}
     assert FAKE not in r.text
 
     status = client.get("/api/settings/groq-key", headers=ah)

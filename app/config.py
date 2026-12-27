@@ -63,7 +63,7 @@ POLLINATIONS_BASE_URL = os.getenv(
 ).rstrip("/")
 # A keyless provider gets one bounded try, not the keyed retry budget: its
 # free quota is shared per server IP and a retry spends it twice.
-KEYLESS_TIMEOUT_SECONDS = max(1, _int_env("KEYLESS_TIMEOUT_SECONDS", 45))
+KEYLESS_TIMEOUT_SECONDS = max(1, _int_env("KEYLESS_TIMEOUT_SECONDS", 18))
 
 # A default model per provider. It is only a starting point: the interface fills
 # a list from the provider's own /models once a key works, because a model name
