@@ -171,6 +171,110 @@ a{color:var(--blue);text-decoration:none}
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .convs .chip:hover{color:var(--ink);border-color:var(--line-strong)}
 .convs .chip.on{color:#fff;background:linear-gradient(90deg, rgba(139,124,255,.22), rgba(79,157,255,.10));border-color:var(--line-strong)}
+/* ===== approvals, lessons, context, audit: the screens added on top of the MVP ===== */
+.side .nav{overflow:auto}
+.tag.dest{color:#ffb3be;border-color:rgba(255,107,127,.45);background:rgba(255,107,127,.10)}
+.tag.hint{color:var(--blue);border-color:rgba(79,157,255,.45)}
+.tag.rule{color:var(--green);border-color:rgba(73,211,160,.45)}
+.tag.retired{color:var(--dim);border-color:var(--line-strong)}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;padding:3px 9px;border-radius:999px;
+  border:1px solid var(--line-strong);color:var(--muted);white-space:nowrap}
+
+/* an approval: the most important card in the product */
+.ap{border:1px solid rgba(255,196,107,.45);background:linear-gradient(180deg,rgba(255,196,107,.10),rgba(255,196,107,.04));
+  border-radius:var(--radius);padding:16px 16px 14px;margin-top:14px}
+.ap.decided{border-color:var(--line-strong);background:rgba(19,23,37,.7)}
+.ap.gone{border-color:rgba(255,107,127,.35);background:rgba(255,107,127,.06)}
+.ap .ap-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.ap .ap-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-weight:800;font-size:15px}
+.ap .ap-meta{color:var(--muted);font-size:12.5px;margin-top:8px;line-height:1.9;word-break:break-word}
+.ap .ap-meta b{color:var(--ink);font-weight:600}
+.ap .sect{margin-top:12px}
+.ap .sect > .lab{font-size:12px;color:var(--muted);margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mono{direction:ltr;text-align:left;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
+  font-size:12.5px;line-height:1.75;background:rgba(8,10,18,.85);border:1px solid var(--line-strong);
+  border-radius:12px;padding:10px 12px;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap;
+  max-height:220px;overflow:auto;color:#dfe4ff}
+.mono.cmd{color:#ffe9c9;border-color:rgba(255,196,107,.35)}
+.copyrow{display:flex;gap:8px;align-items:flex-start}
+.copyrow > .mono{flex:1;min-width:0}
+.btn.mini{padding:6px 10px;font-size:12px;border-radius:10px;white-space:nowrap}
+.ba{display:grid;grid-template-columns:1fr 26px 1fr;gap:8px;align-items:stretch}
+.ba .col{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:rgba(12,15,24,.6);min-width:0}
+.ba .col.now{border-color:rgba(255,107,127,.32)}
+.ba .col.next{border-color:rgba(73,211,160,.32)}
+.ba .col .h{font-size:11.5px;color:var(--dim);margin-bottom:6px}
+.ba .col .v{font-size:12.5px;line-height:1.8;overflow-wrap:anywhere}
+.ba .col .hash{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;
+  color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+.ba .arrow{display:grid;place-items:center;color:var(--dim);font-size:16px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:12.5px;line-height:1.8}
+.kv .k{color:var(--dim);white-space:nowrap}
+.kv .v{overflow-wrap:anywhere;min-width:0}
+.kv .v.mono{background:transparent;border:0;padding:0;max-height:none}
+.env{display:flex;flex-wrap:wrap;gap:6px}
+.env code{direction:ltr;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:#cfd6f5;
+  background:rgba(8,10,18,.8);border:1px solid var(--line);border-radius:8px;padding:3px 7px;
+  overflow-wrap:anywhere;word-break:break-all;max-width:100%;min-width:0}
+.confirm{margin-top:12px;border:1px solid rgba(255,107,127,.5);background:rgba(255,107,127,.10);
+  border-radius:12px;padding:12px}
+.confirm .q{font-size:13px;line-height:1.85;margin-bottom:10px}
+.ap .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.chips .chip{border:1px solid var(--line);background:transparent;color:var(--muted);font:inherit;font-size:12.5px;
+  padding:7px 12px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.chips .chip.on{color:#fff;background:linear-gradient(90deg,rgba(139,124,255,.22),rgba(79,157,255,.10));border-color:var(--line-strong)}
+.chips .chip .n{color:var(--dim);margin-inline-start:4px}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px}
+.toolbar .field{margin:0;flex:1;min-width:150px}
+.grp{margin-bottom:18px}
+.grp > .grp-h{display:flex;align-items:center;gap:10px;margin:0 2px 10px;font-size:13px;color:var(--muted)}
+.grp > .grp-h .n{color:var(--dim);font-size:12px}
+.lesson .t{align-items:flex-start}
+.lesson .body{margin-top:8px;display:grid;gap:8px}
+.lesson .line{display:grid;grid-template-columns:78px 1fr;gap:10px;font-size:13px;line-height:1.85}
+.lesson .line .k{color:var(--dim);font-size:12px;padding-top:2px}
+.lesson .line .v{overflow-wrap:anywhere;min-width:0}
+.lesson .facts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+table.audit{width:100%;border-collapse:collapse;font-size:12.5px}
+table.audit th{text-align:right;color:var(--dim);font-weight:600;font-size:11.5px;padding:8px 10px;
+  border-bottom:1px solid var(--line);white-space:nowrap}
+table.audit td{padding:9px 10px;border-bottom:1px solid rgba(120,130,190,.10);vertical-align:top;overflow-wrap:anywhere}
+table.audit tr:last-child td{border-bottom:0}
+table.audit td.t{color:var(--muted);white-space:nowrap;direction:ltr;text-align:right}
+table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;
+  color:var(--muted);max-width:340px;overflow-wrap:anywhere}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius-sm);max-width:100%}
+.inline-mono{direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:#dfe4ff}
+#approvals-inline{display:block;margin:6px 0 2px}
+#approvals-inline:empty{display:none}
+.mini-stats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.mini-stats .m{border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:12px;color:var(--muted)}
+.mini-stats .m b{color:var(--ink);font-size:15px;margin-inline-start:6px}
+@media (max-width:900px){
+  /* the log becomes one block per call: seven columns of Arabic at 360px is unreadable */
+  table.audit tr:first-child{display:none}
+  table.audit, table.audit tbody, table.audit tr, table.audit td{display:block;width:100%}
+  table.audit tr{border-bottom:1px solid var(--line);padding:10px 4px}
+  table.audit tr:last-child{border-bottom:0}
+  table.audit td{border:0;padding:3px 6px;display:flex;gap:10px;align-items:baseline}
+  table.audit td::before{content:attr(data-l);color:var(--dim);font-size:11.5px;flex:0 0 62px}
+  table.audit td.t{text-align:right;white-space:normal}
+  table.audit .arg{max-width:none}
+  .toolbar{gap:8px}
+  .toolbar .field{flex:1 1 44%;min-width:0}
+  .mini-stats{gap:6px}
+  .mini-stats .m{padding:6px 9px;font-size:11.5px}
+  .mini-stats .m b{font-size:13px;margin-inline-start:4px}
+  .ap .ap-meta{font-size:12px}
+  .grp > .grp-h{flex-wrap:wrap}
+  .ba{grid-template-columns:1fr}
+  .ba .arrow{transform:rotate(90deg);height:18px}
+  .lesson .line{grid-template-columns:1fr;gap:2px}
+  .tabbar{grid-template-columns:none;display:flex;overflow-x:auto;scrollbar-width:none}
+  .tabbar::-webkit-scrollbar{display:none}
+  .tabbar button{flex:0 0 auto;min-width:62px}
+}
 </style>
 </head>
 <body>
@@ -182,6 +286,10 @@ a{color:var(--blue);text-decoration:none}
       <button data-view="dash"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.2"/></svg></span> اللوحة</button>
       <button data-view="tasks"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6.5h10M10 12h10M10 17.5h10"/><path d="M4 6.5 5.6 8 8 5"/><path d="M4 12l1.6 1.5L8 10.5"/><path d="M4 17.5 5.6 19 8 16"/></svg></span> المهام</button>
       <button data-view="memory"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></span> الذاكرة</button>
+      <button data-view="approvals"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5h6a2 2 0 0 1 2 2V6h1.5A2.5 2.5 0 0 1 21 8.5v10A2.5 2.5 0 0 1 18.5 21h-13A2.5 2.5 0 0 1 3 18.5v-10A2.5 2.5 0 0 1 5.5 6H7V5.5a2 2 0 0 1 2-2Z"/><path d="M8.5 13.5l2.2 2.2 4.3-4.4"/></svg></span> الموافقات</button>
+      <button data-view="lessons"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 8.5l9 4.5 9-4.5L12 4Z"/><path d="M7 11v4.2c0 1.6 2.2 2.8 5 2.8s5-1.2 5-2.8V11"/></svg></span> الدروس</button>
+      <button data-view="context"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H9l-5 4V6.5Z"/><path d="M8 8.5h8M8 12h5"/></svg></span> السياق</button>
+      <button data-view="audit"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h9l5 5v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M14 4.5v5h5"/><path d="M7.5 13h6M7.5 16.5h4"/></svg></span> التدقيق</button>
       <button data-view="settings"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h9M19 7.5h1M4 16.5h3M13 16.5h7"/><circle cx="16" cy="7.5" r="2.4"/><circle cx="10" cy="16.5" r="2.4"/></svg></span> الإعدادات</button>
     </nav>
     <div class="foot">YOUSSEF AI · Phase 3 RC<br>يعمل على جهازك، بدون سحابة</div>
@@ -201,8 +309,10 @@ a{color:var(--blue);text-decoration:none}
       <div class="chat-wrap">
         <div class="messages" id="messages">
           <div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>
+          <!-- the gate sits inside the conversation, above the composer, so a long
+               preview scrolls with the thread instead of hiding under the input -->
+          <div id="approvals-inline"></div>
         </div>
-        <div id="approvals-inline"></div>
         <form class="composer" id="composer">
           <textarea id="prompt" rows="1" placeholder="اكتب رسالتك…" aria-label="رسالتك"></textarea>
           <button class="send" id="send" type="submit" aria-label="إرسال">➤</button>
@@ -300,6 +410,97 @@ a{color:var(--blue);text-decoration:none}
         </div>
       </div>
     </section>
+
+    <!-- ========================== APPROVALS ========================= -->
+    <section class="view" id="view-approvals">
+      <div class="head">
+        <div><h1>الموافقات</h1><p>كل طلب بيغيّر حاجة على جهازك: شوف بالظبط هيحصل إيه قبل ما توافق.</p></div>
+        <div class="pill" id="appr-count"><span class="led"></span><span>—</span></div>
+      </div>
+      <div class="chips" id="appr-filter">
+        <button class="chip on" data-appr-status="pending" type="button">مستنية قرارك <span class="n" id="appr-n-pending">0</span></button>
+        <button class="chip" data-appr-status="approved" type="button">موافق عليها</button>
+        <button class="chip" data-appr-status="rejected" type="button">مرفوضة</button>
+        <button class="chip" data-appr-status="expired" type="button">منتهية</button>
+        <button class="chip" data-appr-status="" type="button">الكل</button>
+      </div>
+      <div class="note" style="margin:-4px 0 12px">الأمر أو المسار بيتعرض زي ما هو بالحرف، ومعاه بصمة المحتوى (sha256) وبصمة المعاينة اللي الموافقة مربوطة بيها. لو الملف اتغير بعد كده، الموافقة بتترفض.</div>
+      <div id="appr-list"><div class="empty">بتحميل الموافقات…</div></div>
+    </section>
+
+    <!-- =========================== LESSONS ========================== -->
+    <section class="view" id="view-lessons">
+      <div class="head">
+        <div><h1>الدروس</h1><p>اللي اتعلمه من غلطة: إيه اللي حصل، وإيه اللي يعمله بدلها.</p></div>
+        <div class="pill" id="lessons-count"><span class="led"></span><span>—</span></div>
+      </div>
+      <div class="mini-stats" id="lessons-stats"></div>
+      <div class="chips" id="lesson-filter">
+        <button class="chip on" data-lesson-status="" type="button">الكل</button>
+        <button class="chip" data-lesson-status="hint" type="button">تلميحات</button>
+        <button class="chip" data-lesson-status="rule" type="button">قواعد</button>
+        <button class="chip" data-lesson-status="retired" type="button">موقوفة</button>
+      </div>
+      <div class="list" id="lessons-list"><div class="empty">بتحميل الدروس…</div></div>
+    </section>
+
+    <!-- =========================== CONTEXT ========================== -->
+    <section class="view" id="view-context">
+      <div class="head">
+        <div><h1>السياق</h1><p>اللي يعرفه عنك: حقائق وتفضيلات وقرارات ومشاريع. ده بتاعك: عدّل واحذف.</p></div>
+        <div class="pill" id="context-count"><span class="led"></span><span>—</span></div>
+      </div>
+      <div class="card pad" style="margin-bottom:14px">
+        <form id="ctx-form">
+          <div class="grid k2" style="gap:10px">
+            <div class="field" style="margin:0">
+              <label for="ctx-content">أضف حاجة يعرفها عنك</label>
+              <input id="ctx-content" maxlength="4000" placeholder="مثال: بحب القهوة سادة">
+            </div>
+            <div class="field" style="margin:0">
+              <label for="ctx-kind">النوع</label>
+              <select id="ctx-kind">
+                <option value="fact">حقيقة</option>
+                <option value="preference">تفضيل</option>
+                <option value="decision">قرار</option>
+                <option value="project">مشروع</option>
+                <option value="note">ملاحظة</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" type="submit">حفظ في السياق</button>
+            <span class="note" id="ctx-note" style="margin:0"></span>
+          </div>
+        </form>
+      </div>
+      <div id="context-groups"><div class="empty">بتحميل السياق…</div></div>
+    </section>
+
+    <!-- ============================ AUDIT =========================== -->
+    <section class="view" id="view-audit">
+      <div class="head">
+        <div><h1>سجل التدقيق</h1><p>كل نداء أداة في يوم: القرار، اللي أخده، والنتيجة.</p></div>
+        <div class="pill" id="audit-chain"><span class="led"></span><span>—</span></div>
+      </div>
+      <div class="card pad" style="margin-bottom:14px">
+        <div class="toolbar">
+          <div class="field"><label for="audit-day">اليوم (UTC)</label><select id="audit-day"><option value="">كل الأيام</option></select></div>
+          <div class="field"><label for="audit-tool">الأداة</label><select id="audit-tool"><option value="">كل الأدوات</option></select></div>
+          <div class="field"><label for="audit-decision">القرار</label><select id="audit-decision">
+            <option value="">كل القرارات</option>
+            <option value="ran">نُفّذ</option>
+            <option value="failed">فشل</option>
+            <option value="refused">مرفوض</option>
+            <option value="awaiting_approval">مستني موافقة</option>
+            <option value="dry_run">معاينة فقط</option>
+          </select></div>
+          <button class="btn ghost" id="audit-all" type="button">كل الأيام</button>
+        </div>
+        <div class="mini-stats" id="audit-stats"></div>
+        <div class="tablewrap"><table class="audit" id="audit-table"><tbody></tbody></table></div>
+      </div>
+    </section>
   </main>
 
   <nav class="tabbar" id="tabbar">
@@ -307,6 +508,10 @@ a{color:var(--blue);text-decoration:none}
     <button data-view="dash"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.2"/></svg></span>اللوحة</button>
     <button data-view="tasks"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6.5h10M10 12h10M10 17.5h10"/><path d="M4 6.5 5.6 8 8 5"/><path d="M4 12l1.6 1.5L8 10.5"/><path d="M4 17.5 5.6 19 8 16"/></svg></span>المهام</button>
     <button data-view="memory"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></span>الذاكرة</button>
+    <button data-view="approvals"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5h6a2 2 0 0 1 2 2V6h1.5A2.5 2.5 0 0 1 21 8.5v10A2.5 2.5 0 0 1 18.5 21h-13A2.5 2.5 0 0 1 3 18.5v-10A2.5 2.5 0 0 1 5.5 6H7V5.5a2 2 0 0 1 2-2Z"/><path d="M8.5 13.5l2.2 2.2 4.3-4.4"/></svg></span>موافقات</button>
+    <button data-view="lessons"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 8.5l9 4.5 9-4.5L12 4Z"/><path d="M7 11v4.2c0 1.6 2.2 2.8 5 2.8s5-1.2 5-2.8V11"/></svg></span>دروس</button>
+    <button data-view="context"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H9l-5 4V6.5Z"/><path d="M8 8.5h8M8 12h5"/></svg></span>سياق</button>
+    <button data-view="audit"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h9l5 5v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M14 4.5v5h5"/><path d="M7.5 13h6M7.5 16.5h4"/></svg></span>تدقيق</button>
     <button data-view="settings"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h9M19 7.5h1M4 16.5h3M13 16.5h7"/><circle cx="16" cy="7.5" r="2.4"/><circle cx="10" cy="16.5" r="2.4"/></svg></span>إعدادات</button>
   </nav>
 </div>
@@ -326,6 +531,12 @@ function show(view){
   if (view === 'tasks') loadTasks();
   if (view === 'memory') loadMemory();
   if (view === 'settings') loadSettings();
+  /* the added screens wait for the script to finish defining them before the
+     first paint, so a deep link never opens on a half-defined screen */
+  if (view === 'approvals') soon(loadApprovalsScreen);
+  if (view === 'lessons') soon(loadLessons);
+  if (view === 'context') soon(loadContext);
+  if (view === 'audit') soon(loadAudit);
 }
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-view]'); if (btn) show(btn.dataset.view);
@@ -335,7 +546,7 @@ window.addEventListener('hashchange', () => {
   const v = location.hash.slice(1);
   if (v && v !== state.view) show(v);
 });
-if (location.hash) show(location.hash.slice(1));
+/* the first view is opened at the end of this script, once every screen's loader exists */
 
 /* ------------------------------------------------------- saved conversations */
 async function loadConversations(){
@@ -362,6 +573,7 @@ async function openConversation(id){
       msgs.forEach(m => bubble(m.role, m.content, m.provider, m.model));
     }
     loadConversations();
+    soon(loadApprovals);
   }catch{}
 }
 function newConversation(){
@@ -369,6 +581,7 @@ function newConversation(){
   const box = $('messages');
   box.innerHTML = '<div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
   loadConversations();
+  soon(loadApprovals);
 }
 document.addEventListener('click', (e) => {
   const chip = e.target.closest('[data-conv]');
@@ -539,27 +752,6 @@ $('prompt').addEventListener('keydown', (e) => {
 });
 
 /* -------------------------------------------------------------- approvals */
-async function loadApprovals(){
-  try{
-    const rows = await (await fetch('/api/approvals?status=pending')).json();
-    const pending = Array.isArray(rows) ? rows : (rows.approvals || []);
-    const box = $('approvals-inline');
-    box.innerHTML = '';
-    pending.filter(a => a.status === 'pending').forEach(a => {
-      const el = document.createElement('div');
-      el.className = 'approval';
-      el.innerHTML = `<h4>موافقة مطلوبة: ${esc(a.tool)}</h4>
-        <div class="meta">المهمة #${esc(a.task_id)} · الخطر: يحتاج تأكيد بشري</div>
-        <div class="row">
-          <button class="btn primary" data-approve="${esc(a.id)}">موافقة وتنفيذ</button>
-          <button class="btn danger" data-reject="${esc(a.id)}">رفض</button>
-        </div>`;
-      box.appendChild(el);
-    });
-    box.querySelectorAll('[data-approve]').forEach(b => b.onclick = () => decide(b.dataset.approve, 'approve'));
-    box.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => decide(b.dataset.reject, 'reject'));
-  }catch{ /* an approval list that cannot load is not a silent approval */ }
-}
 async function waitForJob(jobId, timeoutMs){
   // An approved tool call runs in the worker, not in the request that approved
   // it. The page follows the job until it rests instead of claiming a result it
@@ -573,23 +765,6 @@ async function waitForJob(jobId, timeoutMs){
     await new Promise(r => setTimeout(r, 400));
   }
   return null;
-}
-async function decide(id, action){
-  try{
-    const r = await fetch(`/api/approvals/${id}/${action}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-    const d = await r.json();
-    if (action !== 'approve'){ bubble('assistant', 'تم الرفض، وتوقفت المهمة.'); loadApprovals(); return; }
-    if (d.job && d.job.id){
-      bubble('assistant', 'تمت الموافقة. التنفيذ اتحول للعامل في الخلفية…');
-      const job = await waitForJob(d.job.id);
-      if (!job) bubble('assistant', 'الموافقة اتسجلت، والنتيجة لسه ما وصلتش. تابعها من /api/tools/jobs/' + d.job.id);
-      else if (job.ok) bubble('assistant', 'تمت الموافقة. النتيجة: ' + JSON.stringify(job.result && job.result.output !== undefined ? job.result.output : job.result));
-      else bubble('assistant', 'تمت الموافقة، والتنفيذ فشل: ' + ((job.result && job.result.error) || job.error || 'خطأ غير معروف'));
-    } else {
-      bubble('assistant', 'تمت الموافقة. التنفيذ ماشي في العامل في الخلفية.');
-    }
-  }catch(err){ bubble('assistant', 'تعذر تنفيذ القرار: ' + err.message); }
-  loadApprovals();
 }
 
 /* ---------------------------------------------------------------- engine */
@@ -947,9 +1122,571 @@ bindToggle('tg-motion','reduceMotion');
 bindToggle('tg-time','showTime');
 engineStatus();
 setInterval(engineStatus, 15000);
-loadApprovals();
+soon(loadApprovals);
 setInterval(loadApprovals, 20000);
 restoreConversations();
+if (location.hash) show(location.hash.slice(1));
+
+/* ===================== approvals: what exactly will happen ===================== */
+/* Run something after the current script has finished evaluating: a deep link
+   opens a screen from the boot line, and the screen's own state is declared
+   further down this same script. */
+function soon(fn){ setTimeout(fn, 0); }
+const AR_STATUS = {
+  pending: 'مستنية قرارك', approved: 'موافق عليها', rejected: 'مرفوضة', expired: 'منتهية',
+  consumed: 'اتنفذت', canceled: 'ملغية'
+};
+const AR_TIER = { destructive: 'خطير', write: 'تغيير', 'read-only': 'قراءة فقط' };
+/* the gate's own reasons, in the language the page is written in */
+const AR_REASON = {
+  'this call changes something and needs a human decision': 'النداء ده بيغيّر حاجة على جهازك، ومحتاج قرار من إنسان'
+};
+const reasonText = (r) => AR_REASON[r] || r || '';
+const armed = new Set();          // approvals whose confirm step is open
+const apprState = { status: 'pending', rows: [] };
+
+function previewOf(a){
+  try{
+    const raw = typeof a.preview === 'string' ? a.preview : JSON.stringify(a.preview || {});
+    const parsed = JSON.parse(raw || '{}');
+    if (parsed && parsed.effect) return parsed;
+    return { effect: parsed };
+  }catch(e){ return { effect: null, broken: true }; }
+}
+function shortHash(h, keep){
+  if (!h) return '';
+  const n = keep || 16;
+  return h.length > n * 2 ? h.slice(0, n) + '…' + h.slice(-4) : h;
+}
+function copyRow(text, label){
+  return `<div class="copyrow"><pre class="mono">${esc(text)}</pre>
+    <button class="btn ghost mini" data-copy="${esc(text)}" type="button">نسخ</button></div>`;
+}
+function bytesLabel(n){
+  if (n == null) return '—';
+  return Number(n).toLocaleString('ar-EG') + ' بايت';
+}
+
+function writePreview(e){
+  const before = e.replaces
+    ? `<div class="col now"><div class="h">قبل · الملف الحالي</div>
+         <div class="v">${bytesLabel(e.replaces.bytes)} هيتشال</div>
+         <div class="hash">sha256 ${esc(e.replaces.sha256 || '')}</div></div>`
+    : `<div class="col now"><div class="h">قبل</div><div class="v">مافيش ملف بالمسار ده — هيتعمل جديد</div></div>`;
+  const after = `<div class="col next"><div class="h">بعد · المحتوى الجديد</div>
+      <div class="v">${bytesLabel(e.bytes)} هيتكتبوا${e.action === 'overwrite' ? ' مكان المحتوى القديم' : ''}</div>
+      <div class="hash">sha256 ${esc(e.content_sha256 || '')}</div></div>`;
+  const folders = (e.creates_folders || []).length
+    ? `<div class="sect"><div class="lab">مجلدات هتتعمل الأول</div><div class="env">${e.creates_folders.map(f => `<code>${esc(f)}</code>`).join('')}</div></div>`
+    : '';
+  return `<div class="sect"><div class="lab">المسار الكامل اللي هيتكتب فيه</div>${copyRow(e.path || '')}</div>
+    <div class="sect"><div class="lab">اللي هيتغير</div>
+      <div class="ba">${before}<div class="arrow">←</div>${after}</div></div>
+    ${folders}
+    <div class="sect"><div class="lab">بصمة المحتوى الجديد (sha256)</div>${copyRow(e.content_sha256 || '')}</div>`;
+}
+
+const SHELL_NOTE = {
+  'the command runs as the same user as the server; it is not jailed to the workspace':
+    'الأمر بيشتغل بنفس صلاحيات الخادم، ومش محبوس جوّه مساحة العمل. الإذن اللي بتمنحه هو للأمر ده بالحرف.'
+};
+const shellNote = (n) => SHELL_NOTE[n] || n;
+
+function shellPreview(e){
+  const env = e.environment || {};
+  const envChips = Object.keys(env).sort().map(k => `<code>${esc(k)}=${esc(env[k])}</code>`).join('');
+  return `<div class="sect"><div class="lab">الأمر بالحرف اللي هيتنفذ</div>${copyRow(e.command || '')}</div>
+    <div class="sect"><div class="kv">
+      <div class="k">المُفسِّر</div><div class="v mono">${esc(e.interpreter || '')}</div>
+      <div class="k">مجلد العمل</div><div class="v mono">${esc(e.cwd || '')}</div>
+      <div class="k">المهلة</div><div class="v">${esc(String(e.timeout_seconds ?? '—'))} ثانية، وبعدها العملية وكل اللي طلع منها بيتقتلوا</div>
+    </div></div>
+    <div class="sect"><div class="lab">البيئة اللي الأمر هيشوفها (قائمة مسموحة، مفيش أسرار)</div><div class="env">${envChips || '<span class="note">فاضية</span>'}</div></div>
+    ${e.note ? `<div class="sect"><div class="note" style="margin:0">${esc(shellNote(e.note))}</div></div>` : ''}`;
+}
+
+function approvalBody(a){
+  const p = previewOf(a);
+  const e = p.effect;
+  if (!e) return `<div class="banner bad" style="margin:0">معاينة الموافقة دي مش مقروءة، فمينفعش توافق عليها من هنا.</div>`;
+  if (e.command) return shellPreview(e);
+  if (e.path) return writePreview(e);
+  return `<div class="sect"><div class="lab">تفاصيل الطلب</div><pre class="mono">${esc(JSON.stringify(e, null, 2))}</pre></div>`;
+}
+
+/* Latin text inside an Arabic sentence is isolated, or the bidi algorithm
+   reorders the command and the reader sees something other than the truth. */
+function targetLine(a){
+  const p = previewOf(a);
+  const e = p.effect || {};
+  if (e.command) return 'هينفذ أمر شل';
+  if (e.path) return e.action === 'overwrite' ? 'هيستبدل ملف موجود' : 'هيعمل ملف جديد';
+  return '<bdi>' + esc(a.tool) + '</bdi>';
+}
+/* the gate stores UTC; a person reads it as a day and a time, isolated from the sentence */
+function stamp(v){
+  const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!m) return esc(v || '—');
+  return `<bdi>${m[3]}/${m[2]} · ${m[4]}:${m[5]} UTC</bdi>`;
+}
+
+function renderApprovalCard(a){
+  const status = a.status || 'pending';
+  const pending = status === 'pending' && !a.expired;
+  const cls = pending ? 'ap' : ((status === 'expired' || status === 'canceled' || a.expired) ? 'ap gone' : 'ap decided');
+  const isDestructive = (a.tier === 'destructive') || a.tool === 'workspace_write' || a.tool === 'shell_run';
+  const when = stamp(a.created_at);
+  const decided = a.decided_at && status !== 'expired'
+    ? `<div class="ap-meta">اتقرر في <b>${stamp(a.decided_at)}</b> بواسطة <b><bdi>${esc(a.decided_by || '—')}</bdi></b>${a.note ? ' · ملاحظة: ' + esc(a.note) : ''}</div>`
+    : '';
+  const expiry = (status === 'expired' || (a.expired && status === 'pending'))
+    ? `<div class="banner warn" style="margin:10px 0 0">الموافقة دي انتهت صلاحيتها قبل ما تتقرر، فمفيش حاجة هتتنفذ. لو لسه محتاجها، اطلبها من جديد.</div>`
+    : '';
+  const acts = pending
+    ? (armed.has(a.id)
+      ? `<div class="confirm">
+           <div class="q">تأكيد أخير: الموافقة دي بتسمح بتنفيذ <bdi>${esc(a.tool)}</bdi> مرة واحدة على اللي مكتوب في المعاينة فوق. بعد التنفيذ مش بترجع.</div>
+           <div class="row">
+             <button class="btn danger" data-appr-yes="${esc(a.id)}" type="button">أيوة، وافق ونفّذ</button>
+             <button class="btn ghost" data-appr-back="${esc(a.id)}" type="button">رجوع، مش متأكد</button>
+           </div>
+         </div>`
+      : `<div class="acts">
+           <button class="btn primary" data-appr-approve="${esc(a.id)}" type="button">${isDestructive ? 'موافقة (خطوة تأكيد)' : 'موافقة وتنفيذ'}</button>
+           <button class="btn danger" data-appr-reject="${esc(a.id)}" type="button">رفض</button>
+         </div>`)
+    : `<div class="acts"><span class="badge">${esc(AR_STATUS[status] || status)}</span></div>`;
+  return `<div class="${cls}" data-ap="${esc(a.id)}">
+    <div class="ap-top">
+      <div class="ap-title">موافقة #${esc(a.id)} · <span style="direction:ltr">${esc(a.tool)}</span></div>
+      <div class="row">
+        <span class="tag ${a.tier === 'destructive' ? 'dest' : 'wait'}">${esc(AR_TIER[a.tier] || a.tier || 'يحتاج تأكيد')}</span>
+        <span class="tag ${pending ? 'wait' : (status === 'approved' ? 'done' : 'fail')}">${esc(AR_STATUS[status] || status)}</span>
+      </div>
+    </div>
+    <div class="ap-meta">${targetLine(a)} · المهمة <b>${a.task_id == null ? 'بدون مهمة (نداء مباشر)' : '#' + esc(a.task_id)}</b> · اتطلبت <b>${when}</b>${a.reason ? ' · ' + esc(reasonText(a.reason)) : ''}</div>
+    ${expiry}${decided}
+    ${approvalBody(a)}
+    <div class="sect"><div class="kv">
+      <div class="k">بصمة المعاينة</div><div class="v mono">${esc(a.preview_hash || '—')}</div>
+      <div class="k">بصمة الوسائط</div><div class="v mono">${esc(shortHash(a.args_hash, 20))}</div>
+    </div></div>
+    ${acts}
+  </div>`;
+}
+
+function wireApprovalCards(root){
+  root.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyText(b.dataset.copy, b));
+  root.querySelectorAll('[data-appr-approve]').forEach(b => b.onclick = () => { armed.add(Number(b.dataset.apprApprove)); refreshApprovalCard(Number(b.dataset.apprApprove), root); });
+  root.querySelectorAll('[data-appr-back]').forEach(b => b.onclick = () => { armed.delete(Number(b.dataset.apprBack)); refreshApprovalCard(Number(b.dataset.apprBack), root); });
+  root.querySelectorAll('[data-appr-yes]').forEach(b => b.onclick = () => decideApproval(Number(b.dataset.apprYes), 'approve'));
+  root.querySelectorAll('[data-appr-reject]').forEach(b => b.onclick = () => decideApproval(Number(b.dataset.apprReject), 'reject'));
+}
+/* Two places show the same gate: the chat and the approvals screen. Each keeps
+   its own rows, so refreshing one never reaches into the other. */
+function refreshApprovalCard(id, root){
+  const rows = (root && root.__rows) || apprState.rows;
+  const row = rows.find(r => Number(r.id) === id);
+  const host = (root || document).querySelector(`[data-ap="${id}"]`);
+  if (!row || !host) { (root === $('approvals-inline') ? loadApprovals : loadApprovalsScreen)(); return; }
+  const fresh = document.createElement('div');
+  fresh.innerHTML = renderApprovalCard(row);
+  const card = fresh.firstElementChild;
+  host.replaceWith(card);
+  wireApprovalCards(card);
+}
+function copyText(text, button){
+  const done = () => { if (!button) return; const old = button.textContent; button.textContent = 'اتنسخ'; setTimeout(() => { button.textContent = old; }, 1400); };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done){
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); }catch(e){}
+  ta.remove(); done();
+}
+
+async function loadApprovalsScreen(){
+  const list = $('appr-list');
+  if (!list) return;
+  let payload = null;
+  try{
+    const q = apprState.status ? '?status=' + encodeURIComponent(apprState.status) + '&limit=100' : '?limit=100';
+    payload = await (await fetch('/api/approvals' + q)).json();
+  }catch(err){
+    list.innerHTML = `<div class="banner bad">تعذر تحميل الموافقات: ${esc(err.message)}</div>`;
+    return;
+  }
+  apprState.rows = payload.approvals || [];
+  list.__rows = apprState.rows;
+  let pendingCount = apprState.rows.filter(a => a.status === 'pending').length;
+  try{
+    const pd = await (await fetch('/api/approvals?status=pending&limit=200')).json();
+    pendingCount = (pd.approvals || []).length;
+  }catch(e){ /* keep the count from the rows we have */ }
+  const pill = $('appr-count');
+  if (pill){
+    const n = pendingCount;
+    pill.className = 'pill ' + (n ? 'warn' : 'ok');
+    pill.innerHTML = `<span class="led"></span><span>${n ? n + ' مستنية قرارك' : 'مفيش حاجة مستنية'}</span>`;
+  }
+  const np = $('appr-n-pending');
+  if (np) np.textContent = String(pendingCount);
+  if (!apprState.rows.length){
+    list.innerHTML = `<div class="empty"><div class="big">✓</div>مفيش موافقات في الحالة دي<small>لما الوكيل يحتاج إذن، الطلب هيظهر هنا بالمعاينة الكاملة</small></div>`;
+    return;
+  }
+  list.innerHTML = apprState.rows.map(renderApprovalCard).join('');
+  wireApprovalCards(list);
+}
+
+async function decideApproval(id, action){
+  const note = $('appr-note');
+  try{
+    const r = await fetch(`/api/approvals/${id}/${action}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const d = await r.json();
+    armed.delete(id);
+    if (!r.ok){
+      const msg = d.detail || 'تعذر تنفيذ القرار';
+      if (state.view === 'chat') bubble('assistant', 'تعذر تنفيذ القرار: ' + msg);
+      else if (note) note.textContent = msg;
+      await loadApprovals(); await loadApprovalsScreen();
+      return;
+    }
+    if (action === 'reject'){
+      if (state.view === 'chat') bubble('assistant', 'تم الرفض، وتوقفت المهمة.');
+    } else if (d.job && d.job.id){
+      if (state.view === 'chat') bubble('assistant', 'تمت الموافقة. التنفيذ اتحول للعامل في الخلفية…');
+      const job = await waitForJob(d.job.id);
+      if (state.view === 'chat'){
+        if (!job) bubble('assistant', 'الموافقة اتسجلت، والنتيجة لسه ما وصلتش.');
+        else if (job.ok) bubble('assistant', 'تمت الموافقة. النتيجة: ' + JSON.stringify(job.result && job.result.output !== undefined ? job.result.output : job.result));
+        else bubble('assistant', 'تمت الموافقة، والتنفيذ فشل: ' + ((job.result && job.result.error) || job.error || 'خطأ غير معروف'));
+      }
+    } else if (state.view === 'chat'){
+      bubble('assistant', 'تمت الموافقة. التنفيذ ماشي في العامل في الخلفية.');
+    }
+  }catch(err){
+    if (state.view === 'chat') bubble('assistant', 'تعذر تنفيذ القرار: ' + err.message);
+  }
+  await loadApprovals();
+  await loadApprovalsScreen();
+}
+
+/* ============================== lessons ============================== */
+const lessonState = { status: '' };
+const LESSON_SRC = {
+  tool_failure: 'فشل أداة', approval_rejected: 'رفض موافقة', task_error: 'خطأ مهمة',
+  user_correction: 'تصحيح منك', repeated_question: 'سؤال متكرر', manual: 'مكتوب بإيدك'
+};
+function lessonFacts(l){
+  const bits = [`اتشافت <b>${esc(l.seen_count)}</b> مرة`];
+  bits.push(`الثقة <b>${esc(String(l.confidence))}</b>`);
+  if (l.source_kind) bits.push(esc(LESSON_SRC[l.source_kind] || l.source_kind));
+  if (l.confirmed_by_user) bits.push('مأكدة منك');
+  return bits.join(' · ');
+}
+function renderLesson(l){
+  const st = l.status || 'hint';
+  const stLabel = st === 'rule' ? 'قاعدة' : (st === 'retired' ? 'موقوفة' : 'تلميح');
+  return `<div class="item lesson" style="cursor:default" data-lesson="${esc(l.id)}">
+    <div class="t"><span>${esc(l.trigger)}</span>
+      <span class="acts"><span class="tag ${st}">${esc(stLabel)}</span></span></div>
+    <div class="body">
+      ${l.wrong ? `<div class="line"><div class="k">اللي حصل</div><div class="v">${esc(l.wrong)}</div></div>` : ''}
+      <div class="line"><div class="k">يعمل إيه</div><div class="v">${esc(l.correct)}</div></div>
+    </div>
+    <div class="facts"><span class="badge">${lessonFacts(l)}</span>
+      <span class="badge">#${esc(l.id)} · ${stamp(l.created_at)}</span>
+      ${st === 'hint' ? `<button class="btn ghost mini" data-lesson-confirm="${esc(l.id)}" type="button">خلّيه قاعدة</button>` : ''}
+      <button class="btn danger mini" data-lesson-del="${esc(l.id)}" type="button">حذف</button>
+    </div>
+    ${l.promoted_reason ? `<div class="note" style="margin:8px 0 0">اترقّى لقاعدة: ${esc(promoteText(l.promoted_reason))}</div>` : ''}
+    ${l.retired_reason ? `<div class="note" style="margin:8px 0 0">اتوقف: ${esc(l.retired_reason)}</div>` : ''}
+  </div>`;
+}
+async function loadLessons(){
+  const list = $('lessons-list');
+  if (!list) return;
+  let payload;
+  try{
+    const q = lessonState.status ? '?status=' + encodeURIComponent(lessonState.status) : '';
+    payload = await (await fetch('/api/lessons' + q)).json();
+  }catch(err){
+    list.innerHTML = `<div class="banner bad">تعذر تحميل الدروس: ${esc(err.message)}</div>`;
+    return;
+  }
+  const rows = payload.lessons || [];
+  const st = payload.status || {};
+  const counts = st.by_status || {};
+  const pill = $('lessons-count');
+  if (pill) pill.innerHTML = `<span class="led"></span><span>${esc(String(st.count ?? rows.length))} درس</span>`;
+  const stats = $('lessons-stats');
+  if (stats) stats.innerHTML = `<div class="m">قواعد<b>${esc(String(counts.rule || 0))}</b></div>
+    <div class="m">تلميحات<b>${esc(String(counts.hint || 0))}</b></div>
+    <div class="m">موقوفة<b>${esc(String(counts.retired || 0))}</b></div>
+    <div class="m">فهرس البحث<b>${st.fts ? 'FTS5' : 'نصي'}</b></div>`;
+  if (!rows.length){
+    list.innerHTML = '<div class="empty"><div class="big">✦</div>مفيش دروس في الحالة دي<small>الدرس بيتكتب لوحده لما أداة تفشل أو ترفض موافقة</small></div>';
+    return;
+  }
+  list.innerHTML = rows.map(renderLesson).join('');
+  list.querySelectorAll('[data-lesson-del]').forEach(b => b.onclick = () => {
+    if (b.dataset.armed === '1'){ deleteLesson(b.dataset.lessonDel); return; }
+    b.dataset.armed = '1'; b.textContent = 'متأكد؟ احذف';
+    setTimeout(() => { if (b.isConnected){ b.dataset.armed = ''; b.textContent = 'حذف'; } }, 4000);
+  });
+  list.querySelectorAll('[data-lesson-confirm]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    await fetch(`/api/lessons/${b.dataset.lessonConfirm}/confirm`, {method:'POST'});
+    loadLessons();
+  });
+}
+async function deleteLesson(id){
+  try{
+    const r = await fetch('/api/lessons/' + encodeURIComponent(id), {method:'DELETE'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  }catch(err){ alert('تعذر الحذف: ' + err.message); }
+  loadLessons();
+}
+
+/* ============================== context ============================== */
+const CTX_KINDS = [
+  ['fact', 'حقائق', 'حاجات عنك زي مكان سكنك وشغلك'],
+  ['preference', 'تفضيلات', 'طريقة شغلك اللي بتحبها'],
+  ['decision', 'قرارات', 'قرارات اتاخدت ومش عايز تتغير'],
+  ['project', 'مشاريع', 'حاجات شغال عليها'],
+  ['note', 'ملاحظات', 'أي حاجة تانية']
+];
+let ctxRows = [];
+async function loadContext(){
+  const host = $('context-groups');
+  if (!host) return;
+  try{
+    const d = await (await fetch('/api/context?limit=300')).json();
+    ctxRows = d.items || [];
+    const pill = $('context-count');
+    if (pill) pill.innerHTML = `<span class="led"></span><span>${ctxRows.length} عنصر</span>`;
+  }catch(err){
+    host.innerHTML = `<div class="banner bad">تعذر تحميل السياق: ${esc(err.message)}</div>`;
+    return;
+  }
+  const groups = CTX_KINDS.map(([kind, title, hint]) => {
+    const rows = ctxRows.filter(r => (r.kind || 'fact') === kind);
+    return `<div class="grp">
+      <div class="grp-h"><strong>${esc(title)}</strong><span class="n">${rows.length}</span><span class="n">· ${esc(hint)}</span></div>
+      ${rows.length ? `<div class="list">${rows.map(r => renderContextItem(r)).join('')}</div>`
+        : `<div class="note" style="margin:0 2px">مفيش حاجة هنا.</div>`}
+    </div>`;
+  }).join('');
+  host.innerHTML = groups || '<div class="empty">مفيش حاجة محفوظة عنك بعد</div>';
+  host.querySelectorAll('[data-ctx-del]').forEach(b => b.onclick = () => {
+    if (b.dataset.armed === '1'){ deleteContext(b.dataset.ctxDel); return; }
+    b.dataset.armed = '1'; b.textContent = 'متأكد؟ احذف';
+    setTimeout(() => { if (b.isConnected){ b.dataset.armed = ''; b.textContent = 'حذف'; } }, 4000);
+  });
+  host.querySelectorAll('[data-ctx-edit]').forEach(b => b.onclick = () => beginContextEdit(Number(b.dataset.ctxEdit)));
+}
+function renderContextItem(r){
+  return `<div class="item" style="cursor:default" data-ctx="${esc(r.id)}">
+    <div class="t"><span>${esc(r.content)}</span>
+      <span class="acts">
+        <button class="btn ghost mini" data-ctx-edit="${esc(r.id)}" type="button">تعديل</button>
+        <button class="btn danger mini" data-ctx-del="${esc(r.id)}" type="button">حذف</button>
+      </span></div>
+    <div class="m">#${esc(r.id)} · ${esc(AR_KIND[r.kind || 'fact'] || r.kind || 'حقيقة')}${r.tags ? ' · ' + esc(r.tags) : ''} · ${stamp(r.created_at)}${r.updated_at ? ' · اتعدل ' + stamp(r.updated_at) : ''}</div>
+  </div>`;
+}
+function beginContextEdit(id){
+  const row = ctxRows.find(r => Number(r.id) === id);
+  const host = document.querySelector(`[data-ctx="${id}"]`);
+  if (!row || !host) return;
+  host.innerHTML = `<div class="field" style="margin:0"><label>تعديل العنصر #${esc(id)}</label>
+      <input id="ctx-edit-input" maxlength="4000" value="${esc(row.content)}"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary mini" id="ctx-save" type="button">حفظ</button>
+      <button class="btn ghost mini" id="ctx-cancel" type="button">إلغاء</button>
+    </div>`;
+  const input = $('ctx-edit-input');
+  input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  $('ctx-save').onclick = () => saveContext(id, input.value);
+  $('ctx-cancel').onclick = () => loadContext();
+}
+async function saveContext(id, content){
+  const note = $('ctx-note');
+  try{
+    const r = await fetch('/api/context/' + id, {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({content})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل التعديل');
+    if (note) note.textContent = 'اتحفظ.';
+  }catch(err){ if (note) note.textContent = 'تعذر التعديل: ' + err.message; }
+  loadContext();
+}
+async function deleteContext(id){
+  try{ await fetch('/api/context/' + encodeURIComponent(id), {method:'DELETE'}); }catch(e){}
+  loadContext();
+}
+async function addContext(content, kind){
+  const note = $('ctx-note');
+  try{
+    const r = await fetch('/api/context', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({content, kind})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل الحفظ');
+    $('ctx-content').value = '';
+    if (note) note.textContent = 'اتحفظ في السياق.';
+  }catch(err){ if (note) note.textContent = 'تعذر الحفظ: ' + err.message; }
+  loadContext();
+}
+
+/* =============================== audit =============================== */
+const AR_DECISION = { ran: 'نُفّذ', failed: 'فشل', refused: 'مرفوض', awaiting_approval: 'مستني موافقة', dry_run: 'معاينة فقط' };
+const AR_KIND = { fact: 'حقيقة', preference: 'تفضيل', decision: 'قرار', project: 'مشروع', note: 'ملاحظة' };
+const AR_PROMOTE = {
+  'the user confirmed this lesson': 'أنت أكدت الدرس ده',
+  'the user confirmed this correction': 'أنت أكدت التصحيح ده'
+};
+const promoteText = (r) => AR_PROMOTE[r] || (/^seen \d+ times/.test(r || '') ? 'اتكرر ' + String(r).split(' ')[1] + ' مرات من غير ما يتصلح' : (r || ''));
+const AR_EXIT = { ok: 'نجح', error: 'خطأ', timeout: 'انتهت المهل', denied: 'مرفوض', refused: 'مرفوض', not_run: 'ما اتنفذش' };
+function todayUtc(){ return new Date().toISOString().slice(0, 10); }
+async function loadAudit(){
+  const body = document.querySelector('#audit-table tbody');
+  const chainPill = $('audit-chain');
+  if (!body) return;
+  const day = $('audit-day') ? $('audit-day').value : '';
+  const tool = $('audit-tool') ? $('audit-tool').value : '';
+  const decision = $('audit-decision') ? $('audit-decision').value : '';
+  const params = new URLSearchParams();
+  if (day) params.set('day', day);
+  if (tool) params.set('tool', tool);
+  if (decision) params.set('decision', decision);
+  params.set('limit', '200');
+  let d;
+  try{ d = await (await fetch('/api/tools/audit?' + params.toString())).json(); }
+  catch(err){
+    body.innerHTML = `<tr><td colspan="7"><div class="banner bad">تعذر تحميل السجل: ${esc(err.message)}</div></td></tr>`;
+    return;
+  }
+  if (chainPill){
+    const ok = d.chain && d.chain.ok;
+    chainPill.className = 'pill ' + (ok ? 'ok' : 'bad');
+    chainPill.title = (d.chain || {}).message || '';
+    chainPill.innerHTML = `<span class="led"></span><span>${ok ? 'السلسلة سليمة' : 'السلسلة مكسورة'}</span>`;
+  }
+  const sum = d.summary || {total: 0, by_decision: {}};
+  const stats = $('audit-stats');
+  if (stats){
+    const bd = sum.by_decision || {};
+    stats.innerHTML = `<div class="m">كل النداءات<b>${esc(String(sum.total || 0))}</b></div>` +
+      Object.keys(AR_DECISION).map(k => `<div class="m">${AR_DECISION[k]}<b>${esc(String(bd[k] || 0))}</b></div>`).join('');
+  }
+  const sel = $('audit-tool');
+  if (sel && sel.options.length <= 1 && (sum.by_tool || []).length){
+    const names = [...new Set(sum.by_tool.map(r => r.tool))].sort();
+    sel.innerHTML = '<option value="">كل الأدوات</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  }
+  const rows = d.entries || [];
+  if (!rows.length){
+    body.innerHTML = '<tr><td colspan="7"><div class="empty" style="padding:26px">مفيش نداءات في الفلتر ده<small>جرّب يوم تاني أو شيل الفلتر</small></div></td></tr>';
+    return;
+  }
+  body.innerHTML = '<tr><th>الوقت</th><th>الأداة</th><th>القرار</th><th>مين قرر</th><th>المدة</th><th>النتيجة</th><th>الوسائط</th></tr>' +
+    rows.map(e => {
+      const t = String(e.ts || '').slice(11, 19);
+      const cls = e.decision === 'ran' ? 'done' : (e.decision === 'failed' || e.decision === 'refused' ? 'fail' : 'wait');
+      const args = String(e.args || '');
+      return `<tr>
+        <td class="t" data-l="الوقت"><bdi>${esc(t)}</bdi></td>
+        <td data-l="الأداة"><bdi style="font-family:ui-monospace,Menlo,Consolas,monospace">${esc(e.tool)}</bdi><div class="note" style="margin:0;font-size:11px">${esc(AR_TIER[e.tier] || e.tier || '')}</div></td>
+        <td data-l="القرار"><span class="tag ${cls}">${esc(AR_DECISION[e.decision] || e.decision)}</span></td>
+        <td data-l="مين قرر"><bdi>${esc(e.decided_by || e.actor || '—')}</bdi></td>
+        <td class="t" data-l="المدة">${e.duration_ms == null ? '—' : '<bdi>' + esc(String(e.duration_ms)) + 'ms</bdi>'}</td>
+        <td data-l="النتيجة">${esc(AR_EXIT[e.exit_status] || e.exit_status || '—')}${e.error ? `<div class="note" style="margin:0;color:var(--red)">${esc(e.error)}</div>` : ''}</td>
+        <td data-l="الوسائط"><div class="arg" title="${esc(args)}">${esc(args.length > 140 ? args.slice(0, 140) + '…' : args)}</div></td>
+      </tr>`;
+    }).join('');
+}
+
+/* the chat's inline gate shows the same card, so what a person sees never depends on where they look */
+function ensureGate(){
+  let box = $('approvals-inline');
+  if (!box){
+    box = document.createElement('div');
+    box.id = 'approvals-inline';
+    const host = $('messages');
+    if (!host) return null;
+    host.appendChild(box);
+  }
+  return box;
+}
+async function loadApprovals(){
+  const box = ensureGate();
+  if (!box) return;
+  try{
+    const rows = await (await fetch('/api/approvals?status=pending')).json();
+    const pending = (rows.approvals || []).filter(a => a.status === 'pending' && !a.expired);
+    box.__rows = pending;
+    box.innerHTML = pending.map(renderApprovalCard).join('');
+    wireApprovalCards(box);
+  }catch(e){ /* an approval list that cannot load is not a silent approval */ }
+}
+
+/* ================== wiring for the four added screens ================== */
+document.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-appr-status]');
+  if (chip){
+    apprState.status = chip.dataset.apprStatus;
+    document.querySelectorAll('#appr-filter .chip').forEach(c => c.classList.toggle('on', c === chip));
+    loadApprovalsScreen();
+  }
+  const lchip = e.target.closest('[data-lesson-status]');
+  if (lchip){
+    lessonState.status = lchip.dataset.lessonStatus;
+    document.querySelectorAll('#lesson-filter .chip').forEach(c => c.classList.toggle('on', c === lchip));
+    loadLessons();
+  }
+});
+if ($('ctx-form')) $('ctx-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const content = $('ctx-content').value.trim();
+  if (!content) return;
+  addContext(content, $('ctx-kind').value);
+});
+function fmtDay(d){
+  const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(d || '');
+}
+/* the picker offers the days that have calls in them, so it never opens on an
+   empty table, and it does not depend on a browser locale for its format */
+async function loadAuditDays(){
+  const sel = $('audit-day');
+  if (!sel) return;
+  const keep = sel.value;
+  let days = [];
+  try{
+    const d = await (await fetch('/api/tools/audit?limit=500')).json();
+    days = [...new Set((d.entries || []).map(e => e.day))].sort().reverse();
+  }catch(e){ /* the table still loads without a day filter */ }
+  sel.innerHTML = '<option value="">كل الأيام</option>' +
+    days.map(day => `<option value="${esc(day)}">${esc(fmtDay(day))}</option>`).join('');
+  const today = todayUtc();
+  sel.value = days.includes(keep) ? keep : (days.includes(today) ? today : '');
+  const tools = $('audit-tool');
+  if (tools && tools.options.length <= 1){
+    try{
+      const d = await (await fetch('/api/tools')).json();
+      const names = (d.tools || []).map(t => t.name).sort();
+      tools.innerHTML = '<option value="">كل الأدوات</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    }catch(e){}
+  }
+}
+if ($('audit-day')){
+  ['audit-day', 'audit-tool', 'audit-decision'].forEach(id => $(id).addEventListener('change', loadAudit));
+  $('audit-all').addEventListener('click', () => { $('audit-day').value = ''; loadAudit(); });
+  soon(loadAuditDays);
+}
 </script>
 </body>
 </html>
