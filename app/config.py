@@ -29,10 +29,49 @@ def _float_env(name: str, default: float) -> float:
 AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
-CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
+# Keys from the environment, for the setups that already used .env. A key set
+# in the interface is read through ``app.keys`` first and wins over these.
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 CLOUD_API_KEY = os.getenv("CLOUD_API_KEY", "")
-CLOUD_MODEL = os.getenv("CLOUD_MODEL", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
+
+# --- Cloud providers: where each one lives, and what it runs -----------------
+# The address and the default model of every provider the app knows how to talk
+# to. A key is never here: it is read through ``app.keys``, which keeps it out
+# of the repository, the APK and every log line.
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+ANTHROPIC_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1").rstrip("/")
+GEMINI_BASE_URL = os.getenv(
+    "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
+).rstrip("/")
+# Any endpoint that speaks the OpenAI chat API, on an address the user set.
+CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
+
+# A default model per provider. It is only a starting point: the interface fills
+# a list from the provider's own /models once a key works, because a model name
+# that was right when this file was written can be retired by the provider.
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+CLOUD_MODEL = os.getenv("CLOUD_MODEL", "").strip()
+
+# Where the non-secret choice (which provider, which model) is remembered. Next
+# to the database, so a restart keeps what the user picked.
+PROVIDER_SETTINGS_PATH = os.getenv("PROVIDER_SETTINGS_PATH", "data/provider_settings.json")
+# Where the keys are remembered on a computer. Empty means memory only, which is
+# what the phone sets: there the key lives in the Android keystore instead.
+PROVIDER_KEYS_PATH = os.getenv("PROVIDER_KEYS_PATH", "data/provider_keys.json")
+# TLS trusts the CA bundle the interpreter was given. On the phone there is no
+# /etc/ssl, so the profile points this at the bundle shipped in the APK.
+SSL_CERT_FILE = os.getenv("SSL_CERT_FILE", "")
+# How many tokens one answer may take. Anthropic requires the number; the other
+# providers accept it as a ceiling, so one setting covers all of them.
+PROVIDER_MAX_OUTPUT_TOKENS = max(64, _int_env("PROVIDER_MAX_OUTPUT_TOKENS", 1024))
+# Anthropic requires a dated API version with every request; it is not a secret
+# and it is not a setting, so it lives here as one constant.
+ANTHROPIC_VERSION = os.getenv("ANTHROPIC_VERSION", "2023-06-01")
 
 # --- Phase 2 settings -------------------------------------------------------
 # Folder the workspace tools may read and write. Anything outside it is refused.

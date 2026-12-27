@@ -36,7 +36,7 @@ async def chat_with_provider(messages, system: str | None = None):
     return await providers.chat(messages, system=system)
 
 
-async def chat_stream(messages, on_answer=None, system: str | None = None):
+async def chat_stream(messages, on_answer=None, system: str | None = None, on_notice=None):
     """The same reply as chat(), produced in pieces.
 
     The provider is asked to stream; the mock provider answers in words so a
@@ -44,7 +44,9 @@ async def chat_stream(messages, on_answer=None, system: str | None = None):
     produced anything is replaced by the next configured one; one that fails
     after text has been sent stops the stream instead of starting over.
     """
-    async for piece in providers.chat_stream(messages, on_answer=on_answer, system=system):
+    async for piece in providers.chat_stream(
+        messages, on_answer=on_answer, system=system, on_notice=on_notice
+    ):
         yield piece
 
 

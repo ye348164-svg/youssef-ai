@@ -67,9 +67,10 @@ mkdir -p "$stage/lib/python3.13" "$stage/lib/python3.13/site-packages"
 # a phone, and a few megabytes cost nothing. The only files left out are the ones
 # that cannot work here at all (ssl.py needs _ssl, and there is no OpenSSL on this
 # target), and caches, which CPython regenerates.
+# ssl.py and _ssl ship now: the app talks to cloud providers over https, and a
+# shim that raises on every TLS call is not a substitute for OpenSSL.
 (cd "$ANDROID_PY/lib/python3.13" && tar cf - \
-    --exclude='ssl.py' --exclude='_ssl*' --exclude='__pycache__' --exclude='*.pyc' \
-    --exclude='lib-dynload' .) \
+    --exclude='__pycache__' --exclude='*.pyc' --exclude='lib-dynload' .) \
   | (cd "$stage/lib/python3.13" && tar xf -)
 cp -r "$DEPS"/. "$stage/lib/python3.13/site-packages/"
 find "$stage/lib/python3.13/site-packages" -maxdepth 1 -name '*.dist-info' -prune -exec rm -rf {} +
@@ -81,6 +82,9 @@ mkdir -p "$stage/app" "$stage/static" "$stage/profile"
 cp -r "$repo/app/." "$stage/app/"
 cp -r "$repo/static/." "$stage/static/"
 cp -r "$here/profile/." "$stage/profile/"
+# The CA bundle TLS trusts. Android's own store is not readable by OpenSSL, and
+# without a bundle every https request fails verification.
+cp "$here/profile/cacert.pem" "$stage/cacert.pem"
 
 # The layout the phone depends on, checked here rather than discovered on his
 # phone as a blank screen.

@@ -285,6 +285,13 @@ a{color:var(--blue);text-decoration:none}
           <div class="note">التغيير من ملف .env: AI_PROVIDER، OLLAMA_MODEL، AGENT_PLANNER. لا يوجد تبديل تلقائي عند تعطل المحرك.</div>
         </div>
         <div class="card pad">
+          <strong>المزوّدين والمفاتيح</strong>
+          <div class="field" style="margin-top:14px"><label>مين يرد</label>
+            <select id="prov-choice"></select></div>
+          <div class="list" id="prov-rows" style="margin-top:10px"></div>
+          <div class="note" id="prov-note">المفتاح بيتخزن على الجهاز بس، ومش بيتبعت لأي حاجة غير سيرفر المزوّد نفسه. الكلام اللي بتكتبه بيسافر لسيرفر الشركة، مش بيفضل على الفون.</div>
+        </div>
+        <div class="card pad">
           <strong>الواجهة</strong>
           <div class="switch"><div><div>تقليل الحركة</div><div class="note">يوقف الانتقالات والحركات.</div></div><div class="toggle" id="tg-motion"><i></i></div></div>
           <div class="switch"><div><div>عرض أوقات الرسائل</div><div class="note">يظهر وقت كل رسالة في المحادثة.</div></div><div class="toggle" id="tg-time"><i></i></div></div>
@@ -864,6 +871,8 @@ async function saveEdit(id, value){
 
 /* --------------------------------------------------------------- settings */
 async function loadSettings(){
+  await pushStoredKeys();
+  loadProviders();
   try{
     const h = await (await fetch('/api/health')).json();
     $('set-health').className = 'pill ok';
@@ -915,6 +924,96 @@ function bindToggle(id, key){
     if (key === 'showTime') state.showTime = next;
     if (key === 'reduceMotion') document.documentElement.style.setProperty('--motion', next ? '0' : '1');
   };
+}
+
+
+/* --------------------------------------------------- providers and keys */
+/* The keys live in the phone's keystore (window.YoussefKeys) or, on a
+   computer, in a file only this account can read. This page never writes one
+   anywhere else, and the backend never sends one back: it reports whether a key
+   exists and its last four characters, which is enough to tell two apart. */
+const KEY_PROVIDERS = ['openai','anthropic','gemini'];
+function keysBridge(){ return (typeof window !== 'undefined' && window.YoussefKeys) ? window.YoussefKeys : null; }
+async function pushStoredKeys(){
+  const bridge = keysBridge();
+  if (!bridge) return;
+  try{
+    const raw = bridge.all();
+    const map = JSON.parse(raw || '{}');
+    if (Object.keys(map).length){
+      await fetch('/api/settings/keys/bulk', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({keys: map})});
+    }
+  }catch(err){ /* a key that cannot be read is a key the user will paste again */ }
+}
+async function loadProviders(){
+  const box = $('prov-rows');
+  if (!box) return;
+  let d;
+  try{ d = await (await fetch('/api/settings/providers')).json(); }
+  catch{ box.innerHTML = '<div class="note" style="margin:0">تعذر تحميل إعدادات المزوّدين.</div>'; return; }
+  const choice = $('prov-choice');
+  if (choice && !choice.dataset.ready){
+    choice.innerHTML = (d.choices || []).map(c => `<option value="${esc(c.name)}">${esc(c.label)}</option>`).join('');
+    choice.dataset.ready = '1';
+    choice.onchange = async () => {
+      await fetch('/api/settings/providers', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({choice: choice.value})});
+      $('prov-note').textContent = 'اتحفظ.';
+      loadProviders(); engineStatus();
+    };
+  }
+  if (choice) choice.value = d.choice;
+  const rows = (d.providers || []).filter(p => KEY_PROVIDERS.includes(p.name));
+  box.innerHTML = rows.map(p => {
+    const state = p.key_present ? (p.reachable ? 'شغال' : 'المفتاح موجود') : 'مفيش مفتاح';
+    const cls = p.key_present ? (p.reachable ? 'done' : 'warn') : 'fail';
+    return `<div class="item" style="cursor:default">
+      <div class="t"><span>${esc(p.label)}</span><span class="tag ${cls}">${state}</span></div>
+      <div class="m">${esc(p.key_hint ? 'المفتاح ' + p.key_hint : '')}${p.model ? ' · ' + esc(p.model) : ''}</div>
+      <div class="row" style="margin-top:8px">
+        <input type="password" id="key-${p.name}" placeholder="المفتاح" autocomplete="off" spellcheck="false" style="flex:1">
+        <button class="btn" type="button" data-key-save="${p.name}">حفظ</button>
+        <button class="btn" type="button" data-key-test="${p.name}">اختبر</button>
+        <button class="btn danger" type="button" data-key-del="${p.name}">مسح</button>
+      </div>
+    </div>`;
+  }).join('') || '<div class="note" style="margin:0">مفيش مزوّدين سحابيين.</div>';
+  box.querySelectorAll('[data-key-save]').forEach(btn => btn.onclick = () => saveKey(btn.dataset.keySave));
+  box.querySelectorAll('[data-key-test]').forEach(btn => btn.onclick = () => testKey(btn.dataset.keyTest));
+  box.querySelectorAll('[data-key-del]').forEach(btn => btn.onclick = () => deleteKey(btn.dataset.keyDel));
+}
+async function saveKey(name){
+  const input = $('key-' + name);
+  const value = (input.value || '').trim();
+  if (!value){ $('prov-note').textContent = 'اكتب المفتاح الأول.'; return; }
+  const bridge = keysBridge();
+  if (bridge && !bridge.set(name, value)){ $('prov-note').textContent = 'الجهاز رفض يخزن المفتاح.'; return; }
+  try{
+    const r = await fetch('/api/settings/keys', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({provider: name, key: value})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل الحفظ');
+    input.value = '';
+    $('prov-note').textContent = 'اتحفظ. دوس «اختبر» عشان نتأكد إنه شغال.';
+    loadProviders();
+  }catch(err){ $('prov-note').textContent = 'تعذر الحفظ: ' + err.message; }
+}
+async function testKey(name){
+  const input = $('key-' + name);
+  const value = (input.value || '').trim();
+  $('prov-note').textContent = 'بجرّب...';
+  try{
+    const r = await fetch('/api/settings/providers/test', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({provider: name, key: value || null})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'فشل الاختبار');
+    $('prov-note').textContent = d.ok ? `شغال. ${d.models.length} موديل متاح.` : d.message;
+    loadProviders();
+  }catch(err){ $('prov-note').textContent = 'تعذر الاختبار: ' + err.message; }
+}
+async function deleteKey(name){
+  const bridge = keysBridge();
+  if (bridge) bridge.remove(name);
+  await fetch('/api/settings/keys/' + name, {method:'DELETE'});
+  $('prov-note').textContent = 'اتمسح.';
+  loadProviders();
 }
 
 /* ------------------------------------------------------------------- boot */

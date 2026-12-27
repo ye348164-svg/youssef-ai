@@ -6,7 +6,13 @@ not have to do:
 * it points Python at the interpreter's stdlib, the bundled pure-Python
   dependencies and the app's own tree, all unpacked in the app's private files;
 * it gives the provider layer an httpx transport backed by the on-device model,
-  so app/providers.py runs unchanged and the model is in this process;
+  so app/providers.py runs unchanged and the model is in this process. That
+  transport is registered for ``ollama`` only: a cloud provider configured on
+  the same phone still goes to the real network, which is the whole point of
+  having one;
+* it points TLS at the CA bundle shipped in the APK, because Android has no
+  /etc/ssl for OpenSSL to read and every https request would otherwise fail
+  verification with no explanation;
 * it serves on loopback for the WebView, and exposes one extra read-only route
   the phone UI uses to show the model name and the measured speed.
 
@@ -94,6 +100,17 @@ def _env_defaults() -> None:
         "ISOLATE_STATE_CHANGING_TOOLS": "0",
         "WORKER_ENABLED": "1",
         "STREAM_TOKEN_DELAY_MS": "0",
+        # A key lives in the Android keystore, not in a file this process can
+        # read: the WebView hands it over at start-up and it stays in memory.
+        "PROVIDER_KEYS_PATH": "",
+        # Which provider answers is not a secret, so it is kept next to the
+        # database and survives a restart.
+        "PROVIDER_SETTINGS_PATH": os.path.join(DATA, "provider_settings.json"),
+        # Android ships no CA store that OpenSSL can read, so the bundle in the
+        # APK is the one TLS trusts. Without it every https call fails
+        # verification and the error looks like a network problem.
+        "SSL_CERT_FILE": os.path.join(ROOT, "cacert.pem"),
+        "SSL_CERT_DIR": "",
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)
@@ -131,7 +148,9 @@ def _selfcheck() -> None:
     steps = [
         ("os", lambda: os.getcwd()),
         ("sqlite3", lambda: __import__("sqlite3").sqlite_version),
-        ("ssl", lambda: getattr(__import__("ssl"), "OPENSSL_VERSION", "shim")),
+        # A real ssl, or the number is missing and https cannot work at all.
+        ("ssl", lambda: getattr(__import__("ssl"), "OPENSSL_VERSION", "MISSING")),
+        ("_ssl", lambda: __import__("_ssl").OPENSSL_VERSION_NUMBER),
         ("fastapi", lambda: __import__("fastapi").__version__),
         ("pydantic", lambda: __import__("pydantic").VERSION),
         ("httpx", lambda: __import__("httpx").__version__),
@@ -170,7 +189,10 @@ def main() -> int:
 
     from app import providers
 
-    providers.TRANSPORT = OnDeviceTransport(engine)
+    # Only the local provider is answered in this process. Anything else that is
+    # configured - GPT, Claude, Gemini - leaves over the real network, which is
+    # why the build now carries a real ``_ssl`` and a CA bundle.
+    providers.TRANSPORTS = {providers.OLLAMA: OnDeviceTransport(engine)}
 
     from app.main import app
 

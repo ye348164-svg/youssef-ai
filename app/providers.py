@@ -1,19 +1,24 @@
 """Provider routing: who is configured, who is reachable, and who answered.
 
-Three providers exist. None of them is assumed to work:
+Six providers exist. None of them is assumed to work:
 
 * ``mock`` is built in. It answers from a constant, so it never touches the
   network, and it can never plan: a fake reply must not look like a model.
-* ``ollama`` is a model on this machine.
-* ``openai_compatible`` is any endpoint that speaks the OpenAI chat API. It is
-  used only when the user configured an address, a key and a model.
+* ``ollama`` is a model on this machine. On the phone it is the model inside the
+  app's own process, reached through a transport instead of a socket.
+* ``openai`` is GPT, ``anthropic`` is Claude, and ``gemini`` is Google's models.
+  Each one has its own address, its own wire format and its own key.
+* ``openai_compatible`` is any endpoint that speaks the OpenAI chat API, on an
+  address the user configured.
 
 The rules this module keeps:
 
-1. **Nothing is sent to a provider the user did not configure.** An unconfigured
-   provider is not called, not probed, and never appears in a fallback chain.
+1. **Nothing is sent to a provider the user did not configure.** A provider with
+   no key is not called, not probed, and never appears in a fallback chain.
 2. **A fallback is reported, never silent.** The answer carries the provider that
    produced it, and ``/api/runtime/status`` reports every provider's real state.
+   When a cloud provider was tried and failed, the answer says so and says the
+   on-device model took over.
 3. **Only transient failures are retried.** A refused connection, a timeout, a
    busy provider (429) or a server error (5xx) may be tried again. A malformed
    request, a bad key or an unknown model is a permanent answer: retrying it
@@ -21,6 +26,13 @@ The rules this module keeps:
 4. **A stream that already sent text is not restarted on another provider.**
    Switching after tokens have left would hand the user two beginnings of one
    reply. Before the first token, switching is safe and is done.
+5. **A key never appears in a message.** Not in an error, not in a log line, not
+   in the status payload. The provider's own error body is read for its code and
+   then thrown away: it is not ours to show and it can echo the request.
+6. **The user reads Arabic, not a stack trace.** Every failure that reaches the
+   screen comes with one short sentence saying what happened and what to do:
+   a wrong key, a finished balance, a busy provider, an unknown model, no
+   network. The technical detail stays in the log for whoever is debugging.
 
 Health is probed with a short timeout and cached for a few seconds, so a status
 page cannot hammer a provider, and a dead engine costs one timeout per window
@@ -46,7 +58,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from . import config
+from . import config, keys, provider_settings
 from .db import connect
 
 SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق.
@@ -58,18 +70,31 @@ MOCK_REPLY = "وضع الاختبار يعمل. اربط Ollama أو مزودا�
 
 MOCK = "mock"
 OLLAMA = "ollama"
-OPENAI = "openai_compatible"
+OPENAI = "openai"
+ANTHROPIC = "anthropic"
+GEMINI = "gemini"
+OPENAI_COMPATIBLE = "openai_compatible"
 
 BUILTIN = "builtin"
 LOCAL = "local"
 CLOUD = "cloud"
 
-# The order a fallback is added in when AI_FALLBACK_CHAIN does not say.
-AUTO_FALLBACK_ORDER = (OLLAMA, OPENAI)
+# The providers that need a key before they may be called at all.
+KEYED = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE)
+# The order an automatic choice prefers them in. Local is not in this list: the
+# on-device model is the fallback, not the first pick, when a key exists.
+AUTO_ORDER = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE)
+# The names that mean "the model on this machine".
+LOCAL_NAMES = (OLLAMA,)
 
 # Tests replace this with an httpx.MockTransport to exercise the routing without
 # a network. Production leaves it None and httpx opens real connections.
 TRANSPORT: httpx.BaseTransport | None = None
+# One transport per provider, for the case where a provider is not reached over
+# a socket at all. The phone puts the on-device model here, under ``ollama``, so
+# a cloud provider configured on the same phone still goes to the real network
+# instead of being answered by the local engine.
+TRANSPORTS: dict[str, httpx.BaseTransport] = {}
 
 
 @dataclass(frozen=True)
@@ -79,23 +104,42 @@ class Spec:
     name: str
     kind: str
     capabilities: dict
+    label: str = ""
 
 
 SPECS: dict[str, Spec] = {
-    MOCK: Spec(MOCK, BUILTIN, {"chat": True, "stream": True, "planning": False}),
-    OLLAMA: Spec(OLLAMA, LOCAL, {"chat": True, "stream": True, "planning": True}),
-    OPENAI: Spec(OPENAI, CLOUD, {"chat": True, "stream": True, "planning": False}),
+    MOCK: Spec(MOCK, BUILTIN, {"chat": True, "stream": True, "planning": False}, "وضع الاختبار"),
+    OLLAMA: Spec(OLLAMA, LOCAL, {"chat": True, "stream": True, "planning": True}, "الموديل اللي على الجهاز"),
+    OPENAI: Spec(OPENAI, CLOUD, {"chat": True, "stream": True, "planning": False}, "GPT (OpenAI)"),
+    ANTHROPIC: Spec(ANTHROPIC, CLOUD, {"chat": True, "stream": True, "planning": False}, "Claude (Anthropic)"),
+    GEMINI: Spec(GEMINI, CLOUD, {"chat": True, "stream": True, "planning": False}, "Gemini (Google)"),
+    OPENAI_COMPATIBLE: Spec(
+        OPENAI_COMPATIBLE, CLOUD, {"chat": True, "stream": True, "planning": False}, "سيرفر متوافق مع OpenAI"
+    ),
 }
+
+# What a provider's own error body said, in words the user can act on. The keys
+# are the codes the three services actually return; anything else falls through
+# to the HTTP status.
+_KEY_WRONG = "key"
+_NO_CREDIT = "credit"
+_BUSY = "busy"
+_NO_MODEL = "model"
+_SERVER = "server"
 
 
 class ProviderError(Exception):
     """One provider failed one attempt. The message never carries the payload."""
 
-    def __init__(self, provider: str, detail: str, *, transient: bool, status: int | None = None):
+    def __init__(self, provider: str, detail: str, *, transient: bool,
+                 status: int | None = None, kind: str | None = None,
+                 user_message: str | None = None):
         self.provider = provider
         self.detail = detail
         self.transient = transient
         self.status = status
+        self.kind = kind
+        self.user_message = user_message or _default_user_message(provider, kind, detail)
         super().__init__(f"{provider}: {detail}")
 
 
@@ -121,53 +165,143 @@ class Answer:
     provider: str
     model: str | None
     attempts: list[dict] = field(default_factory=list)
+    # One Arabic sentence for the screen when something went wrong before this
+    # answer: a cloud provider that was tried and failed, or a key that is not
+    # there. Empty when the answer came from the provider the user asked for.
+    notice: str | None = None
 
     @property
     def fell_back(self) -> bool:
-        return len(self.attempts) > 1
+        """Did someone other than the first provider tried produce this answer?
+
+        Counting attempts is not the same question: one provider retried twice
+        and then answering is not a fallback, and one provider failing once
+        before the next one answers is.
+        """
+        if not self.attempts:
+            return False
+        return self.attempts[0].get("provider") != self.provider
+
+
+def label_for(name: str) -> str:
+    spec = SPECS.get((name or "").strip().lower())
+    return spec.label if spec and spec.label else (name or "")
+
+
+def _default_user_message(provider: str, kind: str | None, detail: str) -> str:
+    """One Arabic sentence for the screen, chosen by what actually failed."""
+    who = label_for(provider)
+    if kind == _KEY_WRONG:
+        return f"المفتاح بتاع {who} مش مقبول. راجع المفتاح في الإعدادات."
+    if kind == _NO_CREDIT:
+        return f"الرصيد خلص عند {who}. اشحن الحساب أو اختار مزوّد تاني."
+    if kind == _BUSY:
+        return f"{who} مشغول دلوقتي (طلبات كتير). استنى شوية وجرّب تاني."
+    if kind == _NO_MODEL:
+        return f"الموديل المختار مش موجود عند {who}. اختار موديل من الإعدادات."
+    if kind == _SERVER:
+        return f"{who} عنده مشكلة في السيرفر دلوقتي. جرّب تاني بعد شوية."
+    if "timed out" in detail or "Timeout" in detail:
+        return f"{who} اتأخر في الرد. جرّب تاني."
+    if "reach" in detail or "network" in detail.lower() or "ssl" in detail.lower():
+        return f"مفيش اتصال بـ {who}. اتأكد من النت."
+    return f"تعذر الرد من {who}."
 
 
 # --------------------------------------------------------------- configuration
+def base_url(name: str) -> str:
+    """Where this provider lives. Empty for a provider with no address set."""
+    return provider_settings.address(name)
+
+
 def is_configured(name: str) -> bool:
-    """Did the user configure this provider? Nothing else may be sent to it."""
+    """Did the user configure this provider? Nothing else may be sent to it.
+
+    A cloud provider counts as configured when it has a key *and* a model *and*
+    an address. Any one of the three missing means a request would fail for a
+    reason the user already knows, so it is not attempted at all.
+    """
     name = (name or "").strip().lower()
     if name == MOCK:
         return True
     if name == OLLAMA:
         return bool(config.OLLAMA_ENABLED)
-    if name == OPENAI:
-        return bool(config.CLOUD_BASE_URL and config.CLOUD_API_KEY and config.CLOUD_MODEL)
+    if name in KEYED:
+        return bool(keys.get_key(name) and model_for(name) and base_url(name))
     return False
 
 
 def model_for(name: str) -> str | None:
+    name = (name or "").strip().lower()
     if name == OLLAMA:
         return config.OLLAMA_MODEL or None
-    if name == OPENAI:
-        return config.CLOUD_MODEL or None
+    if name in KEYED:
+        return provider_settings.model_for(name) or None
     return None
 
 
 def chain() -> list[str]:
     """The providers to try, in order. Only configured ones are ever listed.
 
-    The chosen provider comes first. After it, an explicit AI_FALLBACK_CHAIN is
-    followed, or else the other configured provider. An unconfigured name is
-    dropped instead of being tried, so a fallback can never reach a service the
-    user did not set up.
+    The user's choice decides the head of the list:
+
+    * ``auto`` - every cloud provider that has a key, then the on-device model.
+      This is what "if there is a key use it, if there is none go back to the
+      local one" means, and it is why a key that exists is never ignored.
+    * ``local`` - the on-device model first; a cloud provider only when it
+      cannot answer.
+    * a provider's name - that provider first, then the on-device model, so a
+      dead network still answers instead of failing.
+
+    An explicit AI_FALLBACK_CHAIN still replaces the tail, and an unconfigured
+    name is dropped instead of being tried: a fallback can never reach a service
+    the user did not set up.
     """
-    primary = (config.AI_PROVIDER or "").strip().lower()
-    explicit = [item.strip().lower() for item in (config.AI_FALLBACK_CHAIN or "").split(",") if item.strip()]
-    names: list[str] = []
-    if primary in SPECS:
-        names.append(primary)
-    for name in explicit or AUTO_FALLBACK_ORDER:
-        names.append(name)
+    chosen = provider_settings.choice()
+    explicit = [
+        item.strip().lower() for item in (config.AI_FALLBACK_CHAIN or "").split(",") if item.strip()
+    ]
+    if explicit:
+        names = list(explicit)
+        if chosen not in (provider_settings.AUTO, provider_settings.LOCAL):
+            names.insert(0, chosen)
+    elif chosen == MOCK:
+        names = [MOCK]
+    elif chosen == provider_settings.LOCAL:
+        # Local first, and a cloud provider only if the on-device model cannot
+        # answer at all. "Local" is an order, not a promise that nothing else
+        # will ever be used: a phone with no model installed still has to reply.
+        names = [OLLAMA] + [name for name in AUTO_ORDER if is_configured(name)]
+    elif chosen == provider_settings.AUTO:
+        names = [name for name in AUTO_ORDER if is_configured(name)] + [OLLAMA]
+    else:
+        names = [chosen, OLLAMA]
     ordered: list[str] = []
     for name in names:
         if name in SPECS and name not in ordered and is_configured(name):
             ordered.append(name)
     return ordered
+
+
+def notice_for_chain() -> str:
+    """What to say when the chain is empty, which is not the same as a failure."""
+    chosen = provider_settings.choice()
+    if chosen == provider_settings.LOCAL:
+        return "الموديل اللي على الجهاز مش شغال، ومفيش مزوّد سحابي مختار."
+    return "مفيش مزوّد متاح: مفيش مفتاح لمزوّد سحابي، والموديل اللي على الجهاز مش شغال."
+
+
+def _transport(name: str):
+    """The transport for one provider, or the module default."""
+    return TRANSPORTS.get(name) or TRANSPORT
+
+
+def _client(name: str, timeout: httpx.Timeout) -> httpx.Client:
+    return httpx.Client(timeout=timeout, transport=_transport(name))
+
+
+def _async_client(name: str, timeout: httpx.Timeout) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeout, transport=_transport(name))
 
 
 # --------------------------------------------------------------------- health
@@ -240,11 +374,44 @@ def _now() -> str:
 
 
 def _probe_target(name: str) -> tuple[str, dict]:
+    """The cheapest request that proves a provider answers and the key works."""
     if name == OLLAMA:
         return f"{config.OLLAMA_BASE_URL}/api/tags", {}
-    if name == OPENAI:
-        return f"{config.CLOUD_BASE_URL}/models", {"Authorization": f"Bearer {config.CLOUD_API_KEY}"}
+    if name in (OPENAI, OPENAI_COMPATIBLE):
+        return f"{base_url(name)}/models", {"Authorization": f"Bearer {keys.get_key(name)}"}
+    if name == ANTHROPIC:
+        # Anthropic has no cheap ping, and /models is the closest thing: it
+        # proves the key and the network without spending a token.
+        return f"{base_url(name)}/models", {
+            "x-api-key": keys.get_key(name),
+            "anthropic-version": config.ANTHROPIC_VERSION,
+        }
+    if name == GEMINI:
+        # The key travels in a header, never in the query string: a URL ends up
+        # in logs, in a proxy and in an error message, and a key must not.
+        return f"{base_url(name)}/models", {"x-goog-api-key": keys.get_key(name)}
     raise KeyError(name)
+
+
+def _models_from(name: str, data) -> list[str]:
+    """The model names a provider listed, whichever shape it used."""
+    if not isinstance(data, dict):
+        return []
+    if name == OLLAMA:
+        return [item.get("name") for item in (data.get("models") or []) if item.get("name")]
+    if name == GEMINI:
+        names = []
+        for item in data.get("models") or []:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("supportedGenerationMethods")
+            if isinstance(methods, list) and "generateContent" not in methods:
+                continue
+            raw = str(item.get("name") or "")
+            if raw:
+                names.append(raw[len("models/"):] if raw.startswith("models/") else raw)
+        return names
+    return [item.get("id") for item in (data.get("data") or []) if isinstance(item, dict) and item.get("id")]
 
 
 def _probe(name: str, timeout: float | None = None) -> dict:
@@ -256,58 +423,74 @@ def _probe(name: str, timeout: float | None = None) -> dict:
             "reachable": True,
             "latency_ms": 0.0,
             "reason": "built in: no model runs",
+            "reason_ar": "وضع الاختبار: مفيش موديل بيشتغل.",
             "models": [],
             "checked_at": _now(),
         }
     if not is_configured(name):
+        reason, reason_ar = _not_configured_reason(name)
         return {
             "ok": False,
             "reachable": False,
             "latency_ms": None,
-            "reason": "not configured",
+            "reason": reason,
+            "reason_ar": reason_ar,
             "models": [],
             "checked_at": _now(),
         }
     seconds = timeout if timeout is not None else config.PROVIDER_PROBE_TIMEOUT_MS / 1000.0
     url, headers = _probe_target(name)
     try:
-        with httpx.Client(timeout=httpx.Timeout(seconds, connect=min(seconds, 2.0)), transport=TRANSPORT) as client:
+        with _client(name, httpx.Timeout(seconds, connect=min(seconds, 2.0))) as client:
             response = client.get(url, headers=headers)
             response.raise_for_status()
             data = response.json()
     except httpx.TimeoutException:
-        return _down(name, started, "the provider did not answer in time")
+        return _down(name, started, "the provider did not answer in time",
+                     f"{label_for(name)} مبيردّش. اتأكد من النت.")
     except httpx.HTTPStatusError as exc:
-        return _down(name, started, f"the provider answered HTTP {exc.response.status_code}")
+        failure = _error_from_response(name, exc.response)
+        return _down(name, started, failure.detail, failure.user_message)
     except httpx.HTTPError as exc:
-        return _down(name, started, f"the provider could not be reached ({type(exc).__name__})")
+        return _down(name, started, f"the provider could not be reached ({type(exc).__name__})",
+                     f"مفيش اتصال بـ {label_for(name)}. اتأكد من النت.")
     except ValueError:
-        return _down(name, started, "the provider answered with something that is not JSON")
-    if name == OLLAMA:
-        models = [item.get("name") for item in (data.get("models") or []) if item.get("name")]
-    else:
-        models = [item.get("id") for item in (data.get("data") or []) if item.get("id")]
+        return _down(name, started, "the provider answered with something that is not JSON",
+                     f"رد {label_for(name)} مش مفهوم.")
+    models = _models_from(name, data)
     return {
         "ok": True,
         "reachable": True,
         "latency_ms": round((time.monotonic() - started) * 1000, 1),
         "reason": "reachable",
+        "reason_ar": "شغال",
         "models": models,
         "checked_at": _now(),
     }
 
 
-def _down(name: str, started: float, reason: str) -> dict:
+def _not_configured_reason(name: str) -> tuple[str, str]:
+    """Why a provider was not contacted, said once for the log and once for him."""
+    # The stable word is "not configured": it is what the status contract and
+    # the tests already say. Which piece is missing is what the Arabic sentence
+    # tells the user, because "not configured" is not something to act on.
+    if name in KEYED and not keys.get_key(name):
+        return "not configured", f"مفيش مفتاح لـ {label_for(name)}. ضيفه من الإعدادات."
+    if name in KEYED and not base_url(name):
+        return "not configured", f"عنوان {label_for(name)} مش متظبط."
+    return "not configured", f"{label_for(name)} مش متظبط."
+
+
+def _down(name: str, started: float, reason: str, reason_ar: str = "") -> dict:
     return {
         "ok": False,
         "reachable": False,
         "latency_ms": round((time.monotonic() - started) * 1000, 1),
         "reason": reason,
+        "reason_ar": reason_ar or f"{label_for(name)} مش متاح.",
         "models": [],
         "checked_at": _now(),
     }
-
-
 def health(name: str, *, timeout: float | None = None, use_cache: bool = True) -> dict:
     """The provider's state now, or the state remembered from moments ago.
 
@@ -372,22 +555,30 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
     """The real state of every provider, for the interface and for a health check.
 
     The first six keys are what the page and the earlier API already read; the
-    rest is the detail that makes the routing auditable.
+    rest is the detail that makes the routing auditable. A key is reported by
+    whether it exists and its last four characters: the value itself is never
+    part of a response.
     """
-    primary = (config.AI_PROVIDER or "").strip().lower()
+    primary = provider_settings.choice()
     providers = []
-    for name in (MOCK, OLLAMA, OPENAI):
+    for name in (MOCK, OLLAMA, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE):
         spec = SPECS[name]
         state = health(name, timeout=timeout)
+        described = keys.describe(name) if name in KEYED else {"present": False, "source": "", "hint": ""}
         providers.append(
             {
                 "name": name,
+                "label": spec.label,
                 "kind": spec.kind,
                 "configured": is_configured(name),
+                "key_present": bool(described["present"]),
+                "key_source": described["source"],
+                "key_hint": described["hint"],
                 "reachable": bool(state.get("reachable")),
                 "ok": bool(state.get("ok")),
                 "latency_ms": state.get("latency_ms"),
                 "reason": state.get("reason"),
+                "reason_ar": state.get("reason_ar"),
                 "model": model_for(name),
                 "capabilities": dict(spec.capabilities),
                 "models": state.get("models") or [],
@@ -423,6 +614,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
         "reason": reason,
         "models": (chosen or {}).get("models") or [],
         # --- what routing actually decided
+        "choice": primary,
         "chain": active,
         "fallback_chain": [item.strip().lower() for item in (config.AI_FALLBACK_CHAIN or "").split(",") if item.strip()],
         "serving": {"provider": serving["name"], "model": serving["model"]} if serving else None,
@@ -430,6 +622,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
         "providers": providers,
         "last_answer": last_answer(),
         "health_ttl_seconds": config.PROVIDER_HEALTH_TTL_SECONDS,
+        "notice": "" if active else notice_for_chain(),
     }
 
 
@@ -449,6 +642,19 @@ def _split_system(messages: list[dict], system: str | None) -> tuple[str, list[d
     return SYSTEM_PROMPT, list(messages)
 
 
+def _turns(messages: list[dict]) -> list[dict]:
+    """The conversation without the system prompt, in the shape a provider takes."""
+    turns = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        turns.append({"role": role, "content": str(item.get("content") or "")})
+    return turns
+
+
 def _payload(name: str, messages: list[dict], *, stream: bool,
              system: str | None = None) -> tuple[str, dict, dict]:
     """The URL, headers and body for one provider.
@@ -456,8 +662,18 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
     ``system`` is the assembled prompt (base rules, then what is known about the
     user, then lessons). When it is None the built-in SYSTEM_PROMPT is used, so a
     caller that has nothing assembled behaves exactly as before.
+
+    Each provider puts the system prompt somewhere else, and getting that wrong
+    is the difference between a model that follows the rules and one that never
+    saw them:
+
+    * Ollama and OpenAI take it as the first message;
+    * Anthropic takes it as its own field and refuses a system role inside the
+      list, so it is lifted out;
+    * Gemini takes it as ``system_instruction`` and calls the assistant "model".
     """
     head, rest = _split_system(messages, system)
+    key = keys.get_key(name)
     if name == OLLAMA:
         body = {
             "model": config.OLLAMA_MODEL,
@@ -465,15 +681,49 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
             "stream": bool(stream),
         }
         return f"{config.OLLAMA_BASE_URL}/api/chat", {}, body
-    if name == OPENAI:
+    if name in (OPENAI, OPENAI_COMPATIBLE):
         body = {
-            "model": config.CLOUD_MODEL,
-            "messages": [{"role": "system", "content": head}, *rest],
+            "model": model_for(name),
+            "messages": [{"role": "system", "content": head}, *_turns(rest)],
             "stream": bool(stream),
         }
         return (
-            f"{config.CLOUD_BASE_URL}/chat/completions",
-            {"Authorization": f"Bearer {config.CLOUD_API_KEY}"},
+            f"{base_url(name)}/chat/completions",
+            {"Authorization": f"Bearer {key}"},
+            body,
+        )
+    if name == ANTHROPIC:
+        body = {
+            "model": model_for(name),
+            "system": head,
+            "messages": _turns(rest),
+            "max_tokens": config.PROVIDER_MAX_OUTPUT_TOKENS,
+            "stream": bool(stream),
+        }
+        return (
+            f"{base_url(name)}/messages",
+            {"x-api-key": key, "anthropic-version": config.ANTHROPIC_VERSION},
+            body,
+        )
+    if name == GEMINI:
+        contents = [
+            {
+                "role": "model" if item["role"] == "assistant" else "user",
+                "parts": [{"text": item["content"]}],
+            }
+            for item in _turns(rest)
+        ]
+        body = {
+            "system_instruction": {"parts": [{"text": head}]},
+            "contents": contents,
+            "generationConfig": {"maxOutputTokens": config.PROVIDER_MAX_OUTPUT_TOKENS},
+        }
+        suffix = ":streamGenerateContent?alt=sse" if stream else ":generateContent"
+        return (
+            f"{base_url(name)}/models/{model_for(name)}{suffix}",
+            # The key travels in a header. A key in a query string is a key in a
+            # log, in a proxy and in an error message.
+            {"x-goog-api-key": key},
             body,
         )
     raise KeyError(name)
@@ -499,17 +749,108 @@ _TRANSIENT_ERRORS = (
     httpx.NetworkError,
 )
 
+# The words the three services use when the key is the problem, the balance is
+# the problem, or the model name is the problem. A code we do not recognise falls
+# back to the HTTP status, which is why this is a hint and not the only rule.
+_CODE_KINDS = {
+    _KEY_WRONG: {
+        "invalid_api_key", "invalid_authentication", "authentication_error", "unauthenticated",
+        "permission_error", "permission_denied", "api_key_invalid", "invalid_key", "unauthorized",
+        # Gemini answers a bad key with 400 INVALID_ARGUMENT and the words below.
+        "api key not valid", "api_key_invalid", "api key expired", "api key missing",
+    },
+    _NO_CREDIT: {
+        "insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "insufficient_balance",
+        "quota_exceeded", "resource_exhausted", "credit_balance_too_low", "payment_required",
+    },
+    _BUSY: {"rate_limit_exceeded", "rate_limit_error", "too_many_requests", "overloaded_error"},
+    _NO_MODEL: {"model_not_found", "not_found", "invalid_model", "unsupported_model", "does_not_exist"},
+    _SERVER: {"internal", "internal_error", "server_error", "unavailable", "api_error"},
+}
+
+
+def _error_code_from_body(raw: str) -> str:
+    """The provider's own error code, from whichever shape it used."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    error = data.get("error")
+    candidates: list[str] = []
+    if isinstance(error, dict):
+        for field in ("code", "type", "status"):
+            value = error.get(field)
+            if isinstance(value, str):
+                candidates.append(value)
+        # The message is scanned, never shown: Gemini says "API key not valid"
+        # in the message and nowhere else. It is bounded so a huge body cannot
+        # turn a classification into work.
+        message = error.get("message")
+        if isinstance(message, str):
+            candidates.append(message[:300])
+    elif isinstance(error, str):
+        candidates.append(error)
+    for field in ("type", "status", "code"):
+        value = data.get(field)
+        if isinstance(value, str):
+            candidates.append(value)
+    return " ".join(candidates).lower()
+
+
+def _kind_from(code: str, status: int | None) -> str | None:
+    for kind, words in _CODE_KINDS.items():
+        for word in words:
+            if word in code:
+                return kind
+    if status in (401, 403):
+        return _KEY_WRONG
+    if status in (402,):
+        return _NO_CREDIT
+    if status == 404:
+        return _NO_MODEL
+    if status == 429:
+        return _BUSY
+    if status is not None and status >= 500:
+        return _SERVER
+    return None
+
+
+def _error_from_response(name: str, response: httpx.Response) -> ProviderError:
+    """Turn a provider's refusal into a retryable/permanent error with a reason.
+
+    The body is read for its code and then dropped. It is not echoed to the user
+    and it is not logged: it belongs to the provider, it can carry the request,
+    and the one thing that must never travel with it is the key.
+    """
+    code = ""
+    try:
+        raw = response.text
+    except Exception:  # noqa: BLE001 - a body we cannot read is not a crash
+        raw = ""
+    if raw:
+        code = _error_code_from_body(raw[:4000])
+    status = response.status_code
+    kind = _kind_from(code, status)
+    detail = f"HTTP {status}"
+    if code:
+        detail = f"{detail} ({code[:120]})"
+    return ProviderError(
+        name,
+        detail,
+        transient=status in _TRANSIENT_STATUS,
+        status=status,
+        kind=kind,
+    )
+
 
 def _classify(name: str, exc: Exception) -> ProviderError:
     """Turn a transport failure into a retryable or a permanent one."""
+    if isinstance(exc, ProviderError):
+        return exc
     if isinstance(exc, httpx.HTTPStatusError):
-        code = exc.response.status_code
-        return ProviderError(
-            name,
-            f"HTTP {code}",
-            transient=code in _TRANSIENT_STATUS,
-            status=code,
-        )
+        return _error_from_response(name, exc.response)
     if isinstance(exc, httpx.TimeoutException):
         return ProviderError(name, f"timed out ({type(exc).__name__})", transient=True)
     if isinstance(exc, _TRANSIENT_ERRORS):
@@ -520,26 +861,97 @@ def _classify(name: str, exc: Exception) -> ProviderError:
     return ProviderError(name, f"{type(exc).__name__}", transient=False)
 
 
+def _text_from(name: str, data: dict) -> tuple[str | None, str | None]:
+    """The reply text and the model that produced it, from each provider's shape."""
+    if not isinstance(data, dict):
+        return None, None
+    if name == OLLAMA:
+        return (data.get("message") or {}).get("content"), data.get("model") or config.OLLAMA_MODEL
+    if name in (OPENAI, OPENAI_COMPATIBLE):
+        choices = data.get("choices") or []
+        text = ((choices[0].get("message") or {}).get("content")) if choices else None
+        return text, data.get("model") or model_for(name)
+    if name == ANTHROPIC:
+        blocks = data.get("content") or []
+        text = "".join(
+            block.get("text") or ""
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+        return (text or None), data.get("model") or model_for(name)
+    if name == GEMINI:
+        feedback = data.get("promptFeedback") or {}
+        if feedback.get("blockReason"):
+            raise ProviderError(
+                name,
+                f"blocked ({feedback.get('blockReason')})",
+                transient=False,
+                kind=None,
+                user_message="جوجل رفضت السؤال ده (سياسة المحتوى). جرّب تصيغه بطريقة تانية.",
+            )
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return None, None
+        parts = ((candidates[0].get("content") or {}).get("parts")) or []
+        text = "".join(part.get("text") or "" for part in parts if isinstance(part, dict))
+        return (text or None), data.get("modelVersion") or model_for(name)
+    return None, None
+
+
+def _stream_pieces(name: str, data: dict) -> tuple[list[str], bool]:
+    """The pieces of text in one streamed chunk, and whether the reply is done."""
+    if not isinstance(data, dict):
+        return [], False
+    if name == OLLAMA:
+        piece = (data.get("message") or {}).get("content") or ""
+        return ([piece] if piece else []), bool(data.get("done"))
+    if name in (OPENAI, OPENAI_COMPATIBLE):
+        choices = data.get("choices") or []
+        if not choices:
+            return [], False
+        piece = ((choices[0].get("delta") or {}).get("content")) or ""
+        return ([piece] if piece else []), bool(choices[0].get("finish_reason"))
+    if name == ANTHROPIC:
+        kind = str(data.get("type") or "")
+        if kind == "content_block_delta":
+            piece = (data.get("delta") or {}).get("text") or ""
+            return ([piece] if piece else []), False
+        if kind == "error":
+            error = data.get("error") or {}
+            raise ProviderError(
+                name,
+                f"stream error ({error.get('type') or 'unknown'})",
+                transient=False,
+                kind=_kind_from(str(error.get("type") or "").lower(), None),
+            )
+        return [], kind == "message_stop"
+    if name == GEMINI:
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return [], False
+        parts = ((candidates[0].get("content") or {}).get("parts")) or []
+        pieces = [part.get("text") or "" for part in parts if isinstance(part, dict)]
+        return [piece for piece in pieces if piece], bool(candidates[0].get("finishReason"))
+    return [], False
+
+
 async def _attempt(name: str, messages: list[dict], system: str | None = None) -> tuple[str, str | None]:
     """One non-streaming call to one provider. Returns (text, model)."""
     if name == MOCK:
         return MOCK_REPLY, None
     if not is_configured(name):
-        raise ProviderError(name, "not configured", transient=False)
+        raise ProviderError(name, "not configured", transient=False,
+                            user_message=_not_configured_reason(name)[1])
     url, headers, body = _payload(name, messages, stream=False, system=system)
-    async with httpx.AsyncClient(timeout=_timeout(), transport=TRANSPORT) as client:
+    async with _async_client(name, _timeout()) as client:
         response = await client.post(url, headers=headers, json=body)
-        response.raise_for_status()
+        if response.status_code >= 400:
+            raise _error_from_response(name, response)
         data = response.json()
-    if name == OLLAMA:
-        text = (data.get("message") or {}).get("content")
-        model = data.get("model") or config.OLLAMA_MODEL
-    else:
-        choices = data.get("choices") or []
-        text = ((choices[0].get("message") or {}).get("content")) if choices else None
-        model = data.get("model") or config.CLOUD_MODEL
+    text, model = _text_from(name, data)
     if not isinstance(text, str):
-        raise ProviderError(name, "the answer had no message content", transient=False)
+        raise ProviderError(name, "the answer had no message content", transient=False,
+                            user_message=f"رد {label_for(name)} جه فاضي.")
     return text, model
 
 
@@ -550,47 +962,82 @@ async def _attempt_stream(name: str, messages: list[dict], system: str | None = 
             yield word if index == 0 else " " + word
         return
     if not is_configured(name):
-        raise ProviderError(name, "not configured", transient=False)
+        raise ProviderError(name, "not configured", transient=False,
+                            user_message=_not_configured_reason(name)[1])
     url, headers, body = _payload(name, messages, stream=True, system=system)
-    async with httpx.AsyncClient(timeout=_timeout(), transport=TRANSPORT) as client:
+    async with _async_client(name, _timeout()) as client:
         async with client.stream("POST", url, headers=headers, json=body) as response:
-            response.raise_for_status()
+            if response.status_code >= 400:
+                # The body has to be read before it can be classified, and a
+                # streamed response is not read until asked.
+                await response.aread()
+                raise _error_from_response(name, response)
             async for line in response.aiter_lines():
                 line = (line or "").strip()
-                if not line:
+                if not line or line.startswith("event:"):
                     continue
                 if name == OLLAMA:
-                    try:
-                        data = json.loads(line)
-                    except ValueError:
-                        continue
-                    piece = (data.get("message") or {}).get("content") or ""
-                    if piece:
-                        yield piece
-                    if data.get("done"):
-                        return
+                    payload = line
                 else:
                     if not line.startswith("data:"):
                         continue
-                    chunk = line[len("data:"):].strip()
-                    if chunk == "[DONE]":
+                    payload = line[len("data:"):].strip()
+                    if payload == "[DONE]":
                         return
-                    try:
-                        data = json.loads(chunk)
-                    except ValueError:
-                        continue
-                    choices = data.get("choices") or []
-                    if not choices:
-                        continue
-                    piece = ((choices[0].get("delta") or {}).get("content")) or ""
-                    if piece:
-                        yield piece
+                try:
+                    data = json.loads(payload)
+                except ValueError:
+                    continue
+                pieces, done = _stream_pieces(name, data)
+                for piece in pieces:
+                    yield piece
+                if done:
+                    return
 
 
 def _backoff(attempt_number: int) -> float:
     """A short, growing pause between attempts of the same provider."""
     base = config.PROVIDER_RETRY_BACKOFF_MS / 1000.0
     return base * attempt_number
+
+
+def _attempt_record(name: str, failure: ProviderError, number: int) -> dict:
+    """One failed attempt, as the status page and the notice read it."""
+    return {
+        "provider": name,
+        "detail": failure.detail,
+        "transient": failure.transient,
+        "attempt": number,
+        "kind": failure.kind,
+        "user_message": failure.user_message,
+    }
+
+
+def _notice(attempts: list[dict], answered_by: str | None) -> str | None:
+    """What to tell the user when the answer did not come from the first choice.
+
+    A fallback that is not named is a silent one. When a cloud provider was tried
+    and failed and the on-device model took over, the sentence says both things:
+    what went wrong, and where the answer came from.
+    """
+    if not attempts or answered_by is None:
+        return None
+    if answered_by not in LOCAL_NAMES:
+        return None
+    reason = attempts[0].get("user_message") or "المزوّد السحابي مردّش."
+    return f"{reason} الرد جاي من الموديل اللي على الجهاز."
+
+
+def user_message(exc: Exception) -> str:
+    """One Arabic sentence for any failure, never a stack trace or a key."""
+    if isinstance(exc, ProviderUnavailable):
+        if not exc.attempts:
+            return notice_for_chain()
+        first = exc.attempts[0]
+        return first.get("user_message") or "تعذر الرد من مزوّد النموذج."
+    if isinstance(exc, ProviderError):
+        return exc.user_message
+    return "تعذر الرد من مزوّد النموذج."
 
 
 async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
@@ -608,49 +1055,37 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
         for number in range(1, tries + 1):
             try:
                 text, model = await _attempt(name, messages, system)
-            except ProviderError as exc:
-                attempts.append(
-                    {
-                        "provider": name,
-                        "detail": exc.detail,
-                        "transient": exc.transient,
-                        "attempt": number,
-                    }
-                )
-                if exc.transient and number < tries:
+            except Exception as exc:  # noqa: BLE001 - classify, then decide
+                failure = _classify(name, exc)
+                attempts.append(_attempt_record(name, failure, number))
+                if failure.transient and number < tries:
                     await asyncio.sleep(_backoff(number))
                     continue
                 # A permanent failure is not retried, and the next provider is
                 # tried instead: one provider's bad request says nothing about
                 # whether another provider can answer.
                 break
-            except Exception as exc:  # noqa: BLE001 - classify, then decide
-                failure = _classify(name, exc)
-                attempts.append(
-                    {
-                        "provider": name,
-                        "detail": failure.detail,
-                        "transient": failure.transient,
-                        "attempt": number,
-                    }
-                )
-                if failure.transient and number < tries:
-                    await asyncio.sleep(_backoff(number))
-                    continue
-                break
             _remember(name, model, streamed=False)
-            return Answer(text=text, provider=name, model=model, attempts=attempts)
+            return Answer(
+                text=text,
+                provider=name,
+                model=model,
+                attempts=attempts,
+                notice=_notice(attempts, name),
+            )
     raise ProviderUnavailable(attempts)
 
 
-async def chat_stream(messages: list[dict], *, on_answer=None, system: str | None = None):
+async def chat_stream(messages: list[dict], *, on_answer=None, system: str | None = None,
+                      on_notice=None):
     """The same reply as chat(), produced in pieces, from whichever provider answers.
 
     A provider that fails before it produced anything is replaced by the next
     configured one. A provider that fails after text has been sent stops the
     stream instead: the client would otherwise receive two beginnings of one
     reply. ``on_answer`` is called with the provider's name when it starts
-    producing, so the caller can record who answered.
+    producing, so the caller can record who answered; ``on_notice`` is called
+    with the fallback sentence when the local model had to take over.
     """
     names = chain()
     if not names:
@@ -668,40 +1103,20 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
                         _remember(name, model_for(name), streamed=True)
                         if on_answer is not None:
                             on_answer(name)
+                        notice = _notice(attempts, name)
+                        if notice and on_notice is not None:
+                            on_notice(notice)
                     yield piece
                 if not emitted:
                     # Nothing came out at all: that is a failed attempt, not a reply.
                     raise ProviderError(name, "the provider returned nothing", transient=True)
                 return
-            except ProviderError as exc:
-                attempts.append(
-                    {
-                        "provider": name,
-                        "detail": exc.detail,
-                        "transient": exc.transient,
-                        "attempt": number,
-                    }
-                )
+            except Exception as exc:  # noqa: BLE001 - classify, then decide
+                failure = _classify(name, exc)
+                attempts.append(_attempt_record(name, failure, number))
                 if emitted:
                     # Part of the reply already reached the client. Switching
                     # now would duplicate text, so the stream ends honestly.
-                    raise ProviderUnavailable(attempts) from None
-                if exc.transient and number < tries:
-                    number += 1
-                    await asyncio.sleep(_backoff(number - 1))
-                    continue
-                break
-            except Exception as exc:  # noqa: BLE001 - classify, then decide
-                failure = _classify(name, exc)
-                attempts.append(
-                    {
-                        "provider": name,
-                        "detail": failure.detail,
-                        "transient": failure.transient,
-                        "attempt": number,
-                    }
-                )
-                if emitted:
                     raise ProviderUnavailable(attempts) from None
                 if failure.transient and number < tries:
                     number += 1

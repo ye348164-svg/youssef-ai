@@ -53,6 +53,43 @@ import java.util.zip.ZipInputStream;
  * whole log somewhere. A failure nobody can read is a failure nobody can fix.
  */
 public class MainActivity extends Activity {
+
+    /**
+     * The page's only access to the key store.
+     *
+     * Every method returns a string: a JSON object for the list, "true"/"false"
+     * for a write. Nothing here throws across the bridge, because a Java
+     * exception in a JavaScript call is a blank screen with no explanation.
+     */
+    static final class KeyBridge {
+        private final SecureKeys keys;
+
+        KeyBridge(Activity activity) {
+            this.keys = new SecureKeys(activity);
+        }
+
+        @android.webkit.JavascriptInterface
+        public String all() {
+            return keys.all();
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean set(String provider, String value) {
+            try {
+                keys.put(provider, value);
+                return true;
+            } catch (Exception exc) {
+                return false;
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean remove(String provider) {
+            keys.remove(provider);
+            return true;
+        }
+    }
+
     private static final int PORT = 8731;
     private static final int PICK_MODEL = 42;
     private static final long GGUF_MIN_BYTES = 1L * 1024 * 1024;
@@ -117,6 +154,10 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
+        // The keys screen reads and writes through this bridge: the values live
+        // in the Android keystore, and the page only ever sees them to hand them
+        // to the backend that is running in this same app.
+        web.addJavascriptInterface(new KeyBridge(this), "YoussefKeys");
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);

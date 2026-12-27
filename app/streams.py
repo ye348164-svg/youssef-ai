@@ -292,14 +292,21 @@ async def stream_reply(
     # Which provider produced this reply. A fallback that is not shown is a
     # silent one, so the name travels with the end event and is saved with the
     # reply.
-    answered = {"provider": None, "model": None}
+    answered = {"provider": None, "model": None, "notice": ""}
 
     def _note_provider(name: str) -> None:
         answered["provider"] = name
         answered["model"] = llm.model_for(name)
 
+    def _note_notice(text: str) -> None:
+        # The sentence a fallback owes the user: what failed, and who answered
+        # instead. It travels with the end event, not as a fake token.
+        answered["notice"] = text
+
     provider_stream = provider_stream or (
-        lambda messages: llm.chat_stream(messages, on_answer=_note_provider)
+        lambda messages: llm.chat_stream(
+            messages, on_answer=_note_provider, on_notice=_note_notice
+        )
     )
     delay = config.STREAM_TOKEN_DELAY_MS / 1000.0 if delay_seconds is None else delay_seconds
     cid, messages = open_turn(conversation_id, message)
@@ -371,11 +378,17 @@ async def stream_reply(
     except Exception as exc:  # noqa: BLE001 - a provider failure ends the stream honestly
         finish_reply(reply_id, ERROR, sent, f"{type(exc).__name__}")
         try:
+            # One Arabic sentence the user can act on. The technical name of the
+            # failure is logged, not shown.
             note = append_event(
                 cid,
                 reply_id,
                 ERROR,
-                {"message": "تعذر إكمال الرد من مزود النموذج.", "detail": type(exc).__name__},
+                {
+                    "message": llm.providers.user_message(exc),
+                    "detail": type(exc).__name__,
+                    "provider": answered["provider"] or "",
+                },
             )
         except StreamError:
             return
@@ -419,7 +432,12 @@ async def stream_reply(
             cid,
             reply_id,
             END,
-            {"content": sent, "provider": answered["provider"], "model": answered["model"]},
+            {
+                "content": sent,
+                "provider": answered["provider"],
+                "model": answered["model"],
+                "notice": answered.get("notice") or "",
+            },
         )
     except StreamError as exc:
         finish_reply(reply_id, ERROR, sent, str(exc))
