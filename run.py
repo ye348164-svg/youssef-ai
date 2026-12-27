@@ -31,6 +31,16 @@ def main() -> int:
             print(f"خطأ: {exc}", file=sys.stderr)
             return 2
         init_db()
+        from app import config as app_config
+
+        if app_config.AUTH_MODE == "public":
+            # Account sessions gate every API route; see PairingAuthMiddleware.
+            host = args.host
+            import uvicorn
+
+            print(f"YOUSSEF AI (public) على http://{host}:{args.port}")
+            uvicorn.run("app.main:app", host=host, port=args.port, reload=args.reload)
+            return 0
         if not auth.lan_mode():
             print("خطأ: " + str(exc), file=sys.stderr)
             return 2

@@ -16,15 +16,18 @@ from .. import config
 from ..llm import complete_json
 from ..tools.base import ToolError
 from ..tools.registry import build_default_registry
+from .grammar import (
+    SEMANTICALLY_REQUIRED,
+    GrammarError,
+    build_plan_grammar,
+    build_plan_schema,
+    workspace_root_name as _workspace_root_name,
+)
 from .planner import PlanStep
 
 MAX_PLAN_STEPS = 10
 
 STEP_KEYS = {"action", "tool", "args", "description"}
-
-# Arguments a tool will accept a default for, but that a real request always
-# supplies. Leaving them out produces an empty file, which is worse than a refusal.
-SEMANTICALLY_REQUIRED = {"path", "content", "expression"}
 
 PLANNER_SYSTEM = """You are the planner inside YOUSSEF AI.
 You do not answer the user directly and you do not execute anything. You turn one
@@ -36,24 +39,15 @@ Rules you must follow:
 - A tool step uses exactly one tool from the list, with every argument from its "arguments" line and nothing extra.
 - Never put a tool name in the action field: action is always "tool" or "answer", and the tool name goes in "tool".
 - Copy the shape of the example given for the tool you use, and leave optional arguments out unless the request needs them.
-- Match the intent: list files -> workspace_list, read a file -> workspace_read, create or write a file -> workspace_write, arithmetic -> calculator.
+- Match the intent: list files -> workspace_list, read a file -> workspace_read, create or write a file -> workspace_write, arithmetic -> calculator, fetch a public web page the user linked -> web_fetch, recall a remembered fact -> memory_search, remember a fact for later -> memory_save, search code -> code_search, run the project tests -> code_test, create a starter project/app/game -> project_scaffold, inspect a media file -> media_info, make a bar chart file -> chart_svg.
 - Use the exact file name and the exact text the user gave. Never copy the file name from the example.
 - Booleans are JSON true/false, never the strings "true"/"false".
 - An answer step has no tool and no args; its description is the text to show the user.
 - Use "answer" alone when no tool is needed, and never attach a tool or args to an answer step.
-- You cannot run shell commands, python code, or anything that is not in the list.
+- You cannot run shell commands or python code unless shell_run is in the list and the user asked for a command; never invent a URL the user did not give.
 - Keep the plan to the smallest number of steps that does the job, never more than <<LIMIT>>.
 - Write descriptions in the language the user used.
 """
-
-
-def _workspace_root_name() -> str:
-    """The workspace folder's own name, which is never a valid listing path."""
-    from pathlib import Path
-
-    from .. import config
-
-    return Path(str(config.WORKSPACE_DIR)).name or "workspace"
 
 
 class PlanRejected(Exception):
@@ -85,6 +79,10 @@ class LLMPlanner:
     def __init__(self, registry=None, client=None, max_steps: int = MAX_PLAN_STEPS):
         self.registry = registry if registry is not None else build_default_registry()
         self.client = client or complete_json
+        # Only the local model path can carry a constraint, and only it knows how
+        # to build one. An injected client (a test double, another engine) is
+        # called exactly as before, with the prompt and nothing else.
+        self.carries_constraint = client is None or client is complete_json
         self.max_steps = max(1, min(int(max_steps), MAX_PLAN_STEPS))
 
     # ------------------------------------------------------------------ prompt
@@ -169,13 +167,31 @@ class LLMPlanner:
         if not text:
             raise ValueError("goal is empty")
         limit = max(1, min(int(max_steps or self.max_steps), self.max_steps))
-        raw = self.client(self.prompt(text, limit))
+        raw = self._ask(self.prompt(text, limit), limit)
         try:
             return self.parse(raw, limit)
         except PlanRejected as refused:
             # One corrective attempt, carrying the reason the first answer was
             # refused. The gate itself never loosens: a second refusal fails.
-            return self.parse(self.client(self._correction(text, limit, refused, raw)), limit)
+            return self.parse(self._ask(self._correction(text, limit, refused, raw), limit), limit)
+
+    # --------------------------------------------------------------- the model
+    def _ask(self, prompt: str, limit: int) -> str:
+        """One model call, carrying the plan constraint when this client can take one.
+
+        The grammar is generated from the registry on every call rather than
+        cached: it costs a millisecond, and a tool registered a moment ago is then
+        already in it. A registry the grammar cannot express falls back to plain
+        JSON mode, which the provider layer reports rather than hides.
+        """
+        if not self.carries_constraint:
+            return self.client(prompt)
+        try:
+            grammar = build_plan_grammar(self.registry, limit)
+            schema = build_plan_schema(self.registry, limit)
+        except GrammarError:
+            grammar, schema = None, None
+        return self.client(prompt, grammar=grammar, schema=schema)
 
     def _correction(self, goal: str, limit: int, refused, raw: str) -> str:
         """The retry prompt: the refusal, plus the exact shape to copy.

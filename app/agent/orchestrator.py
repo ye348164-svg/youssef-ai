@@ -1,19 +1,27 @@
 """The agent orchestrator: plan, run tools, stop at the approval gate.
 
 A task moves through these states:
-    running -> completed | failed | awaiting_approval | rejected
+    running -> completed | failed | awaiting_approval | rejected | canceled
 
 When a step uses a tool that changes something (risk "confirm"), the task stops
 at "awaiting_approval" and nothing else runs until a person approves or rejects
 it through the approvals API. After an approval, resume() continues the plan.
+
+A task can also be cancelled while it runs, and a task that ended badly can be
+retried as a fresh attempt. Cancelling moves the task lease's fencing token
+forward first, so a worker that is in the middle of a step loses the right to
+write; the steps and the open approvals are marked cancelled in the same breath.
+A retry never continues the old task: it creates a new one that points at it,
+with its own steps and its own approvals, so a consumed approval is not reused.
 """
 
 import json
 import os
 import re
+import time
 import uuid
 
-from .. import config
+from .. import config, lessons
 from ..db import connect
 from ..memory import add_memory
 from ..services import audit
@@ -29,11 +37,28 @@ MAX_LIST_NAMES = 20
 TOKEN_RE = re.compile(r"\{\{\s*(?:prev|steps?\.(\d+)\.output)\s*\}\}")
 MAX_TOKEN_OUTPUT = 20_000
 
+QUEUED = "queued"
 RUNNING = "running"
 AWAITING = "awaiting_approval"
 COMPLETED = "completed"
 FAILED = "failed"
 REJECTED = "rejected"
+CANCELED = "canceled"
+# Only a task that ended without finishing its work can be retried. Retrying a
+# completed task would run its effects a second time, so it is refused.
+RETRYABLE = (FAILED, REJECTED, CANCELED)
+# A queued task is open: it can be cancelled before a worker ever picks it up.
+OPEN_STATUSES = (QUEUED, RUNNING, AWAITING)
+
+
+def _current_user():
+    from ..users import current_user_id
+
+    return current_user_id()
+
+
+class TaskStateError(ValueError):
+    """The task is not in a state where this action is allowed."""
 
 
 class Orchestrator:
@@ -56,7 +81,9 @@ class Orchestrator:
         return BasicPlanner()
 
     # ------------------------------------------------------------------ tasks
-    def run(self, goal: str, max_steps: int | None = None) -> dict:
+    def run(self, goal: str, max_steps: int | None = None, retry_of: int | None = None,
+            attempt: int | None = None, parent_id: int | None = None,
+            project_id: int | None = None) -> dict:
         text = (goal or "").strip()
         if not text:
             raise ValueError("goal is empty")
@@ -69,8 +96,9 @@ class Orchestrator:
             reason = f"the planner could not produce a valid plan ({type(exc).__name__})"
             with connect() as c:
                 cur = c.execute(
-                    "INSERT INTO tasks(goal, status, plan, error) VALUES (?, ?, '[]', ?)",
-                    (text, FAILED, reason),
+                    "INSERT INTO tasks(goal, status, plan, error, retry_of, attempt, parent_id, project_id, user_id) "
+                    "VALUES (?, ?, '[]', ?, ?, ?, ?, ?, ?)",
+                    (text, FAILED, reason, retry_of, int(attempt or 1), parent_id, project_id, _current_user()),
                 )
                 task_id = cur.lastrowid
             audit.record(
@@ -84,8 +112,17 @@ class Orchestrator:
             return self.get_task(task_id)
         with connect() as c:
             cur = c.execute(
-                "INSERT INTO tasks(goal, status, plan) VALUES (?, ?, ?)",
-                (text, RUNNING, json.dumps([s.to_dict() for s in steps], ensure_ascii=False)),
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, parent_id, project_id, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    text,
+                    RUNNING,
+                    json.dumps([s.to_dict() for s in steps], ensure_ascii=False),
+                    retry_of,
+                    int(attempt or 1),
+                    parent_id,
+                    project_id,
+                    _current_user(),
+                ),
             )
             task_id = cur.lastrowid
             for step in steps:
@@ -103,8 +140,332 @@ class Orchestrator:
                 )
         return self._advance(task_id)
 
+    def enqueue(self, goal: str, max_steps: int | None = None, retry_of: int | None = None,
+                attempt: int | None = None, project_id: int | None = None) -> dict:
+        """Write the task as queued and return at once.
+
+        Nothing is planned and nothing runs here: the request that asks for the
+        work is not the thing that does the work. The row is the queue, so a
+        task that was queued when the process stopped is still queued when it
+        starts again, and the worker picks it up then.
+        """
+        text = (goal or "").strip()
+        if not text:
+            raise ValueError("goal is empty")
+        if project_id is not None:
+            from ..projects import project_exists
+
+            if not project_exists(project_id):
+                raise ValueError(f"project {project_id} does not exist")
+        user_id = _current_user()
+        if user_id is not None:
+            from ..users import tasks_today
+
+            if tasks_today(user_id) >= config.USER_DAILY_TASK_LIMIT:
+                raise ValueError(
+                    f"daily task limit reached ({config.USER_DAILY_TASK_LIMIT}); try tomorrow"
+                )
+        limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
+        with connect() as c:
+            cur = c.execute(
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, max_steps, project_id, user_id) "
+                "VALUES (?, ?, '[]', ?, ?, ?, ?, ?)",
+                (text, QUEUED, retry_of, int(attempt or 1), limit, project_id, user_id),
+            )
+            task_id = cur.lastrowid
+        audit.record(
+            "task.enqueue",
+            actor="api",
+            task_id=task_id,
+            decision=QUEUED,
+            outcome="queued",
+            detail=f"queued with a ceiling of {limit} step(s)",
+        )
+        return self.get_task(task_id)
+
+    def _wake_parent(self, task):
+        """A finished child hands its multi parent back to the queue."""
+        if not task or not task.get("parent_id"):
+            return task
+        if task["status"] in (QUEUED, RUNNING):
+            return task
+        with connect() as c:
+            c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND kind='multi' AND status IN ('awaiting_approval','running')",
+                (QUEUED, task["parent_id"]),
+            )
+        return task
+
+    def claim(self, task_id: int) -> bool:
+        """Take a queued task into running, atomically. One worker wins."""
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
+                (RUNNING, task_id, QUEUED),
+            )
+            return cur.rowcount == 1
+
+    def advance_queued(self, task_id: int):
+        """Plan a queued task if it has no plan, then run it as far as it goes.
+
+        Returns the task, or None when this caller did not win the task (another
+        worker claimed it first, or it is no longer queued).
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        from ..tools.sandbox import set_workspace_user
+        from ..users import set_current_user
+
+        set_current_user(task.get("user_id"))
+        set_workspace_user(task.get("user_id"))
+        if task["status"] == QUEUED:
+            if not self.claim(task_id):
+                return None
+            task = self.get_task(task_id)
+        if task["status"] not in (RUNNING, AWAITING):
+            return task
+        if task.get("kind") == "multi":
+            from .multi import advance_multi
+
+            return advance_multi(self, task)
+        if not task["steps"]:
+            task = self._plan_into(task_id, task)
+        if task["status"] not in (RUNNING, AWAITING):
+            return self._wake_parent(task)
+        return self._wake_parent(self._advance(task_id))
+
+    def _plan_into(self, task_id: int, task: dict) -> dict:
+        """Plan a task that is already in the queue, and store its steps once.
+
+        A planner that cannot plan fails the task here, exactly as it does on the
+        synchronous path: no silent fallback to another planner.
+        """
+        limit = max(1, min(int(task.get("max_steps") or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
+        try:
+            steps = self.planner.plan(task["goal"], max_steps=limit)[:limit]
+        except Exception as exc:  # noqa: BLE001 - a planner that cannot plan fails the task
+            reason = f"the planner could not produce a valid plan ({type(exc).__name__})"
+            with connect() as c:
+                c.execute(
+                    "UPDATE tasks SET status=?, error=?, updated_at=CURRENT_TIMESTAMP "
+                    "WHERE id=? AND status IN ('queued','running')",
+                    (FAILED, reason, task_id),
+                )
+            audit.record(
+                "plan.rejected",
+                actor="agent",
+                task_id=task_id,
+                decision="deny",
+                outcome="failed",
+                detail=reason,
+            )
+            return self.get_task(task_id)
+        with connect() as c:
+            c.execute(
+                "UPDATE tasks SET plan=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (json.dumps([s.to_dict() for s in steps], ensure_ascii=False), task_id),
+            )
+            for step in steps:
+                c.execute(
+                    "INSERT INTO task_steps(task_id, step_index, action, tool, args, description, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'pending')",
+                    (
+                        task_id,
+                        step.index,
+                        step.action,
+                        step.tool,
+                        json.dumps(step.args, ensure_ascii=False),
+                        step.description,
+                    ),
+                )
+        return self.get_task(task_id)
+
     def resume(self, task_id: int) -> dict:
         return self._advance(task_id)
+
+    def requeue(self, task_id: int, actor: str = "api", reason: str = "") -> dict | None:
+        """Hand a task back to the queue instead of running it in the caller.
+
+        This is what the resume endpoint does. The task goes to `queued` and the
+        worker continues it, so a request never waits for the plan to advance.
+
+        Two states are refused, and both refusals are honest rather than
+        cosmetic. A task that is not open has nothing to continue. A task a live
+        worker still owns is already being run by somebody: queueing it again
+        would be interference, not a resume.
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        if task["status"] not in OPEN_STATUSES:
+            raise TaskStateError(f"حالة المهمة {task['status']} ومش ممكن تكمل")
+        if task_id in leases.live_task_ids():
+            raise TaskStateError("العامل شغال على المهمة دي دلوقتي، فمش محتاجة استئناف")
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status IN ('running','awaiting_approval')",
+                (QUEUED, task_id),
+            )
+            won = cur.rowcount == 1
+        audit.record(
+            "task.requeue",
+            actor=actor,
+            task_id=task_id,
+            decision=QUEUED if won else "raced",
+            outcome="queued" if won else "raced",
+            detail=(reason or "resume requested")[:1000],
+        )
+        if not won:
+            # The status moved between the read and this update (a cancel, a
+            # worker finishing it). Report the task as it now is.
+            return self.get_task(task_id)
+        return self.get_task(task_id)
+
+    def cancel(self, task_id: int, actor: str = "user", reason: str = "") -> dict | None:
+        """Stop a running or paused task, safely, under the lease rules.
+
+        The lease is revoked first: the fencing token goes up and the lease is
+        left expired, so a worker that is mid-step fails its next ownership
+        check instead of writing a result over a cancelled task. Then the task,
+        its unfinished steps and its unspent approvals are marked cancelled.
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        if task["status"] not in OPEN_STATUSES:
+            raise TaskStateError(f"حالة المهمة {task['status']} ومش ممكن تتلغي")
+
+        token = leases.revoke(task_id, owner=f"cancel:{actor}")
+        note = (reason or "canceled by the user").strip()[:1000]
+        with connect() as c:
+            cur = c.execute(
+                "UPDATE tasks SET status=?, error=?, canceled_at=CURRENT_TIMESTAMP, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('queued','running','awaiting_approval')",
+                (CANCELED, note, task_id),
+            )
+            won = cur.rowcount == 1
+            if won:
+                c.execute(
+                    "UPDATE task_steps SET status='canceled', updated_at=CURRENT_TIMESTAMP "
+                    "WHERE task_id=? AND status IN ('pending','running','awaiting_approval')",
+                    (task_id,),
+                )
+        withdrawn = approvals_store.cancel_for_task(task_id, actor=actor, note=note) if won else 0
+        audit.record(
+            "task.cancel",
+            actor=actor,
+            task_id=task_id,
+            decision=CANCELED,
+            outcome="canceled" if won else "raced",
+            detail=f"{note} (fence {token}, {withdrawn} approval(s) withdrawn)",
+        )
+        return self.get_task(task_id)
+
+    def retry(self, task_id: int, actor: str = "user", max_steps: int | None = None) -> dict:
+        """Start a fresh attempt at a task that failed, was rejected or was cancelled.
+
+        The new task has its own row, its own steps and therefore its own
+        approvals: an approval consumed by the old attempt cannot match a step
+        of this one, because approvals are bound to an exact task and step.
+        """
+        original = self.get_task(task_id)
+        if original is None:
+            raise LookupError("the task does not exist")
+        if original["status"] not in RETRYABLE:
+            raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
+        attempt = int(original.get("attempt") or 1) + 1
+        fresh = self.run(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt)
+        audit.record(
+            "task.retry",
+            actor=actor,
+            task_id=fresh["id"] if fresh else None,
+            decision="retry",
+            outcome="created" if fresh else "failed",
+            detail=f"retry of task {task_id} as attempt {attempt}",
+        )
+        return fresh
+
+    def enqueue_retry(self, task_id: int, actor: str = "user", max_steps: int | None = None) -> dict:
+        """Queue a fresh attempt at a task that failed, was rejected or was cancelled.
+
+        This is what the API calls. It writes the row and returns: the planning
+        and the steps happen in the worker, so a retry that takes a minute does
+        not hold an HTTP request open. The new task has its own row, its own
+        steps and therefore its own approvals, so an approval spent by the old
+        attempt cannot match a step of this one.
+        """
+        original = self.get_task(task_id)
+        if original is None:
+            raise LookupError("the task does not exist")
+        if original["status"] not in RETRYABLE:
+            raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
+        attempt = int(original.get("attempt") or 1) + 1
+        fresh = self.enqueue(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt,
+                             project_id=original.get("project_id"))
+        audit.record(
+            "task.retry",
+            actor=actor,
+            task_id=fresh["id"] if fresh else None,
+            decision="retry",
+            outcome="queued" if fresh else "failed",
+            detail=f"retry of task {task_id} as attempt {attempt}, queued for the worker",
+        )
+        return fresh
+
+    def hand_off_after_approval(self, task_id: int, wait_seconds: float = 1.0,
+                                reason: str = "approval granted") -> dict | None:
+        """Give an approved task back to the queue, so the worker runs it.
+
+        The approval endpoint must not run the plan: a post-approval step can be
+        slow, and a request that waits for it is a request that times out. What
+        this does is move the task from ``awaiting_approval`` to ``queued``,
+        which is the only thing the worker picks up.
+
+        The wait is bounded and covers one narrow window: an approval can be
+        granted in the instant between the worker writing the approval row and
+        the task being marked as waiting. Until the task is actually waiting,
+        there is nothing to hand off, so this waits for it to arrive there and
+        then hands it off. It never waits for the step to run.
+
+        A task that was cancelled keeps its status: the conditional update does
+        nothing, and the worker's claim will not match it either.
+        """
+        deadline = time.monotonic() + max(0.0, float(wait_seconds))
+        while True:
+            task = self.get_task(task_id)
+            if task is None:
+                return None
+            if task["status"] == QUEUED:
+                # Already handed off (or another approval of this task was).
+                return task
+            if task["status"] == AWAITING:
+                with connect() as c:
+                    cur = c.execute(
+                        "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
+                        (QUEUED, task_id, AWAITING),
+                    )
+                    won = cur.rowcount == 1
+                if won:
+                    audit.record(
+                        "task.requeue",
+                        actor="api",
+                        task_id=task_id,
+                        decision=QUEUED,
+                        outcome="queued",
+                        detail=f"{reason}; the worker resumes the task",
+                    )
+                return self.get_task(task_id)
+            if task["status"] != RUNNING:
+                # Finished, failed, rejected or cancelled: nothing to run.
+                return task
+            if time.monotonic() >= deadline:
+                # Still running: the worker that owns it reaches the approval
+                # gate itself and continues from there.
+                return task
+            time.sleep(0.02)
 
     def get_task(self, task_id: int):
         with connect() as c:
@@ -124,20 +485,39 @@ class Orchestrator:
         task["approvals"] = [
             approval for approval in approvals_store.list_all(limit=500) if approval["task_id"] == task_id
         ]
+        if task.get("kind") == "multi":
+            with connect() as c:
+                rows = c.execute(
+                    "SELECT id, goal, status, result, error FROM tasks "
+                    "WHERE parent_id=? ORDER BY id",
+                    (task_id,),
+                ).fetchall()
+            task["children"] = [dict(row) for row in rows]
+            child_ids = {row["id"] for row in rows}
+            task["approvals"] += [
+                approval for approval in approvals_store.list_all(limit=500)
+                if approval["task_id"] in child_ids
+            ]
         return task
 
     def list_tasks(self, limit: int = 20) -> list[dict]:
         with connect() as c:
             rows = c.execute(
-                "SELECT id, goal, status, result, error, created_at, updated_at "
-                "FROM tasks ORDER BY id DESC LIMIT ?",
-                (max(1, min(int(limit), 200)),),
+                "SELECT id, goal, status, result, error, created_at, updated_at, retry_of, attempt, parent_id, kind, project_id, user_id "
+                "FROM tasks WHERE user_id IS ? ORDER BY id DESC LIMIT ?",
+                (_current_user(), max(1, min(int(limit), 200))),
             ).fetchall()
         return [dict(row) for row in rows]
 
     # -------------------------------------------------------------- internals
     def _advance(self, task_id: int):
         task = self.get_task(task_id)
+        if task is not None:
+            from ..tools.sandbox import set_workspace_user
+            from ..users import set_current_user
+
+            set_current_user(task.get("user_id"))
+            set_workspace_user(task.get("user_id"))
         if task is None:
             return None
         if task["status"] not in (RUNNING, AWAITING):
@@ -171,6 +551,10 @@ class Orchestrator:
             if step["status"] == "awaiting_approval":
                 approval = approvals_store.for_step(step["id"])
                 if approval is None or approval["status"] == approvals_store.PENDING:
+                    # Still waiting for a person. The task is parked at the gate,
+                    # not running: a resumed task must come back to this state
+                    # instead of staying `running` with nobody working on it.
+                    self._set_status(task_id, AWAITING)
                     return self.get_task(task_id)
                 if approval["status"] != approvals_store.APPROVED:
                     reason = f"approval {approval['status']}"
@@ -188,8 +572,10 @@ class Orchestrator:
                 continue
 
             # The fencing token is checked before every step: a worker whose
-            # lease was taken over cannot keep writing.
-            if not leases.owns(task_id, self.owner, lease["token"]):
+            # lease was taken over, or whose task was cancelled, cannot keep
+            # writing.
+            if not self._still_owner():
+                self._settle_stopped_step(task_id, step["id"])
                 return self.get_task(task_id)
             # Claim the step before doing any work: two runs that arrive at the
             # same step at the same moment cannot both execute it.
@@ -203,6 +589,12 @@ class Orchestrator:
                 for key, value in raw_args.items()
             }
 
+            # One last ownership check immediately before the effect, so a
+            # cancel that landed while the step was being prepared still wins.
+            if not self._still_owner():
+                self._settle_stopped_step(task_id, step["id"])
+                return self.get_task(task_id)
+
             result = self.executor.execute(
                 ExecutionRequest(
                     tool=tool_name,
@@ -211,6 +603,7 @@ class Orchestrator:
                     task_id=task_id,
                     step_id=step["id"],
                     actor="agent",
+                    user_id=task.get("user_id"),
                 )
             )
 
@@ -260,12 +653,37 @@ class Orchestrator:
         """Every write checks this first: a worker that lost its lease stops.
 
         Without it a slow worker could finish a tool and then write the result
-        over a task another worker has already taken over.
+        over a task another worker has already taken over. A task that is no
+        longer open (cancelled, finished, interrupted) is also a stop: there is
+        nothing left for this worker to write.
         """
         lease = getattr(self, "_lease", None)
         if lease is None:
             return True
-        return leases.owns(lease["task_id"], self.owner, lease["token"])
+        if not leases.owns(lease["task_id"], self.owner, lease["token"]):
+            return False
+        return self._task_status(lease["task_id"]) in OPEN_STATUSES
+
+    @staticmethod
+    def _task_status(task_id: int):
+        with connect() as c:
+            row = c.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return row["status"] if row else None
+
+    def _settle_stopped_step(self, task_id: int, step_id: int) -> None:
+        """If the task was cancelled, leave the step cancelled, not running.
+
+        This writes no result: it only keeps the record honest about a step that
+        was claimed and then abandoned because the task stopped.
+        """
+        if self._task_status(task_id) != CANCELED:
+            return
+        with connect() as c:
+            c.execute(
+                "UPDATE task_steps SET status='canceled', updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status='running'",
+                (step_id,),
+            )
 
     @staticmethod
     def _claim_step(step_id: int) -> bool:
@@ -342,7 +760,9 @@ class Orchestrator:
             return
         with connect() as c:
             c.execute(
-                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, task_id)
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status NOT IN ('canceled')",
+                (status, task_id),
             )
 
     def _finish(self, task_id: int, status: str, result=None, error: str | None = None) -> None:
@@ -352,7 +772,25 @@ class Orchestrator:
         if result is not None:
             value = self._render(result)
         with connect() as c:
+            # A cancelled task keeps its status: finishing a step after a cancel
+            # must not turn it into a success.
             c.execute(
-                "UPDATE tasks SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                "UPDATE tasks SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status NOT IN ('canceled')",
                 (status, value, error, task_id),
+            )
+        if status == FAILED and error:
+            # A task that ended badly is a lesson: what was attempted, what it
+            # said, and that it failed. Capture only; it changes no decision.
+            from ..services.secrets import redact
+
+            from .. import lessons_text
+
+            trigger, correct = lessons_text.task_error(redact(str(error)))
+            lessons.safe_capture(
+                trigger,
+                correct,
+                wrong="",
+                source_kind="task_error",
+                source_ref=f"task:{task_id}",
             )

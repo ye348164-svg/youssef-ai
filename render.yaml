@@ -1,0 +1,85 @@
+# YOUSSEF AI on Render Free — no card required.
+# Brain (Agent) runs here; durable data lives on Supabase.
+# Free limits, honestly: 512MB RAM, sleeps after ~15 min idle,
+# wakes in about a minute, 750 instance-hours/month, ephemeral disk.
+services:
+  - type: web
+    name: youssef-ai
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: feature/mission-cycle-5
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: python run.py --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: AUTH_MODE
+        value: public
+      - key: HOST
+        value: 0.0.0.0
+      - key: YOUSSEF_RUNTIME
+        value: server
+      - key: ALLOW_REGISTRATION
+        value: "1"
+      - key: USER_DAILY_TASK_LIMIT
+        value: "20"
+      - key: MAX_CONCURRENT_TOOL_RUNS
+        value: "1"
+      - key: WORKER_POLL_MS
+        value: "1000"
+      # Ephemeral disk: everything local is temporary by design.
+      - key: EPHEMERAL_FS
+        value: "1"
+      - key: DATABASE_PATH
+        value: /tmp/youssef-ai/youssef_ai.db
+      - key: WORKSPACE_DIR
+        value: /tmp/youssef-ai/workspace
+      - key: AUDIT_ANCHOR_PATH
+        value: /tmp/youssef-ai/audit_anchor.jsonl
+      - key: PROVIDER_SETTINGS_PATH
+        value: /tmp/youssef-ai/provider_settings.json
+      - key: PROVIDER_KEYS_PATH
+        value: /tmp/youssef-ai/provider_keys.json
+      # Durable snapshot of DB + workspace to Supabase Storage.
+      - key: SUPABASE_SNAPSHOT_ENABLED
+        value: "1"
+      - key: SUPABASE_SNAPSHOT_INTERVAL_SECONDS
+        value: "60"
+      - key: SUPABASE_URL
+        value: https://igmzssxemvwjqtcvhuun.supabase.co
+      - key: SUPABASE_STORAGE_BUCKET
+        value: user-files
+      # Secrets: set in Render dashboard only, never in this file.
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: OWNER_EMAILS
+        sync: false
+      - key: AUTH_SESSION_SECRET
+        generateValue: true
+      # Model provider (optional until a key exists; app says so honestly).
+      # Free intelligence (docs/free-providers.md): Groq first, OpenRouter
+      # free models as automatic fallback, Gemini third. Keys are set in
+      # the Render dashboard only; without a key the app says so plainly.
+      - key: AI_PROVIDER
+        value: auto
+      - key: OLLAMA_ENABLED
+        value: "0"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: VOICE_PROVIDER
+        sync: false
+      - key: VOICE_API_KEY
+        sync: false

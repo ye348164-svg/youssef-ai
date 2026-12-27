@@ -49,3 +49,48 @@ def reconcile() -> dict:
             detail=f"{len(steps)} step(s) were still running when the process stopped",
         )
     return {"steps": len(steps), "executions": len(executions)}
+
+
+def requeue_orphans() -> int:
+    """Put tasks that stopped between steps back in the queue, at startup.
+
+    This is the other half of what a crash leaves behind. `reconcile` above marks
+    a task whose step was still running as interrupted, because nobody can know
+    whether that step's effect landed: that one stays for a person to decide.
+    A task that died with no step in flight, between two steps or before it was
+    planned, is safe to continue, so it goes back to `queued` and the worker
+    resumes it from the next pending step. Nothing is ever run twice: a step is
+    claimed by a single atomic update before it executes, and a step that was in
+    flight is not a candidate at all.
+
+    A task another live worker still owns is left exactly as it is.
+    """
+    held = leases.live_task_ids()
+    moved = 0
+    with connect() as c:
+        rows = c.execute("SELECT id FROM tasks WHERE status IN ('queued','running')").fetchall()
+        for row in rows:
+            task_id = row["id"]
+            if task_id in held:
+                continue
+            stuck = c.execute(
+                "SELECT COUNT(*) AS n FROM task_steps WHERE task_id=? AND status IN ('running','interrupted')",
+                (task_id,),
+            ).fetchone()
+            if stuck["n"]:
+                continue
+            cur = c.execute(
+                "UPDATE tasks SET status='queued', updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status IN ('queued','running')",
+                (task_id,),
+            )
+            moved += cur.rowcount
+    if moved:
+        audit.record(
+            "recovery.requeue",
+            actor="system",
+            decision="queued",
+            outcome="queued",
+            detail=f"{moved} task(s) went back in the queue after a restart",
+        )
+    return moved

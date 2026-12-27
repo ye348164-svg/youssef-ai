@@ -49,8 +49,8 @@ def test_registering_a_duplicate_tool_is_refused():
         registry.register(tool)
 
 
-def test_approval_is_bound_to_its_task(client):
-    created = client.post("/api/agent/run", json={"goal": 'اكتب ملف task-bound.txt فيه "x"'}).json()
+def test_approval_is_bound_to_its_task(client, settle):
+    created = settle(client.post("/api/agent/run", json={"goal": 'اكتب ملف task-bound.txt فيه "x"'}))
     approval = created["approvals"][0]
     approvals_store.decide(approval["id"], "approved", "test", "")
 
@@ -64,14 +64,16 @@ def test_approval_is_bound_to_its_task(client):
     assert "different task" in str(excinfo.value)
 
 
-def test_nested_directories_work_through_the_fd_walk(client, workspace_dir):
+def test_nested_directories_work_through_the_fd_walk(client, workspace_dir, settle_job):
     root = Path(workspace_dir)
     pending = client.post(
         "/api/tools/workspace_write/run",
         json={"args": {"path": "a/b/c.txt", "content": "nested"}},
     )
     approval = pending.json()["approval"]
-    client.post(f"/api/approvals/{approval['id']}/approve", json={})
+    # The approval only queues the call; the worker runs it. The wait is new,
+    # the assertions are unchanged.
+    settle_job(client.post(f"/api/approvals/{approval['id']}/approve", json={}))
 
     assert (root / "a" / "b" / "c.txt").read_text(encoding="utf-8") == "nested"
     read = client.post("/api/tools/workspace_read/run", json={"args": {"path": "a/b/c.txt"}})

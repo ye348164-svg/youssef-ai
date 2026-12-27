@@ -1,12 +1,20 @@
 """Transport-level guards.
 
-Until authentication exists, the application must not be reachable from another
-machine. Two independent checks enforce that:
+By default the application must not be reachable from another machine. Two
+independent checks enforce that:
 
 * the launcher (``run.py``) refuses to bind to anything that is not a loopback
   address, so ``--host 0.0.0.0`` exits with an error instead of serving;
-* the application itself rejects any request whose Host header is not a loopback
-  name, so a public bind cannot serve traffic even if the launcher is bypassed.
+* the application itself rejects any request whose peer or Host header is not
+  loopback, so a public bind cannot serve traffic even if the launcher is
+  bypassed.
+
+There is exactly one exception, and it is the one ``run.py`` promises: LAN mode
+with a pairing token configured. Then the phone has to reach the server by the
+machine's network address, so the loopback guard steps aside and the pairing
+layer becomes the door — nothing is served without a session minted from that
+token. Without LAN mode, or with LAN mode and no token, every check below is
+unchanged: a request from another machine is refused before it is read.
 """
 
 import ipaddress
@@ -19,6 +27,16 @@ from .services.secrets import redact, redact_tree
 from starlette.responses import JSONResponse, Response
 
 # "testserver"/"testclient" are what the in-process test client sends.
+def _warn(message: str) -> None:
+    """Straight to stderr, which the phone app captures into its log file.
+
+    A logger would depend on whatever logging configuration uvicorn set up; this
+    line has to appear in the phone's log or the next round is another guess.
+    """
+    import sys
+
+    print(f"security: {message}", file=sys.stderr, flush=True)
+
 LOOPBACK_NAMES = {"localhost", "testserver", "testclient"}
 
 
@@ -44,9 +62,17 @@ def is_loopback_host(host: str) -> bool:
     if name in LOOPBACK_NAMES:
         return True
     try:
-        return ipaddress.ip_address(name).is_loopback
+        addr = ipaddress.ip_address(name)
     except ValueError:
         return False
+    # On Android the peer of a connection to 127.0.0.1 arrives as the
+    # IPv4-mapped address ::ffff:127.0.0.1, and ipaddress reports that as NOT
+    # loopback. That single fact is what answered 403 to the app's own health
+    # check on the phone while curl on a desktop got 200.
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return addr.is_loopback
 
 
 def assert_safe_bind(host: str) -> str:
@@ -75,15 +101,35 @@ def client_is_loopback(request) -> bool:
 STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 
 
-def origin_is_allowed(request) -> bool:
+def lan_serving() -> bool:
+    """The one case where a request from another machine may be read at all.
+
+    LAN mode alone is not enough: the pairing token must exist, because the
+    pairing layer is what stands in front of everything when the loopback guard
+    steps aside. If the token is missing the answer is no, which is the same
+    answer as before this function existed.
+    """
+    from . import auth, config
+
+    if config.AUTH_MODE == "public":
+        # Public multi-user mode: account sessions are the gate (below),
+        # so the loopback guard steps aside exactly as in LAN mode.
+        return True
+    try:
+        return auth.lan_mode() and auth.token_configured()
+    except Exception:  # noqa: BLE001 - an unreadable setting is not permission
+        return False
+
+
+def origin_is_allowed(request, require_loopback: bool = True) -> bool:
     """Refuse a state-changing request a browser sent from another origin.
 
     A browser always states where a request came from: it sends Origin, and
     modern browsers send Sec-Fetch-*. So a request that looks like a browser
-    request must carry a matching Origin; an Origin that is present must be
-    loopback, must name the same host, and must use the same scheme. A plain
-    local script that sends neither still works, so local tools are not locked
-    out.
+    request must carry a matching Origin; an Origin that is present must name
+    the same host, must use the same scheme, and — unless LAN mode is serving —
+    must be loopback. A plain local script that sends neither still works, so
+    local tools are not locked out.
     """
     if request.method.upper() not in STATE_CHANGING:
         return True
@@ -103,12 +149,18 @@ def origin_is_allowed(request) -> bool:
         return False
     if not parsed.scheme or not parsed.netloc:
         return False
-    if not is_loopback_host(parsed.hostname or ""):
+    if require_loopback and not is_loopback_host(parsed.hostname or ""):
         return False
     host = (request.headers.get("host") or "").lower()
     if parsed.netloc.lower() != host:
         return False
-    return parsed.scheme == request.url.scheme
+    if parsed.scheme == request.url.scheme:
+        return True
+    # Behind a TLS-terminating proxy (the usual free-server shape) the
+    # browser speaks https while uvicorn sees http; same host is enough.
+    from . import config
+
+    return config.AUTH_MODE == "public" and parsed.scheme == "https"
 
 
 class RedactResponsesMiddleware(BaseHTTPMiddleware):
@@ -124,6 +176,12 @@ class RedactResponsesMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         content_type = response.headers.get("content-type", "")
+        if content_type.startswith("text/event-stream"):
+            # A stream cannot be inspected without being buffered, and buffering
+            # it is exactly what would stop it being a stream. It is redacted as
+            # it is produced instead, in app/streams.py: every token is masked
+            # before it is saved and before it is sent.
+            return response
         if not (content_type.startswith("application/json") or content_type.startswith("text/")):
             return response
 
@@ -165,18 +223,41 @@ class RedactResponsesMiddleware(BaseHTTPMiddleware):
 
 
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
+    # No path is exempt here, /api/health included: its answer names the
+    # configured provider and which cloud providers hold keys, which is not
+    # public information. The phone's own health check reaches it because
+    # is_loopback_host unwraps the IPv4-mapped peer address Android reports
+    # (::ffff:127.0.0.1); that fix, not an exemption, is what keeps a working
+    # server from looking dead. PairingAuthMiddleware still exempts health
+    # from the pairing session, which is a different gate.
+
     async def dispatch(self, request, call_next):
-        if not client_is_loopback(request):
-            return JSONResponse(
-                {"detail": "الطلبات من عناوين غير محلية مرفوضة لحد ما يتضاف تسجيل دخول."},
-                status_code=403,
-            )
-        if not is_loopback_host(request.headers.get("host", "")):
-            return JSONResponse(
-                {"detail": "اسم المضيف في الطلب مش محلي."},
-                status_code=403,
-            )
-        if not origin_is_allowed(request):
+        # LAN mode with a pairing token is the documented way in from a phone;
+        # everything else stays closed to the network exactly as before.
+        open_to_the_lan = lan_serving()
+        if not open_to_the_lan:
+            if not client_is_loopback(request):
+                # The phone log could only say "403"; the reason has to be in it too.
+                _warn(f"loopback refused: path={request.url.path} "
+                      f"client={getattr(request.client, 'host', None)!r} "
+                      f"host={request.headers.get('host')!r}")
+                return JSONResponse(
+                    {"detail": "الطلبات من عناوين غير محلية مرفوضة لحد ما يتضاف تسجيل دخول."},
+                    status_code=403,
+                )
+            if not is_loopback_host(request.headers.get("host", "")):
+                _warn(f"host refused: path={request.url.path} "
+                      f"host={request.headers.get('host')!r} "
+                      f"client={getattr(request.client, 'host', None)!r}")
+                return JSONResponse(
+                    {"detail": "اسم المضيف في الطلب مش محلي."},
+                    status_code=403,
+                )
+        # The origin check is never skipped: it is what stops another site from
+        # driving this server through the user's browser. In LAN mode the
+        # allowed origin is the server's own address, which is what the phone
+        # sends; the cross-origin refusal stays exactly as strict.
+        if not origin_is_allowed(request, require_loopback=not open_to_the_lan):
             return JSONResponse(
                 {"detail": "طلب من أصل (origin) تاني مرفوض."},
                 status_code=403,
@@ -189,35 +270,38 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
 
     Loopback mode is untouched: this middleware passes everything through and the
     loopback guards above stay in charge. A refused attempt is counted per client
-    address, so a guessing loop is cut off rather than answered forever.
+    address in the database, so a guessing loop is cut off rather than answered
+    forever, and a restart does not hand the attacker a fresh count.
     """
 
     OPEN_PATHS = ("/pair", "/api/health", "/api/runtime/status", "/static")
 
-    def __init__(self, app, max_failures: int = 10, window_seconds: int = 300):
+    def __init__(self, app, max_failures: int | None = None, window_seconds: int | None = None):
         super().__init__(app)
+        # Kept as overrides so a test or an operator can tighten the limit without
+        # editing the settings; None means "use the configured value".
         self.max_failures = max_failures
         self.window_seconds = window_seconds
-        self._failures: dict[str, list[float]] = {}
 
     def _client(self, request) -> str:
-        return getattr(request.client, "host", "") or "unknown"
+        from . import auth
 
-    def _too_many(self, client: str) -> bool:
-        import time
-
-        now = time.time()
-        stamps = [stamp for stamp in self._failures.get(client, []) if now - stamp < self.window_seconds]
-        self._failures[client] = stamps
-        return len(stamps) >= self.max_failures
-
-    def _note_failure(self, client: str) -> None:
-        import time
-
-        self._failures.setdefault(client, []).append(time.time())
+        return auth.client_identity(request)
 
     async def dispatch(self, request, call_next):
-        from . import auth
+        from . import auth, config
+
+        if config.AUTH_MODE == "public":
+            path = request.url.path
+            open_public = ("/", "/api/health", "/static",
+                           "/api/users/register", "/api/users/login")
+            if any(path == p or path.startswith(p + "/") for p in open_public):
+                return await call_next(request)
+            from .users import user_from_request
+
+            if user_from_request(request) is not None:
+                return await call_next(request)
+            return JSONResponse({"detail": "login required"}, status_code=401)
 
         if not auth.lan_mode():
             return await call_next(request)
@@ -232,16 +316,21 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
         # client guessing must never lock out the device that already paired.
         cookie = request.cookies.get(auth.cookie_name())
         if auth.read_session(cookie) is not None:
-            self._failures.pop(client, None)
+            auth.clear_failures(client)
             return await call_next(request)
 
         header = request.headers.get("authorization", "")
         if header.lower().startswith("bearer ") and auth.check_token(header[7:].strip()):
-            self._failures.pop(client, None)
+            auth.clear_failures(client)
             return await call_next(request)
 
-        if self._too_many(client):
-            return JSONResponse({"detail": "too many attempts, wait and try again"}, status_code=429)
+        remaining = auth.lockout_remaining(client, self.max_failures, self.window_seconds)
+        if remaining:
+            return JSONResponse(
+                {"detail": "too many attempts, wait and try again", "retry_after_seconds": remaining},
+                status_code=429,
+                headers={"retry-after": str(remaining)},
+            )
 
-        self._note_failure(client)
+        auth.note_failure(client, self.window_seconds)
         return JSONResponse({"detail": "pair this device first"}, status_code=401)

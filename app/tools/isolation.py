@@ -14,6 +14,16 @@ import os
 import traceback
 
 
+def _child_entry(tool_name: str, args: dict, queue, user_id=None) -> None:
+    # Set the owner scope, then run the child with its original signature.
+    from .sandbox import set_workspace_user
+    from ..users import set_current_user
+
+    set_workspace_user(user_id)
+    set_current_user(user_id)
+    _child(tool_name, args, queue)
+
+
 def _child(tool_name: str, args: dict, queue) -> None:
     try:
         from .registry import build_default_registry
@@ -26,7 +36,7 @@ def _child(tool_name: str, args: dict, queue) -> None:
                    "trace": traceback.format_exc()[-2000:]})
 
 
-def run_isolated(tool_name: str, args: dict, timeout: float) -> dict:
+def run_isolated(tool_name: str, args: dict, timeout: float, user_id=None) -> dict:
     """Run a tool in a separate process and report exactly what happened.
 
     The child always writes exactly one message, including when it fails, so the
@@ -36,7 +46,7 @@ def run_isolated(tool_name: str, args: dict, timeout: float) -> dict:
     methods = mp.get_all_start_methods()
     context = mp.get_context("fork" if "fork" in methods else "spawn")
     queue = context.Queue()
-    process = context.Process(target=_child, args=(tool_name, args, queue), daemon=True)
+    process = context.Process(target=_child_entry, args=(tool_name, args, queue, user_id), daemon=True)
 
     try:
         process.start()

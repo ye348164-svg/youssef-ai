@@ -106,6 +106,96 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TEXT
 );
+-- A standalone tool approval is one tool call with no task behind it. Once a
+-- person approves it, the call is written here and run by the worker, so the
+-- request that approved it never carries the tool. One row per approval: the
+-- unique index is what makes a second approval of the same approval unable to
+-- queue a second run.
+CREATE TABLE IF NOT EXISTS tool_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    approval_id INTEGER NOT NULL UNIQUE,
+    tool TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '{}',
+    actor TEXT NOT NULL DEFAULT 'api',
+    status TEXT NOT NULL DEFAULT 'queued',
+    ok INTEGER,
+    result TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS tool_jobs_queue ON tool_jobs(status, id);
+-- The last health probe of each provider, kept in the database rather than in
+-- one process: two workers serving the same database then report the same
+-- truth, and a restart does not turn a dead engine into a fresh probe storm.
+-- checked_at is a Unix timestamp in seconds, so the expiry is comparable across
+-- processes without trusting anyone's monotonic clock.
+CREATE TABLE IF NOT EXISTS provider_health (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    checked_at REAL NOT NULL
+);
+-- Streaming chat. Every event is stored here before it is sent, and its seq is
+-- the id a client resumes from, so the stream can be replayed exactly.
+CREATE TABLE IF NOT EXISTS stream_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    reply_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(conversation_id, seq)
+);
+CREATE INDEX IF NOT EXISTS stream_events_conversation ON stream_events(conversation_id, seq);
+-- Project management: a named body of work; agent tasks link to it through
+-- tasks.project_id, milestones track its checkpoints.
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS milestones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    due TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+);
+-- One row per reply that was streamed, so a reply cut off by a disconnect or a
+-- crash is marked partial instead of looking finished.
+CREATE TABLE IF NOT EXISTS stream_replies (
+    reply_id TEXT PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'streaming',
+    content TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 '''
 
 
@@ -185,6 +275,8 @@ def init_db():
             conversation_id INTEGER NOT NULL,
             role TEXT NOT NULL,
             content TEXT NOT NULL,
+            provider TEXT,
+            model TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(conversation_id) REFERENCES conversations(id)
         );
@@ -193,11 +285,63 @@ def init_db():
             content TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            id TEXT PRIMARY KEY,
+            secret_hash TEXT NOT NULL,
+            device TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_seen INTEGER,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            revoked_reason TEXT
+        );
+        CREATE INDEX IF NOT EXISTS auth_sessions_open ON auth_sessions(revoked_at, expires_at);
+        CREATE TABLE IF NOT EXISTS auth_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            identity TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            outcome TEXT NOT NULL DEFAULT 'failure'
+        );
+        CREATE INDEX IF NOT EXISTS auth_attempts_identity ON auth_attempts(identity, at);
         ''')
         # Phase 2 tables. Additive only: the Phase 1 tables above are untouched.
         c.executescript(AGENT_SCHEMA)
+        # Which provider produced a reply is part of the record, not only part of
+        # the live answer: a reloaded conversation must still say who answered.
+        # A database written before these columns existed keeps every row, with
+        # an empty provider, which reads as "not recorded".
+        _ensure_column(c, "messages", "provider", "provider TEXT")
+        _ensure_column(c, "messages", "model", "model TEXT")
         _ensure_column(c, "memories", "kind", "kind TEXT NOT NULL DEFAULT 'note'")
         _ensure_column(c, "memories", "tags", "tags TEXT NOT NULL DEFAULT ''")
+        # Phase 3 (MVP): the folded form of a memory, for duplicate detection,
+        # and the time it was last edited. Old rows keep working: an empty key is
+        # filled by memory.migrate() below.
+        _ensure_column(c, "memories", "content_key", "content_key TEXT NOT NULL DEFAULT ''")
+        # The folded copy that the search index holds; the original stays in
+        # `content` and is what every caller reads back.
+        _ensure_column(c, "memories", "search_text", "search_text TEXT NOT NULL DEFAULT ''")
+        _ensure_column(c, "memories", "updated_at", "updated_at TEXT")
+        # Phase 3 (MVP): a retry is a fresh attempt that points at the task it
+        # replaces, so a consumed approval can never be spent twice.
+        _ensure_column(c, "tasks", "retry_of", "retry_of INTEGER")
+        _ensure_column(c, "tasks", "attempt", "attempt INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(c, "tasks", "canceled_at", "canceled_at TEXT")
+        # The queue keeps the step limit the request asked for, so a task that is
+        # planned later, by the worker, is planned under the same ceiling.
+        _ensure_column(c, "tasks", "max_steps", "max_steps INTEGER")
+        # Multi-agent: a child task points at its parent, and the parent is
+        # marked kind='multi' so the worker advances it through the
+        # coordinator instead of the single-task planner.
+        _ensure_column(c, "tasks", "parent_id", "parent_id INTEGER")
+        _ensure_column(c, "tasks", "project_id", "project_id INTEGER")
+        # Multi-user isolation: NULL is the local single owner; a public
+        # server stamps every row with its user and filters by it.
+        _ensure_column(c, "conversations", "summary", "summary TEXT NOT NULL DEFAULT ''")
+        _ensure_column(c, "conversations", "summary_up_to", "summary_up_to INTEGER NOT NULL DEFAULT 0")
+        for _table in ("tasks", "memories", "projects", "conversations", "approvals", "tool_jobs"):
+            _ensure_column(c, _table, "user_id", "user_id INTEGER")
+        _ensure_column(c, "tasks", "kind", "kind TEXT NOT NULL DEFAULT 'single'")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")
@@ -211,6 +355,17 @@ def init_db():
     audit.backfill()
     _backfill_approval_hashes()
     ensure_database_id()
+    # The memory index is a migration of its own: it creates the FTS5 table and
+    # its triggers only when they are missing, and backfills rows written before
+    # they existed. Running it twice adds nothing.
+    from .memory import migrate as migrate_memory
+
+    migrate_memory()
+    # Lessons: the agent's own record of its mistakes. Its index is created the
+    # same way, and running this twice adds nothing.
+    from .lessons import migrate as migrate_lessons
+
+    migrate_lessons()
     from .agent import recovery  # local import: recovery reads these tables
 
     recovery.reconcile()

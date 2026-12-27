@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The product name, in Latin capitals exactly as it is written everywhere
+         else: the app's own header, the README and the desktop title all say
+         YOUSSEF AI. The interface around it stays Arabic. -->
+    <string name="app_name">YOUSSEF AI</string>
+</resources>

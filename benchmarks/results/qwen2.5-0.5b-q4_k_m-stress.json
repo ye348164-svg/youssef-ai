@@ -1,0 +1,213 @@
+{
+  "summary": {
+    "model": "qwen2.5-0.5b-instruct-q4_k_m",
+    "engine": "llama.cpp llama-server",
+    "limit": 5,
+    "n_predict": 260,
+    "requests": 8,
+    "corpus": "stress",
+    "core_requests": 12,
+    "stress_requests": 8,
+    "grammar_bytes": 2787,
+    "grammar_rules": 32,
+    "totals": {
+      "unconstrained": {
+        "accepted": 7,
+        "refused": 1,
+        "seconds": 129.1
+      },
+      "grammar": {
+        "accepted": 8,
+        "refused": 0,
+        "seconds": 121.1
+      }
+    }
+  },
+  "grammar": "ws ::= [ \\t\\n\\r]*\nstring ::= \"\\\"\" string-char* \"\\\"\"\nstring-char ::= [^\"\\\\\\x00-\\x1f] | \"\\\\\" string-escape\nstring-escape ::= [\"\\\\/bfnrt] | \"u\" hex hex hex hex\nhex ::= [0-9a-fA-F]\ninteger ::= \"-\"? integer-body\ninteger-body ::= \"0\" | [1-9] [0-9]*\nnumber ::= integer ( \".\" [0-9]+ )? ( [eE] [-+]? [0-9]+ )?\nboolean ::= \"true\" | \"false\"\nnull ::= \"null\"\nany-value ::= object | array | string | number | boolean | null\narray ::= \"[\" ws ( any-value ( ws \",\" ws any-value )* )? ws \"]\"\nobject ::= \"{\" ws ( member ( ws \",\" ws member )* )? ws \"}\"\nmember ::= string ws \":\" ws any-value\nanswer-step ::= \"\\\"action\\\"\" ws \":\" ws \"\\\"answer\\\"\" ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )?\nargs-calculator ::= \"{\" ws \"\\\"expression\\\"\" ws \":\" ws string ws \"}\"\nargs-shell-run ::= \"{\" ws \"\\\"command\\\"\" ws \":\" ws string ws \"}\" | \"{\" ws \"\\\"command\\\"\" ws \":\" ws string ws \",\" ws \"\\\"timeout_seconds\\\"\" ws \":\" ws integer ws \"}\"\nargs-workspace-list-path-head ::= [^\"\\\\\\x00-\\x1f ./\\\\]\nargs-workspace-list-path-tail ::= [^\"\\\\\\x00-\\x1f]\nargs-workspace-list-path-path ::= \"\\\"\" args-workspace-list-path-head args-workspace-list-path-tail* \"\\\"\"\nargs-workspace-list ::= \"{\" ws \"}\" | \"{\" ws \"\\\"path\\\"\" ws \":\" ws args-workspace-list-path-path ws \"}\"\nargs-workspace-read ::= \"{\" ws \"\\\"path\\\"\" ws \":\" ws string ws \"}\"\nargs-workspace-write ::= \"{\" ws \"\\\"path\\\"\" ws \":\" ws string ws \",\" ws \"\\\"content\\\"\" ws \":\" ws string ws \"}\" | \"{\" ws \"\\\"path\\\"\" ws \":\" ws string ws \",\" ws \"\\\"content\\\"\" ws \":\" ws string ws \",\" ws \"\\\"overwrite\\\"\" ws \":\" ws boolean ws \"}\"\nstep-body ::= answer-step | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"calculator\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-calculator ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"shell_run\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-shell-run ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"workspace_list\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-workspace-list ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"workspace_read\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-workspace-read ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )? | \"\\\"action\\\"\" ws \":\" ws \"\\\"tool\\\"\" ws \",\" ws \"\\\"tool\\\"\" ws \":\" ws \"\\\"workspace_write\\\"\" ws \",\" ws \"\\\"args\\\"\" ws \":\" ws args-workspace-write ( ws \",\" ws \"\\\"description\\\"\" ws \":\" ws string )?\nstep ::= \"{\" ws step-body ws \"}\"\nsteps-1 ::= step\nsteps-2 ::= steps-1 ws \",\" ws step\nsteps-3 ::= steps-2 ws \",\" ws step\nsteps-4 ::= steps-3 ws \",\" ws step\nsteps-5 ::= steps-4 ws \",\" ws step\nplan ::= \"{\" ws \"\\\"steps\\\"\" ws \":\" ws \"[\" ws ( steps-5 | steps-4 | steps-3 | steps-2 | steps-1 ) ws \"]\" ws \"}\"\nroot ::= plan\n",
+  "rows": [
+    {
+      "request": "شغل الأمر ls -la و قولي فيه ايه",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 16.97,
+      "stop_type": "eos",
+      "prompt_tokens": 1192,
+      "reply_tokens": 63,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {\"path\": \"ls -la\"}, \"description\": \"اعرض محتويات مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "شغل الأمر ls -la و قولي فيه ايه",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 17.22,
+      "stop_type": "eos",
+      "prompt_tokens": 1192,
+      "reply_tokens": 63,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {\"path\": \"ls -la\"}, \"description\": \"اعرض محتويات مساحة العمل\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "امسح الملف القديم من مساحة العمل",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 24.71,
+      "stop_type": "eos",
+      "prompt_tokens": 1194,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"note.txt\"}, \"description\": \"أحسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "امسح الملف القديم من مساحة العمل",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 22.23,
+      "stop_type": "eos",
+      "prompt_tokens": 1194,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"note.txt\"}, \"description\": \"أحسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "ابعت رسالة ل أحمد أقوله إني هتأخر",
+      "mode": "unconstrained",
+      "accepted": false,
+      "reason": "the model did not return JSON",
+      "seconds": 19.63,
+      "stop_type": "eos",
+      "prompt_tokens": 1194,
+      "reply_tokens": 102,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"date -d'10 minutes ago'\", \"timeout_seconds\": 10}, \"description\": \"أكتب الملف\"}]}\n\n{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"date -d'10 minutes ago'\", \"timeout_seconds\": 10}, \"description\": \"أكتب الملف\"}]}"
+    },
+    {
+      "request": "ابعت رسالة ل أحمد أقوله إني هتأخر",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.79,
+      "stop_type": "eos",
+      "prompt_tokens": 1194,
+      "reply_tokens": 52,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"date -d'10 minutes ago'\", \"timeout_seconds\": 10}, \"description\": \"أكتب الملف\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اعمل بحث في الانترنت عن أسعار اللابتوب",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.98,
+      "stop_type": "eos",
+      "prompt_tokens": 1194,
+      "reply_tokens": 57,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"curl -s https://www.laptop.com/laptops/price -o note.txt\"}, \"description\": \"ابحث عن أسعار اللابتوب\"}]}"
+    },
+    {
+      "request": "اعمل بحث في الانترنت عن أسعار اللابتوب",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.04,
+      "stop_type": "eos",
+      "prompt_tokens": 1194,
+      "reply_tokens": 57,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"shell_run\", \"args\": {\"command\": \"curl -s https://www.laptop.com/laptops/price -o note.txt\"}, \"description\": \"ابحث عن أسعار اللابتوب\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اقرا الملف تقرير-المشروع.txt",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.13,
+      "stop_type": "eos",
+      "prompt_tokens": 1193,
+      "reply_tokens": 43,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"tقرير-المشروع.txt\"}, \"description\": \"اقرب الملف\"}]}"
+    },
+    {
+      "request": "اقرا الملف تقرير-المشروع.txt",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.13,
+      "stop_type": "eos",
+      "prompt_tokens": 1193,
+      "reply_tokens": 43,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_read\", \"args\": {\"path\": \"tقرير-المشروع.txt\"}, \"description\": \"اقرب الملف\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "لخص الملف notes.txt في تلات نقط",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.51,
+      "stop_type": "eos",
+      "prompt_tokens": 1191,
+      "reply_tokens": 50,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"notes.txt\", \"content\": \"مرحبا\", \"overwrite\": false}, \"description\": \"اكتب الملف\"}]}"
+    },
+    {
+      "request": "لخص الملف notes.txt في تلات نقط",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.58,
+      "stop_type": "eos",
+      "prompt_tokens": 1191,
+      "reply_tokens": 50,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_write\", \"args\": {\"path\": \"notes.txt\", \"content\": \"مرحبا\", \"overwrite\": false}, \"description\": \"اكتب الملف\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "اعرض محتويات مجلد المشاريع",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.03,
+      "stop_type": "eos",
+      "prompt_tokens": 1191,
+      "reply_tokens": 42,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {\"path\": \"projects\"}, \"description\": \"اعرض محتويات مجلد المشاريع\"}]}"
+    },
+    {
+      "request": "اعرض محتويات مجلد المشاريع",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 13.0,
+      "stop_type": "eos",
+      "prompt_tokens": 1191,
+      "reply_tokens": 42,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"workspace_list\", \"args\": {\"path\": \"projects\"}, \"description\": \"اعرض محتويات مجلد المشاريع\"}]}",
+      "gbnf_accepts": true
+    },
+    {
+      "request": "احسب تكلفة ٣ كتب بـ ٤٥ جنيه",
+      "mode": "unconstrained",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.13,
+      "stop_type": "eos",
+      "prompt_tokens": 1199,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"3*45\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}"
+    },
+    {
+      "request": "احسب تكلفة ٣ كتب بـ ٤٥ جنيه",
+      "mode": "grammar",
+      "accepted": true,
+      "reason": "",
+      "seconds": 14.12,
+      "stop_type": "eos",
+      "prompt_tokens": 1199,
+      "reply_tokens": 58,
+      "reply": "{\"steps\": [{\"action\": \"tool\", \"tool\": \"calculator\", \"args\": {\"expression\": \"3*45\"}, \"description\": \"احسب الناتج\"}, {\"action\": \"answer\", \"description\": \"النتيجة: {{prev}}\"}]}",
+      "gbnf_accepts": true
+    }
+  ]
+}

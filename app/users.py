@@ -1,0 +1,141 @@
+"""Multi-user accounts for the public-server mode.
+
+Local mode stays single-owner (no account needed on your own phone).
+Public mode (`AUTH_MODE=public`) is for a server anyone can use: each
+person registers, gets a session token, and their tasks, memories,
+projects, conversations and workspace files are isolated by user_id.
+
+Passwords are PBKDF2-HMAC-SHA256 hashes with per-user salts. Session
+tokens are random and stored only as hashes. No secret lives in the
+client beyond the person's own session token, and none in the repo.
+"""
+
+import contextvars
+import hashlib
+import hmac
+import re
+import secrets
+import time
+
+from . import config
+from .db import connect
+
+_CURRENT_USER: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "youssef_current_user", default=None
+)
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,40}$")
+SESSION_DAYS = 30
+
+
+def set_current_user(user_id: int | None):
+    return _CURRENT_USER.set(user_id)
+
+
+def current_user_id() -> int | None:
+    return _CURRENT_USER.get()
+
+
+def _hash_password(password: str, salt: bytes) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, 200_000
+    ).hex()
+
+
+def register(username: str, password: str) -> dict:
+    name = (username or "").strip()
+    if not USERNAME_RE.fullmatch(name):
+        raise ValueError("username must be 3-40 letters, digits, '_', '.' or '-'")
+    if len(password or "") < 8:
+        raise ValueError("password must be at least 8 characters")
+    if not config.ALLOW_REGISTRATION:
+        raise ValueError("registration is closed on this server")
+    salt = secrets.token_bytes(16)
+    with connect() as c:
+        existing = c.execute(
+            "SELECT id FROM users WHERE username=? COLLATE NOCASE", (name,)
+        ).fetchone()
+        if existing:
+            raise ValueError("username is already taken")
+        cur = c.execute(
+            "INSERT INTO users(username, password_hash, salt) VALUES (?, ?, ?)",
+            (name, _hash_password(password, salt), salt.hex()),
+        )
+        user_id = cur.lastrowid
+    return {"id": user_id, "username": name, "token": _issue_session(user_id)}
+
+
+def login(username: str, password: str) -> dict | None:
+    with connect() as c:
+        row = c.execute(
+            "SELECT * FROM users WHERE username=? COLLATE NOCASE",
+            ((username or "").strip(),),
+        ).fetchone()
+    if row is None:
+        # Same work, same answer: no username oracle.
+        _hash_password(password or "", b"\x00" * 16)
+        return None
+    candidate = _hash_password(password or "", bytes.fromhex(row["salt"]))
+    if not hmac.compare_digest(candidate, row["password_hash"]):
+        return None
+    return {"id": row["id"], "username": row["username"],
+            "token": _issue_session(row["id"])}
+
+
+def _issue_session(user_id: int) -> str:
+    token = secrets.token_urlsafe(32)
+    with connect() as c:
+        c.execute(
+            "INSERT INTO user_sessions(token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+            (hashlib.sha256(token.encode()).hexdigest(), user_id,
+             int(time.time()) + SESSION_DAYS * 86400),
+        )
+    return token
+
+
+def resolve_token(token: str | None) -> dict | None:
+    if not token:
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with connect() as c:
+        row = c.execute(
+            "SELECT u.id, u.username FROM user_sessions s JOIN users u ON u.id=s.user_id "
+            "WHERE s.token_hash=? AND s.expires_at>?",
+            (digest, int(time.time())),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def logout(token: str | None) -> bool:
+    if not token:
+        return False
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with connect() as c:
+        cur = c.execute("DELETE FROM user_sessions WHERE token_hash=?", (digest,))
+    return cur.rowcount > 0
+
+
+def token_from_request(request) -> str | None:
+    header = request.headers.get("authorization") or ""
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    cookie = request.headers.get("cookie") or ""
+    for part in cookie.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == "youssef_user":
+            return value
+    return None
+
+
+def user_from_request(request) -> dict | None:
+    return resolve_token(token_from_request(request))
+
+
+def tasks_today(user_id: int) -> int:
+    with connect() as c:
+        row = c.execute(
+            "SELECT COUNT(*) AS n FROM tasks WHERE user_id=? "
+            "AND date(created_at)=date('now')",
+            (user_id,),
+        ).fetchone()
+    return int(row["n"])

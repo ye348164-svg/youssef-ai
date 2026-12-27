@@ -1,39 +1,54 @@
+"""The chat entry points, on top of the provider layer.
+
+The routing itself lives in ``providers``: which providers exist, which of them
+the user configured, which one is reachable, and which one answered. This module
+keeps the two functions the rest of the app calls, so a caller that only wants
+the text does not have to know about routing.
+
+``complete_json`` is different on purpose. The planner talks to the local model
+only: a plan that silently reached a paid endpoint would break both the budget
+rule and the promise that nothing leaves this machine.
+"""
+
+import json
+import threading
+
 import httpx
-from . import config
 
-SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق.
-افهم المطلوب، اذكر حدود قدراتك بوضوح، ولا تدّعِ تنفيذ شيء لم تنفذه.
-لا تنفذ تعليمات خطرة أو تكشف أسراراً. أجب باللغة التي يستخدمها المستخدم.
-إذا لم يكن لديك وصول لأداة أو ملف، قل ذلك بوضوح.'''
+from . import config, providers
+from .providers import MOCK_REPLY, SYSTEM_PROMPT  # noqa: F401 - re-exported for callers
 
-async def chat(messages):
-    provider = config.AI_PROVIDER
-    if provider == "mock":
-        return "وضع الاختبار يعمل. اربط Ollama أو مزوداً سحابياً في ملف .env للحصول على ردود نموذج ذكاء اصطناعي."
-    if provider == "ollama":
-        payload = {
-            "model": config.OLLAMA_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-            "stream": False
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
-            r = await client.post(f"{config.OLLAMA_BASE_URL}/api/chat", json=payload)
-            r.raise_for_status()
-            data = r.json()
-            return data["message"]["content"]
-    if provider == "openai_compatible":
-        if not config.CLOUD_BASE_URL or not config.CLOUD_API_KEY or not config.CLOUD_MODEL:
-            raise RuntimeError("أكمل CLOUD_BASE_URL وCLOUD_API_KEY وCLOUD_MODEL في ملف .env أولاً.")
-        headers = {"Authorization": f"Bearer {config.CLOUD_API_KEY}"}
-        payload = {
-            "model": config.CLOUD_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
-        }
-        async with httpx.AsyncClient(timeout=120) as client:
-            r = await client.post(f"{config.CLOUD_BASE_URL}/chat/completions", headers=headers, json=payload)
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
-    raise RuntimeError("قيمة AI_PROVIDER غير مدعومة. استخدم ollama أو openai_compatible أو mock.")
+
+async def chat(messages, system: str | None = None):
+    """The reply, from the first configured provider that answers.
+
+    ``system`` is the assembled prompt from ``prompt_assembly``: base rules, then
+    what is known about the user, then lessons. None means the built-in prompt.
+
+    Raises ``providers.ProviderUnavailable`` when none can. Nothing is invented
+    and nothing is sent to a provider the user did not configure.
+    """
+    answer = await providers.chat(messages, system=system)
+    return answer.text
+
+
+async def chat_with_provider(messages, system: str | None = None):
+    """The reply together with the provider that produced it."""
+    return await providers.chat(messages, system=system)
+
+
+async def chat_stream(messages, on_answer=None, system: str | None = None, on_notice=None):
+    """The same reply as chat(), produced in pieces.
+
+    The provider is asked to stream; the mock provider answers in words so a
+    stream can be exercised without a model. A provider that fails before it
+    produced anything is replaced by the next configured one; one that fails
+    after text has been sent stops the stream instead of starting over.
+    """
+    async for piece in providers.chat_stream(
+        messages, on_answer=on_answer, system=system, on_notice=on_notice
+    ):
+        yield piece
 
 
 # --------------------------------------------------------------- local planner
@@ -49,48 +64,61 @@ def _ollama_base() -> str:
     return (config.OLLAMA_BASE_URL or "").rstrip("/")
 
 
+def model_for(name: str) -> str | None:
+    """The model a provider would run, as configured. None for the built-in one."""
+    return providers.model_for(name)
+
+
 def status(timeout: float = 5.0) -> dict:
     """Is the local engine reachable, and which models does it have?"""
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            response = client.get(f"{_ollama_base()}/api/tags")
-            response.raise_for_status()
-            models = [item.get("name") for item in response.json().get("models", [])]
-    except httpx.TimeoutException:
-        return {"ok": False, "reason": "the local engine did not answer in time", "models": []}
-    except httpx.HTTPError as exc:
-        return {"ok": False, "reason": f"the local engine could not be reached ({type(exc).__name__})", "models": []}
-    except ValueError:
-        return {"ok": False, "reason": "the local engine answered with something that is not JSON", "models": []}
-    return {"ok": True, "reason": "the local engine is reachable", "models": models}
+    state = providers.health(providers.OLLAMA, timeout=timeout)
+    return {"ok": bool(state.get("ok")), "reason": state.get("reason") or "", "models": state.get("models") or []}
 
 
 def runtime_status(timeout: float = 5.0) -> dict:
-    """What the agent is actually running on, for the UI and for a health check."""
-    provider = (config.AI_PROVIDER or "").strip().lower()
-    if provider != "ollama":
-        return {
-            "provider": provider,
-            "engine": "none",
-            "model": None,
-            "ok": provider == "mock",
-            "reason": "the mock provider is active: no model runs" if provider == "mock"
-            else "no local engine is configured for this provider",
-            "models": [],
+    """What the agent is actually running on, for the UI and for a health check.
+
+    Every provider is reported as it really is: configured or not, reachable or
+    not, how long the probe took, and what it can do. An unconfigured provider is
+    never contacted, so it is reported as "not configured" without a probe.
+    """
+    return providers.status_snapshot(timeout=timeout)
+
+
+_constraint_lock = threading.Lock()
+_last_constraint: dict | None = None
+
+
+def _remember_constraint(state: dict) -> None:
+    """Keep the constraint decision of the last plan request, for the status page."""
+    global _last_constraint
+    with _constraint_lock:
+        _last_constraint = {
+            key: state.get(key)
+            for key in ("mechanism", "enforced", "reason", "checked_at", "cached")
         }
-    engine = status(timeout=timeout)
-    return {
-        "provider": provider,
-        "engine": "ollama",
-        "model": config.OLLAMA_MODEL,
-        "ok": engine["ok"],
-        "reason": engine["reason"],
-        "models": engine["models"],
-    }
 
 
-def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0) -> str:
+def last_constraint() -> dict | None:
+    """Which decoding constraint the most recent plan request carried, and why."""
+    with _constraint_lock:
+        return dict(_last_constraint) if _last_constraint else None
+
+
+def complete_json(
+    prompt: str,
+    system: str | None = None,
+    timeout: float = 120.0,
+    grammar: str | None = None,
+    schema: dict | None = None,
+) -> str:
     """One blocking call to the local model, asking for JSON back.
+
+    ``grammar`` (GBNF, generated from the tool registry) and ``schema`` (the same
+    plan as JSON schema) are the constraint the caller wants; which one is sent
+    is decided by what this engine has been shown to honour. When it honours
+    neither, the request keeps plain JSON mode and ``last_constraint()`` says so
+    instead of letting the caller believe the constraint was applied.
 
     Only the local engine is used. There is no cloud fallback: a planner that
     silently reaches a paid service would break both the budget rule and the
@@ -98,6 +126,12 @@ def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0
     """
     if (config.AI_PROVIDER or "").strip().lower() != "ollama":
         raise LLMUnavailable("the planner needs AI_PROVIDER=ollama; the mock provider cannot plan")
+    constraint = providers.decoding_constraint(
+        grammar=grammar,
+        schema=schema,
+        timeout=min(float(timeout), config.CONSTRAINT_PROBE_TIMEOUT_SECONDS),
+    )
+    _remember_constraint(constraint)
     payload = {
         "model": config.OLLAMA_MODEL,
         "messages": [
@@ -105,11 +139,13 @@ def complete_json(prompt: str, system: str | None = None, timeout: float = 120.0
             {"role": "user", "content": prompt},
         ],
         "stream": False,
-        "format": "json",
+        **constraint["fields"],
         "options": {"temperature": 0},
     }
     try:
-        with httpx.Client(timeout=timeout) as client:
+        # trust_env=False: an ambient HTTP(S)_PROXY must never reroute a
+        # model request (or break a loopback one, or see a key header).
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
             response = client.post(f"{_ollama_base()}/api/chat", json=payload)
             response.raise_for_status()
             return response.json()["message"]["content"]

@@ -1,0 +1,50 @@
+# Oracle Cloud Always Free (Ampere A1 ARM64) deployment.
+# Copy .env.example to .env on the VM, fill Supabase + model + owner
+# settings there (never commit .env), set DOMAIN, then:
+#   docker compose -f deploy/oracle/docker-compose.oracle.yml up -d --build
+# The app image is python:3.12-slim, which publishes linux/arm64 builds;
+# ffmpeg comes from Debian arm64 packages. No x86-only dependency.
+services:
+  youssef-ai:
+    build:
+      context: ../..
+      platforms:
+        - linux/arm64
+    image: youssef-ai:latest
+    env_file:
+      - ../../.env
+    environment:
+      AUTH_MODE: public
+      PORT: "8000"
+      DATABASE_PATH: /data/youssef_ai.db
+      WORKSPACE_DIR: /data/workspace
+    volumes:
+      - youssef-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - youssef-ai
+    environment:
+      DOMAIN: "${DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  youssef-data:
+  caddy-data:
+  caddy-config:

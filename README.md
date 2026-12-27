@@ -1,5 +1,10 @@
 # YOUSSEF AI — Phase 1
 
+> YOUSSEF AI was created by **Youssef**, who owns this project.
+> The in-system owner role is verified only from the authenticated
+> account plus server config (`OWNER_EMAILS` / `OWNER_USER_IDS`),
+> never from a claim made in chat.
+
 A local, runnable foundation for a personal AI agent: a chat web UI, a small FastAPI backend, SQLite storage for conversations and memory, a pluggable LLM provider (local Ollama, any OpenAI-compatible cloud endpoint, or an offline mock mode), and — from Phase 2 — a small agent that plans, runs tools and stops at a human approval gate.
 
 Phase 1 is the chat + memory core. Phase 2 adds the agent layer on top of it. Neither is the full agent described in the project vision. See [What this version does not do](#what-this-version-does-not-do).
@@ -141,6 +146,17 @@ Task states: `running` → `completed` | `failed` | `awaiting_approval` | `rejec
 | `workspace_list` | safe | Lists a folder inside the workspace. |
 | `workspace_read` | safe | Reads a UTF-8 text file inside the workspace. |
 | `workspace_write` | **confirm** | Writes a UTF-8 text file inside the workspace. Requires approval. |
+| `shell_run` | **confirm** | Runs a command inside the workspace with an allow-listed environment, capped output (64 KB per stream), a timeout, and its own process group. Requires approval, and the approval shows the exact command. This is not a jail: the command runs with the server's own permissions. |
+| `web_fetch` | **confirm** | Fetches one public http/https page the user linked and returns its readable text. Approval shows the exact URL. Private/loopback/link-local addresses, embedded credentials, non-standard ports and non-text content are refused; redirects are re-validated per hop; the connection is made to the validated address; no cookies, no ambient proxy. |
+| `memory_search` | safe | Ranked search over long-term memory (FTS5 with a substring fallback). |
+| `memory_save` | **confirm** | Stores one text in long-term memory. Approval shows the exact text; near-duplicates are reported, not stored twice. |
+
+`POST /api/agent/multi-run` queues a multi-agent goal whose sub-goals are
+separated by newlines or semicolons. Each sub-goal is a child task
+(`parent_id` set) run by its own agent through the same planner, tools and
+approval gate, in order; a child waiting for approval parks the parent and
+the remaining sub-goals wait. The parent task reports every child and an
+aggregated result.
 
 Every workspace path is resolved and checked against `WORKSPACE_DIR`. Absolute paths and `..` escapes are refused before any file operation.
 

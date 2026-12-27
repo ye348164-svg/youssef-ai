@@ -15,13 +15,70 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _float_env(name: str, default: float) -> float:
+    """Read a float setting without crashing the app on a bad value."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
-CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
+# Keys from the environment, for the setups that already used .env. A key set
+# in the interface is read through ``app.keys`` first and wins over these.
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 CLOUD_API_KEY = os.getenv("CLOUD_API_KEY", "")
-CLOUD_MODEL = os.getenv("CLOUD_MODEL", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
+
+# --- Cloud providers: where each one lives, and what it runs -----------------
+# The address and the default model of every provider the app knows how to talk
+# to. A key is never here: it is read through ``app.keys``, which keeps it out
+# of the repository, the APK and every log line.
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+ANTHROPIC_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1").rstrip("/")
+GEMINI_BASE_URL = os.getenv(
+    "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
+).rstrip("/")
+# Any endpoint that speaks the OpenAI chat API, on an address the user set.
+CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
+# Free tiers, no card (docs/free-providers.md). Keys stay server-side in env.
+GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+
+# A default model per provider. It is only a starting point: the interface fills
+# a list from the provider's own /models once a key works, because a model name
+# that was right when this file was written can be retired by the provider.
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+CLOUD_MODEL = os.getenv("CLOUD_MODEL", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
+
+# Where the non-secret choice (which provider, which model) is remembered. Next
+# to the database, so a restart keeps what the user picked.
+PROVIDER_SETTINGS_PATH = os.getenv("PROVIDER_SETTINGS_PATH", "data/provider_settings.json")
+# Where the keys are remembered on a computer. Empty means memory only, which is
+# what the phone sets: there the key lives in the Android keystore instead.
+PROVIDER_KEYS_PATH = os.getenv("PROVIDER_KEYS_PATH", "data/provider_keys.json")
+# TLS trusts the CA bundle the interpreter was given. On the phone there is no
+# /etc/ssl, so the profile points this at the bundle shipped in the APK.
+SSL_CERT_FILE = os.getenv("SSL_CERT_FILE", "")
+# How many tokens one answer may take. Anthropic requires the number; the other
+# providers accept it as a ceiling, so one setting covers all of them.
+PROVIDER_MAX_OUTPUT_TOKENS = max(64, _int_env("PROVIDER_MAX_OUTPUT_TOKENS", 1024))
+# Anthropic requires a dated API version with every request; it is not a secret
+# and it is not a setting, so it lives here as one constant.
+ANTHROPIC_VERSION = os.getenv("ANTHROPIC_VERSION", "2023-06-01")
 
 # --- Phase 2 settings -------------------------------------------------------
 # Folder the workspace tools may read and write. Anything outside it is refused.
@@ -67,6 +124,11 @@ AUTH_TOKEN = os.getenv("AUTH_TOKEN", "")
 AUTH_SESSION_SECRET = os.getenv("AUTH_SESSION_SECRET", "")
 AUTH_SESSION_HOURS = _int_env("AUTH_SESSION_HOURS", 720)
 AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip() in {"1", "true", "yes"}
+# A client that keeps failing is locked out for a while. The count is stored in
+# the database, so a restart or a second process does not reset it.
+AUTH_MAX_FAILURES = max(1, _int_env("AUTH_MAX_FAILURES", 10))
+AUTH_FAILURE_WINDOW_SECONDS = max(1, _int_env("AUTH_FAILURE_WINDOW_SECONDS", 300))
+AUTH_LOCKOUT_SECONDS = max(1, _int_env("AUTH_LOCKOUT_SECONDS", 900))
 
 AUDIT_LOCK_PATH = os.getenv("AUDIT_LOCK_PATH", "")
 AUDIT_KEK = os.getenv("AUDIT_KEK", "")
@@ -96,3 +158,89 @@ AUDIT_ANCHOR_EVERY = _int_env("AUDIT_ANCHOR_EVERY", 25)
 MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
+
+# --- Constrained decoding ----------------------------------------------------
+# A plan is JSON, and a small model gets JSON wrong often enough that the cost is
+# a second generation. Instead of parsing and retrying, the request carries a
+# constraint built from the tool registry, so the invalid token is never sampled.
+# How that is done depends on what the engine actually honours:
+#   auto   - probe the engine once and use the strongest mechanism it accepts
+#   grammar - send a GBNF grammar and trust the engine (llama.cpp's own field)
+#   schema  - send a JSON schema in `format` (what Ollama documents)
+#   json    - send neither, keep JSON mode, and say so in the status
+CONSTRAINED_DECODING = os.getenv("CONSTRAINED_DECODING", "auto").strip().lower()
+# A capability probe is one short generation, so its answer is kept: support for
+# a request field changes when the engine is upgraded, not between two requests.
+CONSTRAINT_PROBE_TTL_SECONDS = max(0, _int_env("CONSTRAINT_PROBE_TTL_SECONDS", 3600))
+# A probe must answer quickly; it is a capability check, not a plan.
+CONSTRAINT_PROBE_TIMEOUT_SECONDS = max(1, _int_env("CONSTRAINT_PROBE_TIMEOUT_SECONDS", 30))
+
+
+# --- Streaming and background execution -------------------------------------
+# A pause between streamed tokens, in milliseconds. It is 0 in normal use; it
+# exists so a stream can be watched, and interrupted, in a live demo or a test.
+STREAM_TOKEN_DELAY_MS = max(0, _int_env("STREAM_TOKEN_DELAY_MS", 0))
+# The worker that runs queued tasks in the background, outside any request.
+WORKER_ENABLED = os.getenv("WORKER_ENABLED", "1").strip() not in {"0", "false", "no"}
+# How long the worker waits before it looks for queued work again.
+WORKER_POLL_SECONDS = max(0.05, _int_env("WORKER_POLL_MS", 250) / 1000.0)
+
+
+# --- Memory retrieval: how much of the question a memory must answer ---------
+# A memory that shares no topic with the question is not neutral: the model reads
+# it as context and answers the wrong thing. The gate is the fraction of the
+# question's content words (stopwords already stripped) that a memory has to
+# contain. 0.5 keeps a memory that shares half of the question and refuses one
+# that shares a single common word out of many.
+MEMORY_MIN_COVERAGE = min(1.0, max(0.0, _float_env("MEMORY_MIN_COVERAGE", 0.5)))
+# How many memories may reach the prompt at once, and how many characters they
+# may take together. The user-context section cap in prompt_assembly is the
+# backstop; these are the numbers that decide it first.
+MEMORY_RETRIEVAL_LIMIT = max(1, min(_int_env("MEMORY_RETRIEVAL_LIMIT", 3), 10))
+MEMORY_MAX_CHARS = max(0, _int_env("MEMORY_MAX_CHARS", 600))
+
+
+# --- Model routing -----------------------------------------------------------
+# Which providers exist, and which of them the user actually configured. A
+# provider that was never configured is never called, never probed and never
+# used as a fallback: data does not leave the machine for a service nobody set
+# up, and a fake reply never stands in for a real model.
+# Ollama counts as configured when it is the chosen provider, when its address
+# was set explicitly, or when OLLAMA_ENABLED=1 says so. Turning it off is
+# allowed with OLLAMA_ENABLED=0.
+_ollama_flag = os.getenv("OLLAMA_ENABLED", "").strip().lower()
+OLLAMA_ENABLED = (
+    _ollama_flag not in {"0", "false", "no"}
+    if _ollama_flag
+    else (AI_PROVIDER == "ollama" or bool(os.getenv("OLLAMA_BASE_URL", "").strip()))
+)
+# The order tried after the chosen provider. Empty means: the other configured
+# provider, in the order ollama then openai_compatible. "mock" is never added
+# automatically: a test reply must not stand in for a real answer.
+AI_FALLBACK_CHAIN = os.getenv("AI_FALLBACK_CHAIN", "")
+# A provider's health is remembered this long, so /api/runtime/status cannot
+# turn into a load generator against a slow or dead engine.
+PROVIDER_HEALTH_TTL_SECONDS = max(0, _int_env("PROVIDER_HEALTH_TTL_SECONDS", 5))
+# A health probe must answer quickly: it is a liveness check, not a request.
+PROVIDER_PROBE_TIMEOUT_MS = max(100, _int_env("PROVIDER_PROBE_TIMEOUT_MS", 2000))
+# Opening a connection is short; waiting for the model to write is long.
+PROVIDER_CONNECT_TIMEOUT_MS = max(100, _int_env("PROVIDER_CONNECT_TIMEOUT_MS", 5000))
+PROVIDER_READ_TIMEOUT_SECONDS = max(1, _int_env("PROVIDER_READ_TIMEOUT_SECONDS", 120))
+# One transient failure may be retried; a malformed request never is.
+PROVIDER_MAX_ATTEMPTS = max(1, min(_int_env("PROVIDER_MAX_ATTEMPTS", 2), 5))
+PROVIDER_RETRY_BACKOFF_MS = max(0, _int_env("PROVIDER_RETRY_BACKOFF_MS", 200))
+
+# --- Public multi-user server mode -------------------------------------------
+# AUTH_MODE=public: anyone may register; every person's data is isolated by
+# user_id and the workspace is per-user. Registration can be closed by the
+# operator, and each user has a daily task ceiling so one account cannot
+# spend the whole free server.
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "1").strip() not in {"0", "false", "no"}
+USER_DAILY_TASK_LIMIT = max(1, _int_env("USER_DAILY_TASK_LIMIT", 100))
+# Voice providers (optional; absent means voice is honestly unavailable).
+VOICE_PROVIDER = os.getenv("VOICE_PROVIDER", "").strip().lower()
+VOICE_BASE_URL = os.getenv("VOICE_BASE_URL", "").rstrip("/")
+VOICE_API_KEY = os.getenv("VOICE_API_KEY", "")
+STT_MODEL = os.getenv("STT_MODEL", "whisper-1")
+TTS_MODEL = os.getenv("TTS_MODEL", "tts-1")
+TTS_VOICE = os.getenv("TTS_VOICE", "alloy")
