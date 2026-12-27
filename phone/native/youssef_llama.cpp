@@ -158,15 +158,19 @@ static PyObject * Session_cancel(Session * self, PyObject *) {
 }
 
 static PyObject * Session_generate(Session * self, PyObject * args, PyObject * kwargs) {
-    static const char * kwlist[] = {"messages", "max_tokens", "temperature", "seed", "on_token", NULL};
+    static const char * kwlist[] = {"messages", "max_tokens", "temperature", "seed", "on_token",
+                                    "grammar", "think", NULL};
     PyObject * messages = NULL;
     int max_tokens = 256;
     float temperature = 0.3f;
     unsigned long seed = 0;
     PyObject * on_token = Py_None;
+    const char * grammar = NULL;
+    int think = 1;
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|ifkO", (char **) kwlist,
-                                     &messages, &max_tokens, &temperature, &seed, &on_token)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|ifkOzi", (char **) kwlist,
+                                     &messages, &max_tokens, &temperature, &seed, &on_token,
+                                     &grammar, &think)) {
         return NULL;
     }
     if (self->session == NULL) {
@@ -239,10 +243,11 @@ static PyObject * Session_generate(Session * self, PyObject * args, PyObject * k
 
     /* The whole generation runs without the GIL; the callback takes it back. */
     Py_BEGIN_ALLOW_THREADS
-    rc = yai_generate_chat(self->session,
-                           msgs.empty() ? NULL : msgs.data(), (int32_t) msgs.size(),
-                           max_tokens, temperature, (uint32_t) seed,
-                           token_cb, &ctx, &stats, err, sizeof(err));
+    rc = yai_generate_chat_ex(self->session,
+                              msgs.empty() ? NULL : msgs.data(), (int32_t) msgs.size(),
+                              max_tokens, temperature, (uint32_t) seed,
+                              grammar, think,
+                              token_cb, &ctx, &stats, err, sizeof(err));
     Py_END_ALLOW_THREADS
 
     if (rc == 2) {
@@ -268,7 +273,8 @@ static PyObject * Session_generate(Session * self, PyObject * args, PyObject * k
 
 static PyMethodDef Session_methods[] = {
     {"generate", (PyCFunction) Session_generate, METH_VARARGS | METH_KEYWORDS,
-     "generate(messages, max_tokens=256, temperature=0.3, seed=0, on_token=None) -> stats"},
+     "generate(messages, max_tokens=256, temperature=0.3, seed=0, on_token=None, "
+     "grammar=None, think=True) -> stats"},
     {"describe", (PyCFunction) Session_describe, METH_NOARGS, "describe() -> str"},
     {"cancel", (PyCFunction) Session_cancel, METH_NOARGS, "cancel() -> None"},
     {NULL, NULL, 0, NULL},

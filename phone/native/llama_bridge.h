@@ -56,6 +56,22 @@ int yai_generate_chat(yai_session * s,
                       yai_token_cb cb, void * user_data,
                       yai_stats * out, char * err, size_t errlen);
 
+/* The phone's variant of yai_generate_chat: it also carries a GBNF grammar and
+ * decides whether the model may think.  The grammar is what makes a plan
+ * impossible to emit malformed; "think" off keeps a reasoning model from
+ * spending its whole budget before it answers.
+ *
+ * grammar: a GBNF grammar string, or NULL/"" for no grammar.
+ * think:   0 forces an empty reasoning block (a thinking model skips it),
+ *          1 leaves the model's own template alone.
+ * ondevice/ keeps the original yai_generate_chat; this copy only adds. */
+int yai_generate_chat_ex(yai_session * s,
+                         const yai_msg * msgs, int32_t n_msgs,
+                         int32_t max_tokens, float temperature, uint32_t seed,
+                         const char * grammar, int32_t think,
+                         yai_token_cb cb, void * user_data,
+                         yai_stats * out, char * err, size_t errlen);
+
 /* Ask a running generation to stop. Safe to call from another thread. */
 void yai_cancel(yai_session * s);
 

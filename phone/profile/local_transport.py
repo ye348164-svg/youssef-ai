@@ -25,16 +25,17 @@ import youssef_llama
 class LocalEngine:
     """One loaded model, shared by every request, loaded on first use."""
 
-    def __init__(self, resolve, n_ctx: int = 1024, n_threads: int = 4,
+    def __init__(self, resolve, record_for, n_threads: int = 4,
                  max_tokens: int = 256, temperature: float = 0.3):
         # The model is resolved on every use, not at start: the app must open and
         # explain itself on a phone that has no weights yet, and a model imported
         # (or replaced) while the backend is running has to be picked up without
         # restarting anything.
         self._resolve = resolve
+        self._record_for = record_for
         self.model_path = ""
         self.name = ""
-        self.n_ctx = n_ctx
+        self.record = record_for("")
         self.n_threads = n_threads
         self.max_tokens = max_tokens
         self.temperature = temperature
@@ -52,8 +53,9 @@ class LocalEngine:
             raise FileNotFoundError("no .gguf model is installed in this app yet")
         with self._lock:
             if self._session is None or self.model_path != path:
+                self.record = self._record_for(path)
                 self._session = youssef_llama.Session(
-                    path, n_ctx=self.n_ctx, n_threads=self.n_threads
+                    path, n_ctx=int(self.record.get("ctx") or 4096), n_threads=self.n_threads
                 )
                 self.model_path = path
                 self.name = os.path.basename(path)
@@ -66,14 +68,22 @@ class LocalEngine:
             self.load_error = str(exc)
             return ""
 
-    def complete(self, messages) -> str:
+    def _options(self, grammar=None) -> dict:
+        options = {
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "think": bool(self.record.get("think", False)),
+        }
+        if grammar:
+            # A grammar the caller supplied is carried to llama.cpp, where it
+            # actually constrains the tokens. Nothing else enforces it.
+            options["grammar"] = grammar
+        return options
+
+    def complete(self, messages, grammar=None) -> str:
         pieces = []
-        stats = self.session().generate(
-            _pairs(messages),
-            max_tokens=self.max_tokens,
-            temperature=self.temperature,
-            on_token=pieces.append,
-        )
+        stats = self.session().generate(_pairs(messages), on_token=pieces.append,
+                                        **self._options(grammar))
         self.last_stats = stats
         return "".join(pieces)
 
@@ -105,12 +115,8 @@ def _stream_lines(engine, messages):
                 lines.put(_line({"message": {"role": "assistant", "content": piece}, "done": False}))
                 return True
 
-            stats = engine.session().generate(
-                _pairs(messages),
-                max_tokens=engine.max_tokens,
-                temperature=engine.temperature,
-                on_token=on_token,
-            )
+            stats = engine.session().generate(_pairs(messages), on_token=on_token,
+                                              **engine._options())
             engine.last_stats = stats
             lines.put(_line({"message": {"role": "assistant", "content": ""}, "done": True,
                              "model": engine.name, "stats": stats}))
@@ -181,7 +187,7 @@ class OnDeviceTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
 
     def _answer(self, body: dict) -> httpx.Response:
         try:
-            text = self.engine.complete(body.get("messages") or [])
+            text = self.engine.complete(body.get("messages") or [], body.get("grammar"))
         except Exception as exc:  # noqa: BLE001 - reported as a provider failure
             return httpx.Response(500, json={"error": f"{type(exc).__name__}: {exc}"})
         return httpx.Response(

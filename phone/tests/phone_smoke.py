@@ -140,6 +140,15 @@ def main() -> int:
         check("status route", status == 200 and phone.get("model_name"), json.dumps(phone, ensure_ascii=False)[:300])
         check("model loaded", bool(phone.get("loaded")), phone.get("describe") or phone.get("error") or "")
 
+        status, catalogue = call(args.port, "GET", "/phone/models")
+        blob = json.dumps(catalogue, ensure_ascii=False)
+        recommended = [m for m in (catalogue or {}).get("models", []) if m.get("recommended")]
+        check("the model list names a recommended default",
+              status == 200 and bool(recommended), blob[:200])
+        check("the default carries its own context and reasoning setting",
+              bool(recommended) and recommended[0].get("ctx") == 4096 and recommended[0].get("think") is False,
+              json.dumps(recommended[:1], ensure_ascii=False)[:200])
+
         status, runtime = call(args.port, "GET", "/api/runtime/status")
         text = json.dumps(runtime, ensure_ascii=False)
         check("provider sees the on-device model", "on-device" in text or model.name in text, text[:300])

@@ -208,7 +208,8 @@ static bool decode_tokens(yai_session * s, const llama_token * toks, int32_t n, 
     return true;
 }
 
-static std::string apply_template(const yai_session * s, const yai_msg * msgs, int32_t n_msgs) {
+static std::string apply_template(const yai_session * s, const yai_msg * msgs, int32_t n_msgs,
+                                  bool think) {
     std::vector<llama_chat_message> chat;
     chat.reserve((size_t) n_msgs);
     size_t total = 0;
@@ -225,7 +226,14 @@ static std::string apply_template(const yai_session * s, const yai_msg * msgs, i
         n = llama_chat_apply_template(tmpl, chat.data(), chat.size(), true, buf.data(), (int32_t) buf.size());
     }
     if (n >= 0) {
-        return std::string(buf.data(), (size_t) n);
+        std::string rendered(buf.data(), (size_t) n);
+        // A reasoning model that is not asked to think gets an empty thinking
+        // block instead of a budget: without it, it burns a hundred tokens
+        // before it starts answering, and on a phone that is the whole answer.
+        if (!think && s->chat_template.find("think") != std::string::npos) {
+            rendered += " thinking\n\n</think>\n\n";
+        }
+        return rendered;
     }
 
     // Fallback for a GGUF with no chat template: plain ChatML, which is what
@@ -239,6 +247,9 @@ static std::string apply_template(const yai_session * s, const yai_msg * msgs, i
         out += "<|im_end|>\n";
     }
     out += "<|im_start|>assistant\n";
+    if (!think) {
+        out += " thinking\n\n</think>\n\n";
+    }
     return out;
 }
 
@@ -247,6 +258,16 @@ int yai_generate_chat(yai_session * s,
                       int32_t max_tokens, float temperature, uint32_t seed,
                       yai_token_cb cb, void * user_data,
                       yai_stats * out, char * err, size_t errlen) {
+    return yai_generate_chat_ex(s, msgs, n_msgs, max_tokens, temperature, seed,
+                                nullptr, 1, cb, user_data, out, err, errlen);
+}
+
+int yai_generate_chat_ex(yai_session * s,
+                         const yai_msg * msgs, int32_t n_msgs,
+                         int32_t max_tokens, float temperature, uint32_t seed,
+                         const char * grammar, int32_t think,
+                         yai_token_cb cb, void * user_data,
+                         yai_stats * out, char * err, size_t errlen) {
     if (out) {
         std::memset(out, 0, sizeof(*out));
     }
@@ -265,7 +286,7 @@ int yai_generate_chat(yai_session * s,
         max_tokens = 128;
     }
 
-    const std::string prompt = apply_template(s, msgs, n_msgs);
+    const std::string prompt = apply_template(s, msgs, n_msgs, think != 0);
 
     int32_t n_tok = -llama_tokenize(s->vocab, prompt.c_str(), prompt.size(), nullptr, 0, false, true);
     if (n_tok <= 0) {
@@ -296,6 +317,17 @@ int yai_generate_chat(yai_session * s,
     auto sparams = llama_sampler_chain_default_params();
     sparams.no_perf = true;
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    // A grammar first: it masks every token the grammar cannot accept, so the
+    // model cannot produce a plan the planner would have to reject.
+    if (grammar != nullptr && grammar[0] != '\0') {
+        llama_sampler * g = llama_sampler_init_grammar(s->vocab, grammar, "root");
+        if (g == nullptr) {
+            llama_sampler_free(smpl);
+            set_err(err, errlen, "the grammar could not be parsed");
+            return 2;
+        }
+        llama_sampler_chain_add(smpl, g);
+    }
     if (temperature <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {

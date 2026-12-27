@@ -211,28 +211,109 @@ public class MainActivity extends Activity {
     }
 
     private void showModels() {
-        File dir = modelsDir();
-        File[] files = dir.listFiles((d, name) -> name.toLowerCase().endsWith(".gguf"));
-        List<File> models = files == null ? new ArrayList<>() : new ArrayList<>(Arrays.asList(files));
-        models.sort(Comparator.comparing(File::getName));
+        JSONObject data = modelsJson();
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
 
-        List<String> labels = new ArrayList<>();
-        for (File file : models) {
-            labels.add(file.getName() + "  —  " + (file.length() / (1024 * 1024)) + " ميجا");
+        if (data != null) {
+            org.json.JSONArray installed = data.optJSONArray("installed");
+            if (installed != null) {
+                for (int i = 0; i < installed.length(); i++) {
+                    JSONObject item = installed.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String file = item.optString("file");
+                    long bytes = item.optLong("bytes", 0);
+                    boolean active = item.optBoolean("active", false);
+                    labels.add((active ? "✓ " : "• ") + file + "  —  " + (bytes / (1024 * 1024)) + " ميجا");
+                    final File target = new File(modelsDir(), file);
+                    actions.add(() -> activate(target));
+                }
+            }
+            org.json.JSONArray models = data.optJSONArray("models");
+            if (models != null) {
+                for (int i = 0; i < models.length(); i++) {
+                    JSONObject model = models.optJSONObject(i);
+                    if (model == null) {
+                        continue;
+                    }
+                    String file = model.optString("file");
+                    boolean already = false;
+                    if (installed != null) {
+                        for (int k = 0; k < installed.length(); k++) {
+                            JSONObject item = installed.optJSONObject(k);
+                            if (item != null && file.equals(item.optString("file"))) {
+                                already = true;
+                            }
+                        }
+                    }
+                    if (already) {
+                        continue;
+                    }
+                    long bytes = model.optLong("bytes", 0);
+                    String name = model.optString("name", file);
+                    boolean recommended = model.optBoolean("recommended", false);
+                    labels.add((recommended ? "★ تحميل: " : "تحميل: ") + name
+                            + "  —  " + (bytes / (1024 * 1024)) + " ميجا");
+                    final String url = model.optString("url", "");
+                    final String note = model.optString("note", "");
+                    actions.add(() -> downloadInfo(name, url, note));
+                }
+            }
         }
+
         labels.add("➕ استيراد ملف .gguf من الفون");
+        actions.add(this::pickFile);
 
         new AlertDialog.Builder(this)
-                .setTitle("الموديلات على الجهاز")
-                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
-                    if (which == labels.size() - 1) {
-                        pickFile();
-                    } else {
-                        activate(models.get(which));
+                .setTitle("الموديلات")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    /**
+     * The app does not download weights itself in this version: a resumable
+     * downloader that survives the app being killed is its own piece of work, and
+     * a half-downloaded model that pretends to be installed is worse than none.
+     * So it opens the model's page, and the file comes back through the importer,
+     * which checks it before it is accepted.
+     */
+    private void downloadInfo(String name, String url, String note) {
+        new AlertDialog.Builder(this)
+                .setTitle(name)
+                .setMessage(note + "\n\nالتطبيق مابينزّلش الموديل بنفسه في النسخة دي. "
+                        + "هيفتح صفحة التحميل في المتصفح، تنزّله، وبعدها ترجع تستورده من "
+                        + "«➕ استيراد ملف .gguf». الاستيراد بيتأكد إن الملف GGUF قبل ما يقبله.")
+                .setPositiveButton("افتح صفحة التحميل", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    } catch (Exception problem) {
+                        say("مش قادر أفتح المتصفح: " + problem);
                     }
                 })
                 .setNegativeButton("إلغاء", null)
                 .show();
+    }
+
+    private JSONObject modelsJson() {
+        try {
+            java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(
+                    "http://127.0.0.1:" + PORT + "/phone/models").openConnection();
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(3000);
+            if (connection.getResponseCode() != 200) {
+                return null;
+            }
+            InputStream body = connection.getInputStream();
+            java.util.Scanner scanner = new java.util.Scanner(body, "UTF-8").useDelimiter("\\A");
+            String text = scanner.hasNext() ? scanner.next() : "{}";
+            connection.disconnect();
+            return new JSONObject(text);
+        } catch (Exception problem) {
+            return null;
+        }
     }
 
     /** Make an installed model the active one, without restarting anything. */

@@ -90,16 +90,18 @@ def main() -> int:
     _path_setup()
     _env_defaults()
 
+    import models
     import youssef_llama
     from local_transport import LocalEngine, OnDeviceTransport
 
-    model_path = find_model()
     engine = LocalEngine(
         find_model,
-        n_ctx=int(os.environ.get("PHONE_CTX", "1024")),
+        models.record_for,
         n_threads=int(os.environ.get("PHONE_THREADS", "4")),
         max_tokens=int(os.environ.get("PHONE_MAX_TOKENS", "256")),
     )
+
+    model_path = find_model()
 
     from app import providers
 
@@ -142,9 +144,32 @@ def main() -> int:
         state["loaded"] = engine._session is not None and bool(current)
         state["model_name"] = engine.name or (os.path.basename(current) if current else "")
         state["error"] = "" if current else "no .gguf model is installed in this app yet"
+        record = models.record_for(current) if current else models.record_for("")
+        state["model_record"] = record
+        state["ctx"] = record.get("ctx")
+        state["think"] = record.get("think")
         return dict(state)
 
+    async def phone_models():
+        """What the app can run, what is installed, and what each one is bad at."""
+        installed = []
+        try:
+            for name in sorted(os.listdir(MODELS_DIR)):
+                if name.lower().endswith(".gguf"):
+                    full = os.path.join(MODELS_DIR, name)
+                    installed.append({
+                        "file": name,
+                        "bytes": os.path.getsize(full),
+                        "active": full == find_model(),
+                        "record": models.record_for(full),
+                    })
+        except OSError:
+            pass
+        return {"models": models.catalogue(), "installed": installed,
+                "ctx_default": models.DEFAULT_CTX}
+
     app.router.add_api_route("/phone/status", phone_status, methods=["GET"], include_in_schema=False)
+    app.router.add_api_route("/phone/models", phone_models, methods=["GET"], include_in_schema=False)
 
     import uvicorn
 

@@ -41,9 +41,12 @@ echo "== 1. the interpreter tree that ships as assets"
 stage="$OUT/stage"
 mkdir -p "$stage/lib/python3.13" "$stage/lib/python3.13/site-packages"
 # The stdlib, minus what a phone never runs.
-(cd "$ANDROID_PY/lib/python3.13" && tar cf - --exclude='test' --exclude='tests' --exclude='idlelib' \
-    --exclude='tkinter' --exclude='ensurepip' --exclude='lib2to3' --exclude='turtledemo' \
-    --exclude='__pycache__' --exclude='*.pyc' --exclude='config-3.13*' .) | (cd "$stage/lib/python3.13" && tar xf -)
+(cd "$ANDROID_PY/lib/python3.13" && tar cf - \
+    --exclude='test' --exclude='tests' --exclude='idlelib' --exclude='tkinter' \
+    --exclude='ensurepip' --exclude='lib2to3' --exclude='turtledemo' --exclude='pydoc_data' \
+    --exclude='venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='config-3.13*' \
+    --exclude='lib-dynload/_test*' --exclude='lib-dynload/xxlimited*' .) \
+  | (cd "$stage/lib/python3.13" && tar xf -)
 cp -r "$DEPS"/. "$stage/lib/python3.13/site-packages/"
 find "$stage/lib/python3.13/site-packages" -maxdepth 1 -name '*.dist-info' -prune -exec rm -rf {} +
 mkdir -p "$stage/lib/python3.13/lib-dynload"
@@ -61,6 +64,7 @@ for so in "$ANDROID_PY"/lib/python3.13/lib-dynload/*.so; do
   "$STRIP" --strip-unneeded "$libs/$(basename "$so")" 2>/dev/null || true
 done
 cp "$ANDROID_PY"/lib/libpython3.13.so "$OUT/lib/$ABI/"
+"$STRIP" --strip-unneeded "$OUT/lib/$ABI/libpython3.13.so"
 cp "$EXTRA_MODS"/*.so "$libs/"
 echo "   $(ls "$libs" | wc -l) modules, $(du -sh "$libs" | cut -f1)"
 
