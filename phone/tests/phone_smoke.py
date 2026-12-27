@@ -81,17 +81,21 @@ class Server:
             # phone. A module the trim removed fails here, not on his phone.
             stage = Path(self.stage)
             env["PYTHONHOME"] = str(stage)
-            env["PYTHONPATH"] = os.pathsep.join([
-                str(stage),
-                str(stage / "lib" / "python3.13" / "site-packages"),
-                str(stage / "lib" / "python3.13" / "lib-dynload"),
-            ])
+            # No PYTHONPATH, on purpose: the phone has none. On the phone the
+            # interpreter runs bootstrap.py directly (PyRun_FileExFlags), which does
+            # not put the script's directory on sys.path the way `python file.py`
+            # does, so a profile import can pass here and fail there. This mode
+            # reproduces the phone: home set, no path, run through runpy.
+            env.pop("PYTHONPATH", None)
         else:
             parts = [str(REPO), str(REPO / "phone" / "profile"), str(REPO / "phone" / "profile" / "shims")]
             if self.deps:
                 parts.append(self.deps)
             env["PYTHONPATH"] = os.pathsep.join(parts)
         env["PYTHONUNBUFFERED"] = "1"
+        native = os.environ.get("PHONE_NATIVE_LIBS", "")
+        if native:
+            env["PHONE_NATIVE_LIBS"] = native
         return env
 
     def start(self) -> None:
@@ -101,8 +105,14 @@ class Server:
             os.symlink(self.model, target)
         handle = open(self.log, "ab")
         script = Path(self.stage) / "profile" / "bootstrap.py" if self.stage else BOOTSTRAP
+        if self.stage:
+            command = [self.python, "-c",
+                       "import runpy,sys; sys.argv=['bootstrap']; "
+                       f"runpy.run_path({str(script)!r}, run_name='__main__')"]
+        else:
+            command = [self.python, str(script)]
         self.proc = subprocess.Popen(
-            [self.python, str(script)], cwd=str(self.stage or REPO), env=self.env(),
+            command, cwd=str(self.stage or REPO), env=self.env(),
             stdout=handle, stderr=subprocess.STDOUT,
         )
         deadline = time.time() + 120

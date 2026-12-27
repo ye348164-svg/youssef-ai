@@ -3,6 +3,7 @@ package com.youssefai.phone;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -10,11 +11,13 @@ import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -22,13 +25,17 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -40,10 +47,9 @@ import java.util.zip.ZipInputStream;
  * private storage the first time, starts it, waits for it to answer on loopback,
  * and shows its own UI in a WebView.
  *
- * The weights are not in the APK. The app starts without them, says so in Arabic,
- * and offers to import one: a .gguf is copied into the app's own models folder,
- * checked for the GGUF magic, written to a temporary name and renamed only when it
- * is complete, so a copy that is interrupted never leaves a half model behind.
+ * When something breaks, the screen has to say what broke: the last lines of the
+ * log, the exit status, the paths that were used, and one button that sends the
+ * whole log somewhere. A failure nobody can read is a failure nobody can fix.
  */
 public class MainActivity extends Activity {
     private static final int PORT = 8731;
@@ -53,7 +59,10 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private WebView web;
     private TextView banner;
+    private TextView logView;
+    private ScrollView logScroll;
     private Button choose;
+    private Button share;
     private boolean loaded = false;
     private volatile boolean copying = false;
 
@@ -68,19 +77,41 @@ public class MainActivity extends Activity {
         banner = new TextView(this);
         banner.setText("بحمّل المحرك…");
         banner.setGravity(Gravity.CENTER);
-        banner.setPadding(24, 20, 24, 12);
+        banner.setPadding(24, 18, 24, 10);
         banner.setTextSize(14f);
         banner.setTextDirection(View.TEXT_DIRECTION_RTL);
         root.addView(banner, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.CENTER);
         choose = new Button(this);
         choose.setText("اختار موديل");
-        choose.setTextDirection(View.TEXT_DIRECTION_RTL);
         choose.setVisibility(View.GONE);
         choose.setOnClickListener(v -> showModels());
-        root.addView(choose, new LinearLayout.LayoutParams(
+        share = new Button(this);
+        share.setText("شارك اللوج");
+        share.setVisibility(View.GONE);
+        share.setOnClickListener(v -> shareLog());
+        buttons.addView(choose);
+        buttons.addView(share);
+        root.addView(buttons, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // The log, on screen, monospace, scrollable and selectable: the thing the
+        // first failure on his phone did not have.
+        logView = new TextView(this);
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setTextSize(11f);
+        logView.setTextIsSelectable(true);
+        logView.setPadding(20, 12, 20, 12);
+        logScroll = new ScrollView(this);
+        logScroll.addView(logView);
+        logScroll.setVisibility(View.GONE);
+        LinearLayout.LayoutParams logParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(logScroll, logParams);
 
         web = new WebView(this);
         WebSettings settings = web.getSettings();
@@ -101,21 +132,36 @@ public class MainActivity extends Activity {
     private void boot() {
         File home = new File(getFilesDir(), "python");
         File script = new File(home, "profile/bootstrap.py");
+        File log = new File(getFilesDir(), "python.log");
+        diag("boot: filesDir=" + getFilesDir().getAbsolutePath());
+        diag("boot: python home=" + home.getAbsolutePath() + " exists=" + home.exists());
+        diag("boot: bootstrap=" + script.getAbsolutePath() + " exists=" + script.exists());
         try {
             if (!script.exists()) {
                 say("بفكّ بايثون والتطبيق…");
-                unpack("pyroot.zip", home);
-                unpackLibs(home);
+                int entries = unpack("pyroot.zip", home);
+                // Only data goes here: pure-Python stdlib, the app, the profile.
+                // Native modules never do, because Android 10+ will not dlopen a
+                // library from this directory.
+                diag("boot: pyroot.zip extracted " + entries + " entries");
             }
             clearPartialCopies(home);
+            diag("boot: profile/bootstrap.py exists=" + script.exists()
+                    + " app/main.py exists=" + new File(home, "app/main.py").exists()
+                    + " stdlib exists=" + new File(home, "lib/python3.13/os.py").exists());
             say("بشغّل الوكيل…");
+            diag("boot: starting the interpreter");
+            String nativeLibs = getApplicationInfo().nativeLibraryDir;
+            diag("boot: nativeLibraryDir=" + nativeLibs);
             int code = PyBridge.start(home.getAbsolutePath(), script.getAbsolutePath(),
-                    new File(getFilesDir(), "python.log").getAbsolutePath());
+                    log.getAbsolutePath(), nativeLibs);
+            diag("boot: PyBridge.start returned " + code);
             if (code != 0) {
-                fail("التشغيل فشل", PyBridge.lastError());
+                fail("التشغيل فشل (كود " + code + ")", PyBridge.lastError());
                 return;
             }
         } catch (Throwable problem) {
+            diag("boot: threw " + problem);
             fail("فشل التحضير", String.valueOf(problem));
             return;
         }
@@ -127,7 +173,8 @@ public class MainActivity extends Activity {
             }
             sleep(500);
         }
-        fail("الوكيل ماردّش على 127.0.0.1:" + PORT, tailOfLog());
+        diag("boot: the server never answered on 127.0.0.1:" + PORT);
+        fail("الوكيل ماردّش على 127.0.0.1:" + PORT, "");
     }
 
     private boolean healthy() {
@@ -145,7 +192,11 @@ public class MainActivity extends Activity {
     }
 
     private void openApp() {
+        diag("boot: the server answered, opening the app");
         runOnUiThread(() -> {
+            logScroll.setVisibility(View.GONE);
+            share.setVisibility(View.GONE);
+            banner.setVisibility(View.VISIBLE);
             web.loadUrl("http://127.0.0.1:" + PORT + "/");
             loaded = true;
         });
@@ -277,8 +328,6 @@ public class MainActivity extends Activity {
      * The app does not download weights itself in this version: a resumable
      * downloader that survives the app being killed is its own piece of work, and
      * a half-downloaded model that pretends to be installed is worse than none.
-     * So it opens the model's page, and the file comes back through the importer,
-     * which checks it before it is accepted.
      */
     private void downloadInfo(String name, String url, String note) {
         new AlertDialog.Builder(this)
@@ -488,8 +537,116 @@ public class MainActivity extends Activity {
         }
     }
 
+    // --------------------------------------------------------------- failure
+    /**
+     * A failure the owner can read and act on: what broke, the last lines of the
+     * log on screen, and one button that sends the whole log somewhere.
+     */
+    private void fail(String headline, String detail) {
+        String log = readLog(200_000);
+        String tail = lastLines(log, 20);
+        StringBuilder text = new StringBuilder();
+        text.append(headline).append("\n\n");
+        if (detail != null && !detail.trim().isEmpty()) {
+            text.append(detail.trim()).append("\n\n");
+        }
+        if (tail.trim().isEmpty()) {
+            text.append("اللوج فاضي. المسارات اللي اتفحصت:\n");
+            text.append("  ").append(new File(getFilesDir(), "python").getAbsolutePath()).append("\n");
+            text.append("  ").append(new File(getFilesDir(), "python/profile/bootstrap.py").getAbsolutePath()).append("\n");
+            text.append("  ").append(new File(getFilesDir(), "python.log").getAbsolutePath()).append("\n");
+        } else {
+            text.append("آخر سطور اللوج:\n").append(tail);
+        }
+        runOnUiThread(() -> {
+            banner.setText(headline);
+            banner.setTextIsSelectable(true);
+            banner.setOnClickListener(v -> recreate());
+            logView.setText(text.toString());
+            logScroll.setVisibility(View.VISIBLE);
+            share.setVisibility(View.VISIBLE);
+        });
+    }
+
+    private void shareLog() {
+        String log = readLog(400_000);
+        if (log.isEmpty()) {
+            log = "(python.log is empty)";
+        }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, "YOUSSEF AI phone log");
+        send.putExtra(Intent.EXTRA_TEXT, log);
+        startActivity(Intent.createChooser(send, "شارك اللوج"));
+    }
+
+    /** Two copies: the app's own folder, and one a file manager can open. */
+    private File[] logFiles() {
+        File external = null;
+        try {
+            external = getExternalFilesDir(null);
+        } catch (Exception ignored) {
+            external = null;
+        }
+        if (external == null) {
+            return new File[]{new File(getFilesDir(), "python.log")};
+        }
+        return new File[]{new File(getFilesDir(), "python.log"), new File(external, "python.log")};
+    }
+
+    private String readLog(int limit) {
+        File log = logFiles()[0];
+        if (!log.exists()) {
+            return "";
+        }
+        try (FileInputStream in = new FileInputStream(log)) {
+            long length = log.length();
+            long skip = Math.max(0, length - limit);
+            long skipped = 0;
+            while (skipped < skip) {
+                long step = in.skip(skip - skipped);
+                if (step <= 0) {
+                    break;
+                }
+                skipped += step;
+            }
+            byte[] buffer = new byte[(int) Math.min(limit, length)];
+            int read = in.read(buffer);
+            return read > 0 ? new String(buffer, 0, read, "UTF-8") : "";
+        } catch (Exception problem) {
+            return "";
+        }
+    }
+
+    private static String lastLines(String text, int count) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String[] lines = text.split("\n", -1);
+        int start = Math.max(0, lines.length - count);
+        StringBuilder out = new StringBuilder();
+        for (int i = start; i < lines.length; i++) {
+            out.append(lines[i]).append("\n");
+        }
+        return out.toString();
+    }
+
+    // ------------------------------------------------------------------ diag
+    /** Every step the startup takes, in the same file Python writes to. */
+    private void diag(String line) {
+        String stamp = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        for (File target : logFiles()) {
+            try (FileWriter writer = new FileWriter(target, true)) {
+                writer.write("[" + stamp + "] java: " + line + "\n");
+            } catch (Exception ignored) {
+                // diagnostics must never be the reason something fails
+            }
+        }
+    }
+
     // --------------------------------------------------------------- unpack
-    private void unpack(String asset, File target) throws IOException {
+    private int unpack(String asset, File target) throws IOException {
+        int entries = 0;
         try (ZipInputStream zip = new ZipInputStream(getAssets().open(asset))) {
             ZipEntry entry;
             byte[] buffer = new byte[64 * 1024];
@@ -509,67 +666,10 @@ public class MainActivity extends Activity {
                         stream.write(buffer, 0, read);
                     }
                 }
+                entries++;
             }
         }
-    }
-
-    /** Extension modules cannot be imported from a zip, so they land on disk. */
-    private void unpackLibs(File home) throws IOException {
-        File dynload = new File(home, "lib/python3.13/lib-dynload");
-        dynload.mkdirs();
-        for (String name : getAssets().list("libs")) {
-            try (InputStream in = getAssets().open("libs/" + name);
-                 OutputStream out = new FileOutputStream(new File(dynload, name))) {
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = in.read(buffer)) > 0) {
-                    out.write(buffer, 0, read);
-                }
-            }
-        }
-    }
-
-    // --------------------------------------------------------------- failure
-    /**
-     * A failure the owner can read and act on: what broke, the last lines of
-     * Python's own log, and a tap to try again. Never a blank screen.
-     */
-    private void fail(String headline, String detail) {
-        String tail = detail == null ? "" : detail.trim();
-        if (tail.length() > 900) {
-            tail = tail.substring(tail.length() - 900);
-        }
-        String text = headline + "\n\n" + tail + "\n\n(اضغط هنا لإعادة المحاولة)";
-        runOnUiThread(() -> {
-            banner.setText(text);
-            banner.setTextIsSelectable(true);
-            banner.setOnClickListener(v -> recreate());
-        });
-    }
-
-    private String tailOfLog() {
-        try {
-            File log = new File(getFilesDir(), "python.log");
-            if (!log.exists()) {
-                return "";
-            }
-            byte[] all = new byte[(int) Math.min(log.length(), 4096)];
-            try (FileInputStream in = new FileInputStream(log)) {
-                long skip = log.length() - all.length;
-                long skipped = 0;
-                while (skipped < skip) {
-                    long step = in.skip(skip - skipped);
-                    if (step <= 0) {
-                        break;
-                    }
-                    skipped += step;
-                }
-                int read = in.read(all);
-                return read > 0 ? new String(all, 0, read, "UTF-8") : "";
-            }
-        } catch (Exception problem) {
-            return "";
-        }
+        return entries;
     }
 
     // ---------------------------------------------------------------- helpers

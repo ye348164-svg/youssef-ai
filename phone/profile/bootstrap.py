@@ -29,6 +29,12 @@ MODELS_DIR = os.path.join(DATA, "models")
 def _path_setup() -> None:
     """Put the stdlib, the shims, the dependencies and the app on sys.path."""
     for entry in (
+        # HERE first: on the phone this file is executed by the interpreter
+        # directly (PyRun_FileExFlags), which does not put the script's own
+        # directory on sys.path the way running `python bootstrap.py` does. Without
+        # this line `import models` and `import local_transport` fail on the phone
+        # and succeed on a desktop command line.
+        HERE,
         ROOT,
         os.path.join(ROOT, "lib", "python3.13"),
         os.path.join(ROOT, "lib", "python3.13", "lib-dynload"),
@@ -37,6 +43,28 @@ def _path_setup() -> None:
     ):
         if entry and entry not in sys.path:
             sys.path.append(entry)
+
+
+def _install_native_finder() -> None:
+    """Extension modules come from the APK's lib directory, not the data dir.
+
+    On Android 10+ the linker refuses to load a library from the app's writable
+    data directory for an app targeting API 29+. The native library directory is
+    the place it does allow, and the files there are named lib<module>.so.
+    """
+    directory = os.environ.get("PHONE_NATIVE_LIBS", "")
+    _log(f"native libraries: {directory or '(not set)'}")
+    if not directory:
+        return
+    if not os.path.isdir(directory):
+        _log(f"native libraries: {directory} does not exist")
+        return
+    import native_finder
+
+    native_finder.install(directory)
+    sample = [name for name in sorted(os.listdir(directory)) if name.startswith("lib_")]
+    _log(f"native libraries: {len(os.listdir(directory))} files, "
+         f"for example {sample[:3]}")
 
 
 def _env_defaults() -> None:
@@ -86,9 +114,46 @@ def find_model() -> str:
     return os.path.join(MODELS_DIR, (preferred or names)[0])
 
 
+def _log(message: str) -> None:
+    """Startup steps go to stderr, which the app captures into python.log."""
+    print(f"bootstrap: {message}", file=sys.stderr, flush=True)
+
+
+def _selfcheck() -> None:
+    """Prove the pieces are importable, one at a time, before the server starts.
+
+    A single failing import at this point used to be a server that never answered
+    and a banner with no detail. Now it is a line that names the module.
+    """
+    _log(f"python {sys.version.split()[0]} at {sys.executable}")
+    _log(f"home={os.environ.get('PYTHONHOME', '')} root={ROOT}")
+    _log(f"sys.path={sys.path}")
+    steps = [
+        ("os", lambda: os.getcwd()),
+        ("sqlite3", lambda: __import__("sqlite3").sqlite_version),
+        ("ssl", lambda: getattr(__import__("ssl"), "OPENSSL_VERSION", "shim")),
+        ("fastapi", lambda: __import__("fastapi").__version__),
+        ("pydantic", lambda: __import__("pydantic").VERSION),
+        ("httpx", lambda: __import__("httpx").__version__),
+        ("uvicorn", lambda: __import__("uvicorn").__version__),
+        ("youssef_llama", lambda: __import__("youssef_llama").version()),
+        ("models", lambda: len(__import__("models").MODELS)),
+        ("local_transport", lambda: __import__("local_transport").__name__),
+    ]
+    for name, probe in steps:
+        try:
+            value = probe()
+        except Exception as exc:  # noqa: BLE001 - the point is to report it
+            _log(f"selfcheck FAILED at {name}: {type(exc).__name__}: {exc}")
+            raise
+        _log(f"selfcheck ok {name}: {value}")
+
+
 def main() -> int:
     _path_setup()
     _env_defaults()
+    _install_native_finder()
+    _selfcheck()
 
     import models
     import youssef_llama

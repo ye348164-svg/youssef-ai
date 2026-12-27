@@ -95,17 +95,36 @@ fi
 find "$stage" -name '__pycache__' -type d -prune -exec rm -rf {} +
 echo "   app tree: $(du -sh "$stage" | cut -f1)"
 
-echo "== 2. extension modules (they cannot be imported from a zip)"
-libs="$OUT/assets/libs"
-mkdir -p "$libs"
-for so in "$ANDROID_PY"/lib/python3.13/lib-dynload/*.so; do
-  cp "$so" "$libs/"
-  "$STRIP" --strip-unneeded "$libs/$(basename "$so")" 2>/dev/null || true
-done
+echo "== 2. extension modules live in lib/, where Android lets them load"
+# Android 10 and later refuse to dlopen a library from the app's own data
+# directory for an app targeting API 29+, and this app targets 34. So the
+# extension modules cannot be extracted from assets: they have to be inside
+# lib/<abi>/ in the APK, where the package manager puts them in the app's native
+# library directory. The file has to be named lib<module>.so to be extracted at
+# all, so the module name is what the file name is built from, and the finder in
+# profile/native_finder.py maps a module name back to that file.
 cp "$ANDROID_PY"/lib/libpython3.13.so "$OUT/lib/$ABI/"
 "$STRIP" --strip-unneeded "$OUT/lib/$ABI/libpython3.13.so"
-cp "$EXTRA_MODS"/*.so "$libs/"
-echo "   $(ls "$libs" | wc -l) modules, $(du -sh "$libs" | cut -f1)"
+libs="$OUT/assets/libs"
+mkdir -p "$libs"
+module_name() {
+  # _sqlite3.cpython-313-aarch64-linux-android.so -> _sqlite3
+  local base
+  base="$(basename "$1")"
+  printf '%s' "${base%%.*}"
+}
+for so in "$ANDROID_PY"/lib/python3.13/lib-dynload/*.so; do
+  name="$(module_name "$so")"
+  cp "$so" "$OUT/lib/$ABI/lib$name.so"
+  "$STRIP" --strip-unneeded "$OUT/lib/$ABI/lib$name.so" 2>/dev/null || true
+done
+for so in "$EXTRA_MODS"/*.so; do
+  name="$(module_name "$so")"
+  cp "$so" "$OUT/lib/$ABI/lib$name.so"
+  "$STRIP" --strip-unneeded "$OUT/lib/$ABI/lib$name.so" 2>/dev/null || true
+done
+rmdir "$libs" 2>/dev/null || true
+echo "   $(ls "$OUT/lib/$ABI" | grep -c '^lib.*\.so$') libraries in lib/$ABI, $(du -sh "$OUT/lib/$ABI" | cut -f1)"
 
 echo "== 3. zip the python tree"
 (cd "$stage" && zip -q -r -9 "$OUT/assets/pyroot.zip" .)
@@ -155,7 +174,10 @@ echo "   libc++_shared.so: $(du -h "$OUT/lib/$ABI/libc++_shared.so" | cut -f1)"
 echo "== 8. package"
 cp "$OUT/pkg/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
-(cd "$OUT" && zip -q -0 unsigned.apk lib/$ABI/libpython3.13.so lib/$ABI/libpybridge.so lib/$ABI/libc++_shared.so)
+# Compressed, with extractNativeLibs=true in the manifest: the package manager
+# unpacks them into the app's native library directory at install time, which is
+# exactly the directory Android lets this app load them from.
+(cd "$OUT" && zip -q -9 unsigned.apk lib/$ABI/*.so)
 "$BUILD_TOOLS/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 "$BUILD_TOOLS/apksigner" sign --ks "$SIGNING_KEY" --ks-key-alias "$SIGNING_KEY_ALIAS" \
   --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
