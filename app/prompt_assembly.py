@@ -80,23 +80,34 @@ def assemble(
         }
     )
 
-    context = {"text": "", "chars": 0, "cap": limits["user_context"], "dropped": 0, "used_ids": []}
+    context = {"text": "", "chars": 0, "cap": limits["user_context"], "dropped": 0, "used_ids": [],
+               "considered": 0, "kept": 0, "min_coverage": None}
     if with_context:
         context = user_context.render(text, limits["user_context"])
         sections.append(
             {
                 "name": "user_context",
                 "chars": len(context["text"]) + (len(USER_HEADER) + 1 if context["text"] else 0),
-                "cap": limits["user_context"],
+                # The cap reported is the one that was actually applied: the
+                # section budget, or the memory character cap when that is lower.
+                "cap": context["cap"],
                 "dropped": context["dropped"],
                 "items": len(context["used_ids"]),
+                # How many memories the gate looked at and how many it kept. A
+                # zero here is the point, not a failure: it means nothing stored
+                # was about this message.
+                "considered": context.get("considered", 0),
+                "kept": context.get("kept", len(context["used_ids"])),
+                "min_coverage": context.get("min_coverage"),
             }
         )
     else:
         sections.append({"name": "user_context", "chars": 0, "cap": limits["user_context"],
-                         "dropped": 0, "items": 0})
+                         "dropped": 0, "items": 0, "considered": 0, "kept": 0,
+                         "min_coverage": None})
 
-    lesson_block = {"text": "", "chars": 0, "cap": limits["lessons"], "dropped": 0, "used_ids": []}
+    lesson_block = {"text": "", "chars": 0, "cap": limits["lessons"], "dropped": 0, "used_ids": [],
+                    "considered": 0, "kept": 0, "min_coverage": None}
     if with_lessons:
         lesson_block = lessons.render(text, limits["lessons"])
         sections.append(
@@ -107,11 +118,18 @@ def assemble(
                 "dropped": lesson_block["dropped"],
                 "items": len(lesson_block["used_ids"]),
                 "ids": lesson_block["used_ids"],
+                # How many lessons the search offered and how many the relevance
+                # gate let through. Zero kept is a result, not a failure: it
+                # means no stored lesson was about this message.
+                "considered": lesson_block.get("considered", 0),
+                "kept": lesson_block.get("kept", len(lesson_block["used_ids"])),
+                "min_coverage": lesson_block.get("min_coverage"),
             }
         )
     else:
         sections.append({"name": "lessons", "chars": 0, "cap": limits["lessons"],
-                         "dropped": 0, "items": 0, "ids": []})
+                         "dropped": 0, "items": 0, "ids": [], "considered": 0, "kept": 0,
+                         "min_coverage": None})
 
     parts = [base_text]
     if context["text"]:

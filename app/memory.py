@@ -21,30 +21,27 @@ only the index holds the folded copy.
 """
 
 import difflib
-import re
 import sqlite3
 
+from . import config
 from .db import connect
-
-# Arabic letters that people write differently but read the same. Folding them
-# is what makes "مِلَفّات" and "ملفات" one memory instead of two.
-_FOLD = str.maketrans(
-    {
-        "أ": "ا",
-        "إ": "ا",
-        "آ": "ا",
-        "ٱ": "ا",
-        "ى": "ي",
-        "ئ": "ي",
-        "ؤ": "و",
-        "ة": "ه",
-    }
+# The text folding, the stopwords, the coverage measure and the gate itself live
+# in app/relevance.py, because lessons need exactly the same ones: two copies of
+# this is how the memory gate got fixed and the lessons gate did not.
+from .relevance import (
+    CANDIDATE_POOL,
+    floor_of as relevance_floor,
+    MIN_CONTENT_CHARS,
+    PREFIX_FROM,
+    STOPWORDS,
+    SUBSTRING_WINDOW,
+    content_tokens,
+    coverage,
+    match_expression,
+    normalize,
+    select,
+    token_expression,
 )
-_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
-# Harakat, Quranic marks and tatweel carry no meaning for matching.
-_MARKS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
-_PUNCT = re.compile(r"[^\w\s]+", re.UNICODE)
-_SPACES = re.compile(r"\s+")
 
 # How close two memories must be to count as the same one. 0.92 catches a
 # repeated sentence with a different ending or an added word, and leaves two
@@ -73,29 +70,6 @@ FTS_TRIGGERS = (
     "VALUES ('delete', old.id, old.search_text); "
     "INSERT INTO memories_fts(rowid, search_text) VALUES (new.id, new.search_text); END",
 )
-
-
-# --------------------------------------------------------------------- text
-def normalize(text: str) -> str:
-    """The comparison form of a memory: case, marks and punctuation folded away."""
-    value = (text or "").strip().lower()
-    value = value.translate(_ARABIC_DIGITS).translate(_FOLD)
-    value = _MARKS.sub("", value)
-    value = _PUNCT.sub(" ", value)
-    return _SPACES.sub(" ", value).strip()
-
-
-def _fts_tokens(text: str) -> list[str]:
-    """Words for a MATCH expression, quoted so no FTS operator can be injected."""
-    words = re.findall(r"\w+", normalize(text), re.UNICODE)
-    return [word for word in words if len(word) > 1][:16]
-
-
-def _match_expression(text: str) -> str:
-    tokens = _fts_tokens(text)
-    # Quoting each token turns the user's words into data: a stray AND, NEAR or
-    # * cannot change the query into something else.
-    return " OR ".join('"' + token.replace('"', '""') + '"' for token in tokens)
 
 
 # -------------------------------------------------------------------- index
@@ -289,7 +263,7 @@ def search_memories(query: str, limit: int = 20) -> dict:
     if not text:
         return {"engine": "none", "results": [], "count": 0}
     if fts_available():
-        expression = _match_expression(text)
+        expression = match_expression(text)
         if expression:
             try:
                 with connect() as c:
@@ -322,29 +296,91 @@ def search_memories(query: str, limit: int = 20) -> dict:
     return {"engine": "substring", "results": found, "count": len(found)}
 
 
-def _keyword_scan(query: str, limit: int = 5) -> list[str]:
-    """The Phase 1 behaviour, kept for recall when the index finds nothing."""
-    words = [w for w in (query or "").split() if len(w) > 2][:8]
-    if not words:
-        return []
+def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
+    """Rows that share at least one content word with the query, and the engine that found them."""
+    if fts_available():
+        expression = token_expression(tokens)
+        if expression:
+            try:
+                with connect() as c:
+                    rows = c.execute(
+                        "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at,"
+                        " bm25(memories_fts) AS score"
+                        " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
+                        " WHERE memories_fts MATCH ? ORDER BY score LIMIT ?",
+                        (expression, CANDIDATE_POOL),
+                    ).fetchall()
+                found = []
+                for row in rows:
+                    item = _row_to_result(row)
+                    item["score"] = float(row["score"])
+                    found.append(item)
+                return found, "fts5"
+            except sqlite3.Error:
+                pass  # a broken index must not break the answer
+    # No index: the same question answered by a scan. Slower, not different.
     with connect() as c:
-        rows = c.execute("SELECT content FROM memories ORDER BY id DESC LIMIT 100").fetchall()
-    scored = []
+        rows = c.execute(
+            "SELECT id, content, kind, tags, created_at, updated_at FROM memories ORDER BY id DESC LIMIT ?",
+            (SUBSTRING_WINDOW,),
+        ).fetchall()
+    found = []
     for row in rows:
-        content = row["content"]
-        score = sum(1 for word in words if word.lower() in content.lower())
-        if score:
-            scored.append((score, content))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in scored[:limit]]
+        item = _row_to_result(row)
+        item["score"] = 0.0
+        found.append(item)
+    return found, "substring"
 
 
-def retrieve_memories(query: str, limit: int = 5):
-    """The memories worth putting in front of the model for this message."""
-    found = search_memories(query, limit=limit)
-    if found["results"]:
-        return [item["content"] for item in found["results"]]
-    return _keyword_scan(query, limit)
+def find_relevant(query: str, limit: int | None = None, min_coverage: float | None = None) -> dict:
+    """The memories that genuinely bear on this query, or none at all.
+
+    The decision itself is relevance.select, which lessons use too: a memory is
+    kept only when it contains at least one of the query's content words *and*
+    covers the floor of them (config.MEMORY_MIN_COVERAGE, half by default).
+    Nothing relevant means an empty list: an unrelated memory is not neutral, it
+    changes the answer, so an empty section is the correct output and a
+    misleading one is the bug.
+
+    Returns the kept rows plus the numbers a prompt report needs: how many
+    candidates were considered, how many were kept, and the floor used.
+    """
+    cap = config.MEMORY_RETRIEVAL_LIMIT if limit is None else max(1, min(int(limit), 20))
+    tokens = content_tokens(query)
+    report = {
+        "results": [],
+        "engine": "none",
+        "tokens": tokens,
+        "considered": 0,
+        "kept": 0,
+        "min_coverage": relevance_floor(min_coverage),
+        "reason": "",
+    }
+    if not tokens:
+        # Nothing in the question names a topic: every memory would be a guess.
+        report.update({"engine": "no-content-words", "reason": "no-content-words"})
+        return report
+    candidates, engine = _candidates(tokens)
+    report = select(
+        query,
+        candidates,
+        cap=cap,
+        floor=min_coverage,
+        tokens=tokens,
+        text_of=lambda item: item["content"],
+    )
+    report["engine"] = engine
+    return report
+
+
+def retrieve_memories(query: str, limit: int | None = None):
+    """The memories worth putting in front of the model for this message.
+
+    Empty when nothing is relevant. Taking the top five whatever they were, and
+    the newest four when the search found nothing, is what put a garage door
+    code in front of a question about the capital of Japan.
+    """
+    return [item["content"] for item in find_relevant(query, limit=limit)["results"]]
 
 
 def recent_memories(limit: int = 20, kind: str | None = None):
