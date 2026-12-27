@@ -1,26 +1,34 @@
 package com.youssefai.phone;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -30,16 +38,24 @@ import java.util.zip.ZipInputStream;
  * Nothing here is the agent: the agent is app/ running on the embedded CPython in
  * this process. This activity unpacks the interpreter and the app into the app's
  * private storage the first time, starts it, waits for it to answer on loopback,
- * and shows its own UI in a WebView. The banner above the WebView carries the
- * facts the phone must not hide: which model is loaded, and how fast it is.
+ * and shows its own UI in a WebView.
+ *
+ * The weights are not in the APK. The app starts without them, says so in Arabic,
+ * and offers to import one: a .gguf is copied into the app's own models folder,
+ * checked for the GGUF magic, written to a temporary name and renamed only when it
+ * is complete, so a copy that is interrupted never leaves a half model behind.
  */
 public class MainActivity extends Activity {
     private static final int PORT = 8731;
+    private static final int PICK_MODEL = 42;
+    private static final long GGUF_MIN_BYTES = 1L * 1024 * 1024;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private WebView web;
     private TextView banner;
+    private Button choose;
     private boolean loaded = false;
+    private volatile boolean copying = false;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -47,16 +63,24 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
         banner = new TextView(this);
         banner.setText("بحمّل المحرك…");
         banner.setGravity(Gravity.CENTER);
-        banner.setPadding(24, 24, 24, 24);
+        banner.setPadding(24, 20, 24, 12);
         banner.setTextSize(14f);
-        banner.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         banner.setTextDirection(View.TEXT_DIRECTION_RTL);
         root.addView(banner, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        choose = new Button(this);
+        choose.setText("اختار موديل");
+        choose.setTextDirection(View.TEXT_DIRECTION_RTL);
+        choose.setVisibility(View.GONE);
+        choose.setOnClickListener(v -> showModels());
+        root.addView(choose, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         web = new WebView(this);
         WebSettings settings = web.getSettings();
@@ -83,6 +107,7 @@ public class MainActivity extends Activity {
                 unpack("pyroot.zip", home);
                 unpackLibs(home);
             }
+            clearPartialCopies(home);
             say("بشغّل الوكيل…");
             int code = PyBridge.start(home.getAbsolutePath(), script.getAbsolutePath(),
                     new File(getFilesDir(), "python.log").getAbsolutePath());
@@ -107,7 +132,7 @@ public class MainActivity extends Activity {
 
     private boolean healthy() {
         try {
-            HttpURLConnection connection = (HttpURLConnection) new URL(
+            java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(
                     "http://127.0.0.1:" + PORT + "/api/health").openConnection();
             connection.setConnectTimeout(1500);
             connection.setReadTimeout(1500);
@@ -125,18 +150,17 @@ public class MainActivity extends Activity {
             loaded = true;
         });
         while (true) {
-            String status = status();
+            JSONObject status = status();
             if (status != null) {
-                say(status);
+                show(status);
             }
-            sleep(4000);
+            sleep(3000);
         }
     }
 
-    /** The model and the speed, straight from the backend, on one line. */
-    private String status() {
+    private JSONObject status() {
         try {
-            HttpURLConnection connection = (HttpURLConnection) new URL(
+            java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(
                     "http://127.0.0.1:" + PORT + "/phone/status").openConnection();
             connection.setConnectTimeout(2000);
             connection.setReadTimeout(2000);
@@ -147,21 +171,239 @@ public class MainActivity extends Activity {
             java.util.Scanner scanner = new java.util.Scanner(body, "UTF-8").useDelimiter("\\A");
             String text = scanner.hasNext() ? scanner.next() : "{}";
             connection.disconnect();
-            JSONObject json = new JSONObject(text);
-            String model = json.optString("model_name", json.optString("model", ""));
-            double speed = json.optDouble("tokens_per_second", 0.0);
-            boolean ready = json.optBoolean("loaded", false);
-            String error = json.optString("error", "");
-            if (!error.isEmpty()) {
-                return "الموديل: " + model + " · " + error;
+            return new JSONObject(text);
+        } catch (Exception problem) {
+            return null;
+        }
+    }
+
+    /** The model, whether it is loaded, and the speed the backend measured. */
+    private void show(JSONObject json) {
+        if (copying) {
+            return;
+        }
+        String model = json.optString("model_name", "");
+        boolean installed = json.optBoolean("installed", false);
+        boolean ready = json.optBoolean("loaded", false);
+        double speed = json.optDouble("tokens_per_second", 0.0);
+        runOnUiThread(() -> {
+            if (!installed) {
+                banner.setText("مفيش موديل متسطّب. التطبيق شغال بس مش هيعرف يرد غير لما تضيف موديل (.gguf).");
+                choose.setVisibility(View.VISIBLE);
+                choose.setText("اختار موديل من الفون");
+                return;
             }
+            choose.setVisibility(View.VISIBLE);
+            choose.setText("تغيير الموديل");
             String line = "الموديل: " + model + " · " + (ready ? "جاهز" : "بيتحمّل");
             if (speed > 0) {
                 line += " · السرعة: " + speed + " توكن/ثانية";
             }
-            return line;
-        } catch (Exception problem) {
-            return null;
+            banner.setText(line);
+        });
+    }
+
+    // ----------------------------------------------------------------- models
+    private File modelsDir() {
+        File dir = new File(getFilesDir(), "python/data/models");
+        dir.mkdirs();
+        return dir;
+    }
+
+    private void showModels() {
+        File dir = modelsDir();
+        File[] files = dir.listFiles((d, name) -> name.toLowerCase().endsWith(".gguf"));
+        List<File> models = files == null ? new ArrayList<>() : new ArrayList<>(Arrays.asList(files));
+        models.sort(Comparator.comparing(File::getName));
+
+        List<String> labels = new ArrayList<>();
+        for (File file : models) {
+            labels.add(file.getName() + "  —  " + (file.length() / (1024 * 1024)) + " ميجا");
+        }
+        labels.add("➕ استيراد ملف .gguf من الفون");
+
+        new AlertDialog.Builder(this)
+                .setTitle("الموديلات على الجهاز")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which == labels.size() - 1) {
+                        pickFile();
+                    } else {
+                        activate(models.get(which));
+                    }
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    /** Make an installed model the active one, without restarting anything. */
+    private void activate(File file) {
+        File active = new File(modelsDir(), "model.gguf");
+        try {
+            if (!file.getAbsoluteFile().equals(active.getAbsoluteFile())) {
+                File temporary = new File(modelsDir(), "model.gguf.swap");
+                copy(file, temporary);
+                if (!temporary.renameTo(active)) {
+                    throw new IOException("could not switch the active model");
+                }
+                file.delete();
+            }
+            say("الموديل النشط: " + file.getName());
+        } catch (IOException problem) {
+            say("مش قادر أبدّل الموديل: " + problem);
+        }
+    }
+
+    private void pickFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, PICK_MODEL);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_MODEL) {
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            say("مفيش ملف مختار.");
+            return;
+        }
+        Uri source = data.getData();
+        new Thread(() -> importModel(source), "phone-model-import").start();
+    }
+
+    private void importModel(Uri source) {
+        copying = true;
+        File partial = new File(modelsDir(), "model.gguf.part");
+        try {
+            String name = displayName(source);
+            if (!name.toLowerCase().endsWith(".gguf")) {
+                say("الملف ده مش .gguf: " + name);
+                return;
+            }
+            long size = sizeOf(source);
+            long free = modelsDir().getUsableSpace();
+            if (size <= 0) {
+                say("مش قادر أقرأ حجم الملف. جرّب ملف تاني.");
+                return;
+            }
+            if (size + GGUF_MIN_BYTES > free) {
+                say("المساحة مش كفاية: الملف " + (size / (1024 * 1024)) + " ميجا والمتاح "
+                        + (free / (1024 * 1024)) + " ميجا.");
+                return;
+            }
+            say("بنقل الموديل… 0 / " + (size / (1024 * 1024)) + " ميجا");
+            copyWithProgress(source, partial, size);
+            if (!looksLikeGguf(partial)) {
+                partial.delete();
+                say("الملف مش GGUF صالح (البصمة غلط). اتحذف، جرّب ملف تاني.");
+                return;
+            }
+            File active = new File(modelsDir(), "model.gguf");
+            if (!partial.renameTo(active)) {
+                throw new IOException("could not move the finished file into place");
+            }
+            say("تم. الموديل النشط: " + (active.length() / (1024 * 1024)) + " ميجا");
+        } catch (Throwable problem) {
+            partial.delete();
+            say("نقل الموديل فشل: " + problem);
+        } finally {
+            copying = false;
+        }
+    }
+
+    private void copyWithProgress(Uri source, File target, long size) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(source);
+             OutputStream out = new FileOutputStream(target)) {
+            if (in == null) {
+                throw new IOException("could not open the chosen file");
+            }
+            byte[] buffer = new byte[1024 * 1024];
+            long total = 0;
+            int lastShown = -1;
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+                total += read;
+                int percent = (int) (total * 100 / size);
+                if (percent >= lastShown + 5) {
+                    lastShown = percent;
+                    int done = (int) (total / (1024 * 1024));
+                    say("بنقل الموديل… " + percent + "% (" + done + " / " + (size / (1024 * 1024)) + " ميجا)");
+                }
+            }
+            out.flush();
+            if (total < GGUF_MIN_BYTES) {
+                throw new IOException("the file is too small to be a model");
+            }
+        }
+    }
+
+    /** The first four bytes of a GGUF are the magic, then a little-endian version. */
+    private boolean looksLikeGguf(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] magic = new byte[4];
+            if (in.read(magic) != 4) {
+                return false;
+            }
+            return magic[0] == 'G' && magic[1] == 'G' && magic[2] == 'U' && magic[3] == 'F';
+        } catch (IOException problem) {
+            return false;
+        }
+    }
+
+    private String displayName(Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String value = cursor.getString(index);
+                    if (value != null) {
+                        return value;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // fall through to the path
+        }
+        String path = uri.getLastPathSegment();
+        return path == null ? "model.gguf" : path;
+    }
+
+    private long sizeOf(Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (index >= 0 && !cursor.isNull(index)) {
+                    return cursor.getLong(index);
+                }
+            }
+        } catch (Exception ignored) {
+            // unknown size
+        }
+        return -1;
+    }
+
+    /** A copy that was killed last time must not be mistaken for a model. */
+    private void clearPartialCopies(File home) {
+        File[] stale = new File(home, "data/models").listFiles(
+                (d, name) -> name.endsWith(".part") || name.endsWith(".swap"));
+        if (stale != null) {
+            for (File file : stale) {
+                file.delete();
+            }
+        }
+    }
+
+    private void copy(File from, File to) throws IOException {
+        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+            byte[] buffer = new byte[1024 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
         }
     }
 

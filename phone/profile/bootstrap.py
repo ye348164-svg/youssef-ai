@@ -79,6 +79,9 @@ def find_model() -> str:
         return ""
     if not names:
         return ""
+    # The importer always writes model.gguf, so that is the model he chose last.
+    if "model.gguf" in names:
+        return os.path.join(MODELS_DIR, "model.gguf")
     preferred = [name for name in names if "qwen2.5-3b" in name.lower()]
     return os.path.join(MODELS_DIR, (preferred or names)[0])
 
@@ -92,8 +95,7 @@ def main() -> int:
 
     model_path = find_model()
     engine = LocalEngine(
-        model_path,
-        name=os.path.basename(model_path) or "no model",
+        find_model,
         n_ctx=int(os.environ.get("PHONE_CTX", "1024")),
         n_threads=int(os.environ.get("PHONE_THREADS", "4")),
         max_tokens=int(os.environ.get("PHONE_MAX_TOKENS", "256")),
@@ -133,8 +135,13 @@ def main() -> int:
         stats = engine.last_stats or {}
         if stats.get("tokens_per_second"):
             state["tokens_per_second"] = round(float(stats["tokens_per_second"]), 2)
-        state["loaded"] = engine._session is not None
-        state["model_name"] = engine.name
+        current = engine.path()
+        state["model"] = os.path.basename(current) if current else ""
+        state["model_path"] = current
+        state["installed"] = bool(current)
+        state["loaded"] = engine._session is not None and bool(current)
+        state["model_name"] = engine.name or (os.path.basename(current) if current else "")
+        state["error"] = "" if current else "no .gguf model is installed in this app yet"
         return dict(state)
 
     app.router.add_api_route("/phone/status", phone_status, methods=["GET"], include_in_schema=False)

@@ -13,6 +13,7 @@ leave to: the transport is called in the same process that generated the token.
 
 import asyncio
 import json
+import os
 import queue
 import threading
 
@@ -24,10 +25,15 @@ import youssef_llama
 class LocalEngine:
     """One loaded model, shared by every request, loaded on first use."""
 
-    def __init__(self, model_path: str, name: str, n_ctx: int = 1024, n_threads: int = 4,
+    def __init__(self, resolve, n_ctx: int = 1024, n_threads: int = 4,
                  max_tokens: int = 256, temperature: float = 0.3):
-        self.model_path = model_path
-        self.name = name
+        # The model is resolved on every use, not at start: the app must open and
+        # explain itself on a phone that has no weights yet, and a model imported
+        # (or replaced) while the backend is running has to be picked up without
+        # restarting anything.
+        self._resolve = resolve
+        self.model_path = ""
+        self.name = ""
         self.n_ctx = n_ctx
         self.n_threads = n_threads
         self.max_tokens = max_tokens
@@ -37,12 +43,20 @@ class LocalEngine:
         self.last_stats = {}
         self.load_error = ""
 
+    def path(self) -> str:
+        return self._resolve() or ""
+
     def session(self):
+        path = self.path()
+        if not path:
+            raise FileNotFoundError("no .gguf model is installed in this app yet")
         with self._lock:
-            if self._session is None:
+            if self._session is None or self.model_path != path:
                 self._session = youssef_llama.Session(
-                    self.model_path, n_ctx=self.n_ctx, n_threads=self.n_threads
+                    path, n_ctx=self.n_ctx, n_threads=self.n_threads
                 )
+                self.model_path = path
+                self.name = os.path.basename(path)
             return self._session
 
     def describe(self) -> str:
