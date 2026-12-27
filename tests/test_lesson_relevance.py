@@ -67,8 +67,10 @@ def test_the_japan_question_carries_no_lesson_after_a_workspace_read_failure():
         ExecutionRequest(tool="workspace_read", args={"path": "missing-japan.txt"}, actor="test")
     )
     assert result.ok is False
+    # the lesson is identified by its source reference, not by the words of the
+    # sentence: the sentence is Arabic now, the reference is the stable fact
     captured = [item for item in lessons.list_lessons(limit=200)
-                if item["trigger"].startswith("workspace_read failed")]
+                if str(item["source_ref"]).startswith("tool:workspace_read:")]
     assert captured, "the failed read did not write a lesson at all"
     lesson_id = captured[0]["id"]
 
@@ -76,7 +78,7 @@ def test_the_japan_question_carries_no_lesson_after_a_workspace_read_failure():
     system = built["system"]
 
     assert prompt_assembly.LESSONS_HEADER not in system, "a lesson section reached a question about Japan"
-    assert "workspace_read failed" not in system
+    assert captured[0]["trigger"] not in system
     assert _lesson_lines(system) == []
     assert prompt_assembly.USER_HEADER not in system, "a memory section reached it as well"
 

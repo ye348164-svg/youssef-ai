@@ -14,7 +14,10 @@ from .base import (
     TIER_READ_ONLY,
 )
 from .calculator import CALCULATOR_TOOL
+from .dev_media import DEV_MEDIA_TOOLS
+from .memory_tools import MEMORY_TOOLS
 from .shell import SHELL_TOOL
+from .web import WEB_TOOL
 from .workspace import WORKSPACE_TOOLS
 
 
@@ -69,4 +72,9 @@ def build_default_registry() -> ToolRegistry:
     for tool in WORKSPACE_TOOLS:
         registry.register(tool)
     registry.register(SHELL_TOOL)
+    registry.register(WEB_TOOL)
+    for tool in MEMORY_TOOLS:
+        registry.register(tool)
+    for tool in DEV_MEDIA_TOOLS:
+        registry.register(tool)
     return registry

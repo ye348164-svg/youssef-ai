@@ -37,6 +37,7 @@ from .relevance import (
     SUBSTRING_WINDOW,
     content_tokens,
     coverage,
+    expand_tokens,
     match_expression,
     normalize,
     select,
@@ -133,9 +134,15 @@ def migrate() -> dict:
     return stats
 
 
+def _owner_id():
+    from .users import current_user_id
+
+    return current_user_id()
+
+
 def status() -> dict:
     with connect() as c:
-        total = c.execute("SELECT count(*) AS n FROM memories").fetchone()["n"]
+        total = c.execute("SELECT count(*) AS n FROM memories WHERE user_id IS ?", (_owner_id(),)).fetchone()["n"]
     return {"count": int(total), "fts": fts_available(), "engine": "fts5" if fts_available() else "substring"}
 
 
@@ -151,7 +158,7 @@ def find_duplicate(content: str, exclude_id: int | None = None) -> dict | None:
         return None
     with connect() as c:
         rows = c.execute(
-            "SELECT id, content, content_key FROM memories ORDER BY id DESC LIMIT ?", (DUPLICATE_WINDOW,)
+            "SELECT id, content, content_key FROM memories WHERE user_id IS ? ORDER BY id DESC LIMIT ?", (_owner_id(), DUPLICATE_WINDOW),
         ).fetchall()
     best = None
     for row in rows:
@@ -190,8 +197,8 @@ def add_memory(content: str, kind: str = "note", tags: str = "") -> dict:
     folded = normalize(clean)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO memories(content, kind, tags, content_key, search_text) VALUES (?, ?, ?, ?, ?)",
-            (clean, (kind or "note").strip() or "note", (tags or "").strip(), folded, folded),
+            "INSERT INTO memories(content, kind, tags, content_key, search_text, user_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (clean, (kind or "note").strip() or "note", (tags or "").strip(), folded, folded, _owner_id()),
         )
         new_id = cur.lastrowid
     return {"saved": True, "id": new_id, "duplicate_of": None}
@@ -204,7 +211,7 @@ def edit_memory(memory_id: int, content: str | None = None, kind: str | None = N
     same way a new duplicate is.
     """
     with connect() as c:
-        row = c.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
+        row = c.execute("SELECT * FROM memories WHERE id=? AND user_id IS ?", (memory_id, _owner_id())).fetchone()
     if row is None:
         return None
     fields = {}
@@ -241,7 +248,7 @@ def edit_memory(memory_id: int, content: str | None = None, kind: str | None = N
 
 def delete_memory(memory_id: int) -> bool:
     with connect() as c:
-        cur = c.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+        cur = c.execute("DELETE FROM memories WHERE id=? AND user_id IS ?", (memory_id, _owner_id()))
     return cur.rowcount > 0
 
 
@@ -256,7 +263,8 @@ def _row_to_result(row) -> dict:
     return item
 
 
-def search_memories(query: str, limit: int = 20) -> dict:
+def search_memories(query: str, limit: int = 20, kind: str | None = None,
+                    tag: str | None = None) -> dict:
     """Ranked search. Says which engine answered, so a caller is never misled."""
     text = (query or "").strip()
     cap = max(1, min(int(limit or 20), 200))
@@ -271,8 +279,12 @@ def search_memories(query: str, limit: int = 20) -> dict:
                         "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at,"
                         " bm25(memories_fts) AS score"
                         " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
-                        " WHERE memories_fts MATCH ? ORDER BY score LIMIT ?",
-                        (expression, cap),
+                        " WHERE memories_fts MATCH ?"
+                        " AND (? IS NULL OR m.kind = ?)"
+                        " AND m.user_id IS ?"
+                        " AND (? IS NULL OR instr(',' || replace(m.tags, ' ', '') || ',', ',' || ? || ',') > 0)"
+                        " ORDER BY score LIMIT ?",
+                        (expression, kind, kind, _owner_id(), tag, tag, cap),
                     ).fetchall()
                 results = [_row_to_result(row) for row in rows]
                 for row, item in zip(rows, results):
@@ -281,15 +293,21 @@ def search_memories(query: str, limit: int = 20) -> dict:
             except sqlite3.Error:
                 pass  # a broken index must not break the search
     # Fallback: the substring scan, newest first. Same rows, no ranking.
-    words = [word for word in normalize(text).split() if word]
+    from .relevance import synonyms_of
+
+    concepts = [synonyms_of(word) for word in normalize(text).split() if word]
     with connect() as c:
         rows = c.execute(
-            "SELECT id, content, kind, tags, created_at, updated_at FROM memories ORDER BY id DESC LIMIT 2000"
+            "SELECT id, content, kind, tags, created_at, updated_at FROM memories WHERE user_id IS ? ORDER BY id DESC LIMIT 2000", (_owner_id(),)
         ).fetchall()
     found = []
     for row in rows:
+        if kind and row["kind"] != kind:
+            continue
+        if tag and tag not in [t.strip() for t in (row["tags"] or "").split(",")]:
+            continue
         haystack = normalize(row["content"])
-        if all(word in haystack for word in words):
+        if all(any(word in haystack for word in concept) for concept in concepts):
             found.append(_row_to_result(row))
         if len(found) >= cap:
             break
@@ -299,7 +317,7 @@ def search_memories(query: str, limit: int = 20) -> dict:
 def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
     """Rows that share at least one content word with the query, and the engine that found them."""
     if fts_available():
-        expression = token_expression(tokens)
+        expression = token_expression(expand_tokens(tokens))
         if expression:
             try:
                 with connect() as c:
@@ -307,8 +325,8 @@ def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
                         "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at,"
                         " bm25(memories_fts) AS score"
                         " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
-                        " WHERE memories_fts MATCH ? ORDER BY score LIMIT ?",
-                        (expression, CANDIDATE_POOL),
+                        " WHERE memories_fts MATCH ? AND m.user_id IS ? ORDER BY score LIMIT ?",
+                        (expression, _owner_id(), CANDIDATE_POOL),
                     ).fetchall()
                 found = []
                 for row in rows:
@@ -321,8 +339,8 @@ def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
     # No index: the same question answered by a scan. Slower, not different.
     with connect() as c:
         rows = c.execute(
-            "SELECT id, content, kind, tags, created_at, updated_at FROM memories ORDER BY id DESC LIMIT ?",
-            (SUBSTRING_WINDOW,),
+            "SELECT id, content, kind, tags, created_at, updated_at FROM memories WHERE user_id IS ? ORDER BY id DESC LIMIT ?",
+            (_owner_id(), SUBSTRING_WINDOW),
         ).fetchall()
     found = []
     for row in rows:
@@ -388,13 +406,13 @@ def recent_memories(limit: int = 20, kind: str | None = None):
     with connect() as c:
         if kind:
             rows = c.execute(
-                "SELECT id, content, kind, tags, created_at, updated_at FROM memories WHERE kind=?"
+                "SELECT id, content, kind, tags, created_at, updated_at FROM memories WHERE kind=? AND user_id IS ?"
                 " ORDER BY id DESC LIMIT ?",
-                (kind, limit),
+                (kind, _owner_id(), limit),
             ).fetchall()
         else:
             rows = c.execute(
-                "SELECT id, content, kind, tags, created_at, updated_at FROM memories ORDER BY id DESC LIMIT ?",
-                (limit,),
+                "SELECT id, content, kind, tags, created_at, updated_at FROM memories WHERE user_id IS ? ORDER BY id DESC LIMIT ?",
+                (_owner_id(), limit),
             ).fetchall()
     return [dict(row) for row in rows]

@@ -142,6 +142,16 @@ Task states: `running` → `completed` | `failed` | `awaiting_approval` | `rejec
 | `workspace_read` | safe | Reads a UTF-8 text file inside the workspace. |
 | `workspace_write` | **confirm** | Writes a UTF-8 text file inside the workspace. Requires approval. |
 | `shell_run` | **confirm** | Runs a command inside the workspace with an allow-listed environment, capped output (64 KB per stream), a timeout, and its own process group. Requires approval, and the approval shows the exact command. This is not a jail: the command runs with the server's own permissions. |
+| `web_fetch` | **confirm** | Fetches one public http/https page the user linked and returns its readable text. Approval shows the exact URL. Private/loopback/link-local addresses, embedded credentials, non-standard ports and non-text content are refused; redirects are re-validated per hop; the connection is made to the validated address; no cookies, no ambient proxy. |
+| `memory_search` | safe | Ranked search over long-term memory (FTS5 with a substring fallback). |
+| `memory_save` | **confirm** | Stores one text in long-term memory. Approval shows the exact text; near-duplicates are reported, not stored twice. |
+
+`POST /api/agent/multi-run` queues a multi-agent goal whose sub-goals are
+separated by newlines or semicolons. Each sub-goal is a child task
+(`parent_id` set) run by its own agent through the same planner, tools and
+approval gate, in order; a child waiting for approval parks the parent and
+the remaining sub-goals wait. The parent task reports every child and an
+aggregated result.
 
 Every workspace path is resolved and checked against `WORKSPACE_DIR`. Absolute paths and `..` escapes are refused before any file operation.
 

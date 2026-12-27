@@ -18,11 +18,26 @@ CONTENT_LEAD_RE = re.compile(
     re.I,
 )
 MATH_RE = re.compile(r"[-+]?\d[\d\s+\-*/%().]*")
+URL_RE = re.compile(r"https?://[^\s\"'«»<>]+")
+MEMORY_SAVE_WORDS = ("افتكر", "احفظ في الذاكرة", "احفظ في ذاكرتك", "سجل في الذاكرة",
+                     "remember this", "save to memory", "memorize")
+MEMORY_SEARCH_WORDS = ("دور في الذاكرة", "ابحث في الذاكرة", "ابحث في ذاكرتك",
+                       "فاكر ايه عن", "فاكر إيه عن", "search memory", "recall")
 
 LIST_WORDS = ("اعرض", "قائمه", "قائمة", "الملفات", "list", "show files", "ls ")
 READ_WORDS = ("اقرا", "اقرأ", "read", "open file")
 WRITE_WORDS = ("اكتب", "احفظ", "انشئ", "أنشئ", "سجل", "write", "save", "create file")
 CALC_WORDS = ("احسب", "احسبلي", "كم", "calculate", "calc", "كم يساوي", "الناتج")
+SCAFFOLD_WORDS = ("اعمل مشروع", "أنشئ مشروع", "انشئ مشروع", "اعمل لعبة", "أنشئ لعبة",
+                  "انشئ لعبة", "اعمل تطبيق", "create project", "new project", "scaffold",
+                  "make a game", "create a game")
+TEST_WORDS = ("شغل الاختبارات", "شغّل الاختبارات", "run tests", "run the tests", "pytest")
+CODE_SEARCH_WORDS = ("دور في الكود", "ابحث في الكود", "search code", "grep")
+MEDIA_WORDS = ("افحص الملف", "معلومات الملف", "media info", "inspect file")
+CHART_WORDS = ("رسم بياني", "رسمًا بيانيًا", "chart")
+VIDEO_WORDS = ("اعمل فيديو", "أنشئ فيديو", "انشئ فيديو", "make a video", "create a video", "slideshow")
+DEVICE_WORDS = ("عندك تليفون", "عندك كمبيوتر", "الأجهزة المتاحة", "الاجهزة المتاحة",
+                "device status", "what devices")
 
 
 @dataclass
@@ -71,9 +86,140 @@ class BasicPlanner:
         lowered = text.lower()
         steps: list[PlanStep] = []
 
+        # A URL is a fetch, and it must be lifted out before the file rules
+        # run: "example.com" looks like a file name and "https:" looks like
+        # the colon that introduces write content.
+        url_match = URL_RE.search(text)
+        url = url_match.group(0).rstrip(".,;:!?؟") if url_match else None
+        if url:
+            steps.append(
+                PlanStep(
+                    index=0,
+                    action="tool",
+                    tool="web_fetch",
+                    args={"url": url},
+                    description=f"اجلب الصفحة {url} (محتاج موافقة)",
+                )
+            )
+            text = (text[: url_match.start()] + " " + text[url_match.end():]).strip()
+            lowered = text.lower()
+
+        # Memory: recall runs at once; saving waits for approval on the text.
+        if any(word in lowered for word in MEMORY_SEARCH_WORDS):
+            query = self._quoted(text) or self._after_colon(text) or text
+            steps.append(
+                PlanStep(
+                    index=0,
+                    action="tool",
+                    tool="memory_search",
+                    args={"query": query},
+                    description="ابحث في الذاكرة طويلة المدى",
+                )
+            )
+        elif any(word in lowered for word in MEMORY_SAVE_WORDS):
+            content = self._quoted(text) or self._after_colon(text)
+            if content is None and steps:
+                content = "{{prev}}"
+            if content is None:
+                steps.append(
+                    PlanStep(
+                        index=0,
+                        action="answer",
+                        description=(
+                            "النص المطلوب حفظه ناقص: اكتبه بعد نقطتين، "
+                            "مثال: افتكر: اجتماعنا يوم الأحد"
+                        ),
+                    )
+                )
+            else:
+                steps.append(
+                    PlanStep(
+                        index=0,
+                        action="tool",
+                        tool="memory_save",
+                        args={"content": content},
+                        description="احفظ في الذاكرة طويلة المدى (محتاج موافقة)",
+                    )
+                )
+
+        # Development and media: scaffold, tests, code search, media, charts.
+        # These run before the generic file rules, whose keywords they share.
+        dev_handled = False
+        if any(word in lowered for word in SCAFFOLD_WORDS):
+            template = ("canvas-game" if any(w in lowered for w in ("لعبة", "game"))
+                        else "web-app" if any(w in lowered for w in ("موقع", "ويب", "web"))
+                        else "python-app")
+            name = self._quoted(text)
+            if not name:
+                match = re.search(r"(?:مشروع|لعبة|تطبيق|project|game)\s+([A-Za-z0-9][A-Za-z0-9_-]*)", text)
+                name = match.group(1) if match else None
+            if name:
+                steps.append(PlanStep(index=0, action="tool", tool="project_scaffold",
+                                      args={"name": name, "template": template},
+                                      description=f"أنشئ مشروع {name} ({template}) (محتاج موافقة)"))
+                dev_handled = True
+            else:
+                steps.append(PlanStep(index=0, action="answer",
+                                      description="اسم المشروع ناقص: مثال: اعمل مشروع my-app"))
+                dev_handled = True
+
+        elif any(word in lowered for word in DEVICE_WORDS):
+            need = ("phone" if "تليفون" in lowered or "phone" in lowered
+                    else "computer" if "كمبيوتر" in lowered or "computer" in lowered else "")
+            steps.append(PlanStep(index=0, action="tool", tool="device_status",
+                                  args={"need": need},
+                                  description="افحص البيئة والأجهزة المتاحة فعليًا"))
+            dev_handled = True
+        elif any(word in lowered for word in VIDEO_WORDS):
+            images = re.findall(r"[\w\-\u0600-\u06FF]+\.(?:png|jpe?g|webp)", text, re.I)
+            if images:
+                steps.append(PlanStep(index=0, action="tool", tool="video_slideshow",
+                                      args={"images": ",".join(images), "output": "video.mp4"},
+                                      description="جمّع الصور في فيديو MP4 (محتاج موافقة)"))
+            else:
+                steps.append(PlanStep(index=0, action="answer",
+                                      description="صور الفيديو ناقصة: اذكر أسماء صور موجودة في مساحة العمل، مثال: اعمل فيديو من a.png و b.png"))
+            dev_handled = True
+        elif any(word in lowered for word in TEST_WORDS):
+            steps.append(PlanStep(index=0, action="tool", tool="code_test",
+                                  args={"path": "", "framework": "pytest"},
+                                  description="شغّل اختبارات المشروع (محتاج موافقة)"))
+            dev_handled = True
+        elif any(word in lowered for word in CODE_SEARCH_WORDS):
+            query = self._quoted(text) or self._after_colon(text)
+            if query:
+                steps.append(PlanStep(index=0, action="tool", tool="code_search",
+                                      args={"query": query},
+                                      description="ابحث في كود مساحة العمل"))
+            else:
+                steps.append(PlanStep(index=0, action="answer",
+                                      description="نص البحث ناقص: مثال: دور في الكود: def main"))
+            dev_handled = True
+        elif any(word in lowered for word in CHART_WORDS):
+            data = self._after_colon(text)
+            chart_path = self._filename(text) or "chart.svg"
+            if not chart_path.endswith(".svg"):
+                chart_path = "chart.svg"
+            if data:
+                steps.append(PlanStep(index=0, action="tool", tool="chart_svg",
+                                      args={"path": chart_path, "title": "رسم بياني", "data": data},
+                                      description="اعمل رسمًا بيانيًا SVG (محتاج موافقة)"))
+            else:
+                steps.append(PlanStep(index=0, action="answer",
+                                      description="بيانات الرسم ناقصة: مثال: اعمل رسم بياني chart.svg: أ:3,ب:5"))
+            dev_handled = True
+        elif any(word in lowered for word in MEDIA_WORDS):
+            media_file = self._filename(text)
+            if media_file:
+                steps.append(PlanStep(index=0, action="tool", tool="media_info",
+                                      args={"path": media_file},
+                                      description=f"افحص الملف {media_file}"))
+                dev_handled = True
+
+
         filename = self._filename(text)
 
-        if any(word in lowered for word in LIST_WORDS):
+        if not dev_handled and any(word in lowered for word in LIST_WORDS):
             steps.append(
                 PlanStep(
                     index=0,
@@ -84,7 +230,7 @@ class BasicPlanner:
                 )
             )
 
-        if filename and any(word in lowered for word in READ_WORDS):
+        if not dev_handled and filename and any(word in lowered for word in READ_WORDS):
             steps.append(
                 PlanStep(
                     index=0,
@@ -95,7 +241,7 @@ class BasicPlanner:
                 )
             )
 
-        if filename and any(word in lowered for word in WRITE_WORDS):
+        if not dev_handled and filename and any(word in lowered for word in WRITE_WORDS):
             # The content comes from the request itself: quoted, then after a
             # colon, then after the file name. A plan with no content never
             # becomes a write step, because an empty write changes the file.
@@ -145,8 +291,10 @@ class BasicPlanner:
                     index=0,
                     action="answer",
                     description=(
-                        "مفيش أداة مناسبة للطلب ده في Phase 2. الأدوات المتاحة: "
-                        "calculator, workspace_list, workspace_read, workspace_write."
+                        "مفيش أداة مناسبة للطلب ده. الأدوات المتاحة: "
+                        "calculator, workspace_list, workspace_read, workspace_write, "
+                        "web_fetch, memory_search, memory_save, shell_run, code_search, code_test, "
+                        "project_scaffold, media_info, chart_svg."
                     ),
                 )
             )

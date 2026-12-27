@@ -419,8 +419,28 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        web.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        web.setWebViewClient(new WebViewClient());
+        String lang = java.util.Locale.getDefault().getLanguage();
+        web.setLayoutDirection("ar".equals(lang)
+                ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        web.setWebViewClient(new WebViewClient() {
+            // The page holds JavaScript bridges (keys, voice). It must never
+            // navigate away from the loopback backend: an external link opens
+            // in the browser, where no bridge exists.
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view,
+                                                    android.webkit.WebResourceRequest request) {
+                android.net.Uri url = request.getUrl();
+                String host = url == null ? null : url.getHost();
+                if ("127.0.0.1".equals(host) || "localhost".equals(host)) return false;
+                try {
+                    startActivity(new android.content.Intent(
+                            android.content.Intent.ACTION_VIEW, url));
+                } catch (Exception ignored) {
+                    // No browser to hand it to: staying put is the safe outcome.
+                }
+                return true;
+            }
+        });
         root.addView(web, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 

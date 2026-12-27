@@ -17,7 +17,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config, lessons
+from .. import config, lessons, lessons_text
 from ..db import connect
 from ..services import audit
 
@@ -125,14 +125,16 @@ def create(
     preview no longer matches.
     """
     ensure_columns()
+    from ..users import current_user_id
+
     fingerprint = args_hash(tool, args)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO approvals(task_id, step_id, tool, args, args_hash, reason, status, preview, preview_hash, tier) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO approvals(task_id, step_id, tool, args, args_hash, reason, status, preview, preview_hash, tier, user_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id, step_id, tool, json.dumps(args or {}, ensure_ascii=False), fingerprint,
-                reason or "", PENDING, preview or "", preview_hash or "", tier or "",
+                reason or "", PENDING, preview or "", preview_hash or "", tier or "", current_user_id(),
             ),
         )
         approval_id = cur.lastrowid
@@ -170,10 +172,12 @@ def for_step(step_id):
 
 def list_all(status: str | None = None, limit: int = 50):
     ensure_columns()
-    query = "SELECT * FROM approvals"
-    params: list = []
+    from ..users import current_user_id
+
+    query = "SELECT * FROM approvals WHERE user_id IS ?"
+    params: list = [current_user_id()]
     if status:
-        query += " WHERE status=?"
+        query += " AND status=?"
         params.append(status)
     query += " ORDER BY id DESC LIMIT ?"
     params.append(max(1, min(int(limit), 500)))
@@ -243,9 +247,10 @@ def decide_once(approval_id, status: str, decided_by: str = "user", note: str = 
         # not a rule, until it repeats or the person confirms it.
         from ..services.secrets import redact
 
+        trigger, correct = lessons_text.approval_rejected(current["tool"])
         lessons.safe_capture(
-            f"a person rejected {current['tool']}",
-            "ask before proposing this call again; a person said no",
+            trigger,
+            correct,
             wrong=redact(note or "")[:200],
             source_kind="approval_rejected",
             source_ref=f"approval:{approval_id}",

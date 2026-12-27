@@ -29,7 +29,7 @@ from typing import Any
 
 from .. import config
 from ..agent import approvals as approvals_store
-from .. import lessons
+from .. import lessons, lessons_text
 from ..db import connect
 from ..services import audit
 from ..services.secrets import redact, redact_tree
@@ -54,6 +54,7 @@ class ExecutionRequest:
     task_id: int | None = None
     step_id: int | None = None
     actor: str = "api"
+    user_id: int | None = None
 
 
 @dataclass
@@ -223,9 +224,10 @@ def _capture_tool_failure(tool_name: str, args: dict, error: str, request: "Exec
     hint = f" ({description})" if description else ""
     # The error string is redacted before it is stored: a lesson is text that is
     # later put in front of the model, so it must not carry a token or a key.
+    trigger, correct = lessons_text.tool_failure(tool_name, redact(str(error)), hint)
     lessons.safe_capture(
-        f"{tool_name} failed: {redact(str(error))}",
-        f"before calling {tool_name} again, fix what the error names{hint}",
+        trigger,
+        correct,
         wrong=_args_summary(args),
         source_kind="tool_failure",
         source_ref=f"tool:{tool_name}:task:{request.task_id or '-'}:step:{request.step_id or '-'}",
@@ -260,7 +262,17 @@ class ToolExecutor:
         self.policy = policy or PolicyEngine(registry)
 
     # ------------------------------------------------------------------ public
+
+    @staticmethod
+    def _scope_user(request: ExecutionRequest) -> None:
+        from ..users import set_current_user
+        from .sandbox import set_workspace_user
+
+        set_workspace_user(request.user_id)
+        set_current_user(request.user_id)
+
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        self._scope_user(request)
         try:
             return self._execute(request)
         except Exception as exc:  # noqa: BLE001 - fail closed, never crash the caller
@@ -288,6 +300,7 @@ class ToolExecutor:
         shows, produced by the same code, so what a person reads before approving
         is what a dry run prints.
         """
+        self._scope_user(request)
         started = time.monotonic()
         tool_name = request.tool if isinstance(request.tool, str) else ""
         args = request.args if isinstance(request.args, dict) else {}
@@ -540,7 +553,11 @@ class ToolExecutor:
             and tool_name in _DEFAULT_TOOLS
         ):
             try:
-                isolated = run_isolated(tool_name, args, budget)
+                isolated = (
+                    run_isolated(tool_name, args, budget, user_id=request.user_id)
+                    if request.user_id is not None
+                    else run_isolated(tool_name, args, budget)
+                )
             except Exception as exc:  # noqa: BLE001 - the slot must come back
                 slot.release()
                 self._record(request, tool_name=tool_name, tier=tool.tier, args=args,

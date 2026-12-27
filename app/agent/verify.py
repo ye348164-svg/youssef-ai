@@ -22,6 +22,26 @@ def verify_result(tool: str, args: dict, output) -> tuple[bool, str]:
             return _verify_list(output)
         if tool == "calculator":
             return _verify_calculation(output)
+        if tool == "web_fetch":
+            return _verify_fetch(output)
+        if tool == "memory_search":
+            return _verify_memory_search(output)
+        if tool == "memory_save":
+            return _verify_memory_save(output)
+        if tool == "code_search":
+            return _verify_code_search(output)
+        if tool == "code_test":
+            return _verify_code_test(output)
+        if tool == "project_scaffold":
+            return _verify_scaffold(output)
+        if tool == "media_info":
+            return _verify_media_info(output)
+        if tool == "chart_svg":
+            return _verify_chart(args, output)
+        if tool == "video_slideshow":
+            return _verify_video(args, output)
+        if tool == "device_status":
+            return _verify_device_status(output)
     except Exception as exc:  # noqa: BLE001 - a failed check is a failed step, never a crash
         return False, f"the result could not be verified ({type(exc).__name__})"
     if output is None:
@@ -68,3 +88,89 @@ def _verify_calculation(output) -> tuple[bool, str]:
     if not isinstance(output, (int, float)):
         return False, "the calculator did not return a number"
     return True, "the calculator returned a number"
+
+
+def _verify_fetch(output) -> tuple[bool, str]:
+    if not isinstance(output, dict):
+        return False, "the fetch did not return a page"
+    status = output.get("status")
+    if not isinstance(status, int) or not 200 <= status < 400:
+        return False, "the fetch did not return a successful status"
+    if not isinstance(output.get("text"), str):
+        return False, "the fetch returned no readable text"
+    if not isinstance(output.get("url"), str) or not output["url"]:
+        return False, "the fetch did not name the page it read"
+    return True, "the page was fetched and its text extracted"
+
+
+def _verify_memory_search(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not isinstance(output.get("results"), list):
+        return False, "the memory search did not return a result list"
+    if output.get("count") != len(output["results"]):
+        return False, "the memory search count does not match its results"
+    return True, "the memory search returned a consistent result list"
+
+
+def _verify_memory_save(output) -> tuple[bool, str]:
+    if not isinstance(output, dict):
+        return False, "the memory save did not report an outcome"
+    if output.get("saved") is True and isinstance(output.get("id"), int):
+        return True, "the memory was stored"
+    if output.get("duplicate_of") is not None:
+        return True, "the memory already existed and was not stored twice"
+    return False, "the memory was not stored"
+
+
+def _verify_code_search(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not isinstance(output.get("matches"), list):
+        return False, "the code search did not return matches"
+    if output.get("count") != len(output["matches"]):
+        return False, "the code search count does not match its matches"
+    return True, "the code search returned consistent matches"
+
+
+def _verify_code_test(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not isinstance(output.get("exit_code"), int):
+        return False, "the test run did not report an exit code"
+    if output["exit_code"] != 0:
+        return False, f"the test suite failed with exit code {output['exit_code']}"
+    return True, "the test suite passed"
+
+
+def _verify_scaffold(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not output.get("files"):
+        return False, "the scaffold did not report files"
+    for relative in output["files"]:
+        if not Path(resolve_path(relative)).is_file():
+            return False, "a scaffolded file is not on disk"
+    return True, "every scaffolded file is on disk"
+
+
+def _verify_media_info(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not output.get("kind"):
+        return False, "the media inspection did not identify the file"
+    return True, "the file was identified from its bytes"
+
+
+def _verify_chart(args: dict, output) -> tuple[bool, str]:
+    path = args.get("path")
+    if not isinstance(path, str) or not Path(resolve_path(path)).is_file():
+        return False, "the chart file is not on disk"
+    if not isinstance(output, dict) or not output.get("points"):
+        return False, "the chart did not report its points"
+    return True, "the chart file is on disk"
+
+
+def _verify_video(args: dict, output) -> tuple[bool, str]:
+    path = args.get("output")
+    if not isinstance(path, str) or not Path(resolve_path(path)).is_file():
+        return False, "the video file is not on disk"
+    if Path(resolve_path(path)).stat().st_size == 0:
+        return False, "the video file is empty"
+    return True, "the video file is on disk"
+
+
+def _verify_device_status(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not output:
+        return False, "the environment probe returned nothing"
+    return True, "the environment was probed"

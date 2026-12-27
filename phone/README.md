@@ -132,10 +132,10 @@ tokens. Measured with Zill and a small plan grammar: the model emitted exactly
 {"tool": "workspace_write", "args": {"path": "notes.txt"}}
 ```
 
-and it parsed. **What is honest to say about this version:** the carrier exists and
-is proven, but nothing in the app *builds* a grammar from the tool registry yet, so
-a plan is **not** enforced unless a caller passes a grammar in the request body.
-The Ollama API has no grammar field, which is why the transport reads one explicitly
+and it parsed. The app now also *builds* the grammar from the tool registry
+(`app/agent/grammar.py`, merged in mission cycle 2) and carries it on every
+plan request and retry, probing which constraint each engine honours. The
+Ollama API has no grammar field, which is why the transport reads one explicitly
 instead of pretending a provider enforces it.
 
 ## Size, after trimming

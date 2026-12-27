@@ -129,11 +129,20 @@ def _ensure() -> None:
         migrate()
 
 
+def _owner_id():
+    from .users import current_user_id
+
+    return current_user_id()
+
+
 def migrate() -> dict:
     """Create the table and its index. Safe to run on every start."""
     stats = {"fts": False, "documents": 0, "error": ""}
     with connect() as c:
         c.executescript(SCHEMA)
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(lessons)")}
+        if "user_id" not in columns:
+            c.execute("ALTER TABLE lessons ADD COLUMN user_id INTEGER")
     try:
         with connect() as c:
             c.execute(FTS_TABLE)
@@ -146,7 +155,49 @@ def migrate() -> dict:
     except sqlite3.OperationalError as exc:  # a build without FTS5 is not a crash
         stats["error"] = str(exc)
         _FTS_STATE["available"] = False
+    stats["arabic"] = migrate_english_text()
     _ENSURED["done"] = True
+    return stats
+
+
+def migrate_english_text() -> dict:
+    """Rewrite the lessons this codebase stored in English, before it spoke Arabic.
+
+    Only the templates app/lessons_text.py owns are matched, and matching is
+    anchored, so a lesson a person wrote by hand, and a tool's own error string,
+    are left exactly as stored. The fingerprint is recomputed with the new text
+    so the next identical failure still lands on this row instead of creating a
+    second one, and search_text is rebuilt so the full-text index matches the
+    Arabic sentence.
+
+    Idempotent: a row that has been rewritten no longer matches a template, so a
+    second start finds nothing to do.
+    """
+    from .lessons_text import arabize
+
+    stats = {"checked": 0, "rewritten": 0, "skipped": 0}
+    with connect() as c:
+        rows = c.execute("SELECT id, trigger, wrong, correct FROM lessons").fetchall()
+    for row in rows:
+        stats["checked"] += 1
+        new_trigger, new_correct = arabize(row["trigger"], row["correct"])
+        if new_trigger is None and new_correct is None:
+            continue
+        trigger = _one_line(new_trigger or row["trigger"])
+        correct = _one_line(new_correct or row["correct"])
+        try:
+            with connect() as c:
+                c.execute(
+                    "UPDATE lessons SET trigger=?, correct=?, fingerprint=?, search_text=?, "
+                    "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (trigger, correct, fingerprint(trigger, row["wrong"]),
+                     _search_text(trigger, row["wrong"], correct), row["id"]),
+                )
+            stats["rewritten"] += 1
+        except sqlite3.IntegrityError:
+            # Another row already carries that fingerprint: leave this one as it
+            # is rather than lose a lesson to a merge.
+            stats["skipped"] += 1
     return stats
 
 
@@ -268,7 +319,7 @@ def capture(
         )
         return {"created": False, "id": None, "reason": "self-caused"}
 
-    fp = fingerprint(trigger, wrong)
+    fp = fingerprint(trigger, wrong) + f":{ _owner_id() or 0}"
     search_text = _search_text(trigger, wrong, correct)
     promotion: tuple[int, str] | None = None
     with connect() as c:
@@ -302,8 +353,8 @@ def capture(
             confidence = CONFIDENCE_CONFIRMED if confirmed else CONFIDENCE_BASE
             cur = c.execute(
                 "INSERT INTO lessons(fingerprint, trigger, wrong, correct, source_kind, source_ref, "
-                "confidence, seen_count, status, confirmed_by_user, search_text) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+                "confidence, seen_count, status, confirmed_by_user, search_text, user_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
                 (
                     fp,
                     trigger,
@@ -315,6 +366,7 @@ def capture(
                     HINT,
                     1 if confirmed else 0,
                     search_text,
+                    _owner_id(),
                 ),
             )
             lesson_id = cur.lastrowid
@@ -377,8 +429,8 @@ def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
                     rows = c.execute(
                         "SELECT l.*, bm25(lessons_fts) AS score FROM lessons_fts "
                         "JOIN lessons l ON l.id = lessons_fts.rowid "
-                        "WHERE lessons_fts MATCH ? AND l.status <> ? ORDER BY score LIMIT 20",
-                        (expression, RETIRED),
+                        "WHERE lessons_fts MATCH ? AND l.status <> ? AND l.user_id IS ? ORDER BY score LIMIT 20",
+                        (expression, RETIRED, _owner_id()),
                     ).fetchall()
                 found = []
                 for row in rows:
@@ -392,8 +444,8 @@ def _candidates(tokens: list[str]) -> tuple[list[dict], str]:
     # No index: the same question answered by a scan. Slower, not different.
     with connect() as c:
         rows = c.execute(
-            "SELECT * FROM lessons WHERE status <> ? ORDER BY id DESC LIMIT ?",
-            (RETIRED, SUBSTRING_WINDOW),
+            "SELECT * FROM lessons WHERE status <> ? AND user_id IS ? ORDER BY id DESC LIMIT ?",
+            (RETIRED, _owner_id(), SUBSTRING_WINDOW),
         ).fetchall()
     found = []
     for row in rows:
@@ -509,17 +561,17 @@ def list_lessons(status: str | None = None, limit: int = 50) -> list[dict]:
     with connect() as c:
         if status:
             rows = c.execute(
-                "SELECT * FROM lessons WHERE status=? ORDER BY id DESC LIMIT ?", (status, cap)
+                "SELECT * FROM lessons WHERE status=? AND user_id IS ? ORDER BY id DESC LIMIT ?", (status, _owner_id(), cap)
             ).fetchall()
         else:
-            rows = c.execute("SELECT * FROM lessons ORDER BY id DESC LIMIT ?", (cap,)).fetchall()
+            rows = c.execute("SELECT * FROM lessons WHERE user_id IS ? ORDER BY id DESC LIMIT ?", (_owner_id(), cap)).fetchall()
     return [_row(row) for row in rows]
 
 
 def get(lesson_id: int) -> dict | None:
     _ensure()
     with connect() as c:
-        row = c.execute("SELECT * FROM lessons WHERE id=?", (lesson_id,)).fetchone()
+        row = c.execute("SELECT * FROM lessons WHERE id=? AND user_id IS ?", (lesson_id, _owner_id())).fetchone()
     return _row(row) if row else None
 
 
@@ -527,7 +579,7 @@ def forget(lesson_id: int) -> bool:
     """Delete a lesson for good. It stops appearing in the prompt immediately."""
     _ensure()
     with connect() as c:
-        cur = c.execute("DELETE FROM lessons WHERE id=?", (lesson_id,))
+        cur = c.execute("DELETE FROM lessons WHERE id=? AND user_id IS ?", (lesson_id, _owner_id()))
     return cur.rowcount > 0
 
 
@@ -535,7 +587,7 @@ def confirm(lesson_id: int) -> dict | None:
     """The user says this lesson is right: it becomes a rule, with the reason stored."""
     _ensure()
     with connect() as c:
-        row = c.execute("SELECT * FROM lessons WHERE id=?", (lesson_id,)).fetchone()
+        row = c.execute("SELECT * FROM lessons WHERE id=? AND user_id IS ?", (lesson_id, _owner_id())).fetchone()
         if row is None:
             return None
         c.execute("UPDATE lessons SET confirmed_by_user=1 WHERE id=?", (lesson_id,))
@@ -554,7 +606,7 @@ def retire(lesson_id: int, reason: str = "this lesson made things worse") -> dic
     _ensure()
     note = _one_line(reason) or "retired"
     with connect() as c:
-        row = c.execute("SELECT * FROM lessons WHERE id=?", (lesson_id,)).fetchone()
+        row = c.execute("SELECT * FROM lessons WHERE id=? AND user_id IS ?", (lesson_id, _owner_id())).fetchone()
         if row is None:
             return None
         c.execute(
@@ -576,7 +628,7 @@ def retire(lesson_id: int, reason: str = "this lesson made things worse") -> dic
 def status() -> dict:
     _ensure()
     with connect() as c:
-        rows = c.execute("SELECT status, count(*) AS n FROM lessons GROUP BY status").fetchall()
+        rows = c.execute("SELECT status, count(*) AS n FROM lessons WHERE user_id IS ? GROUP BY status", (_owner_id(),)).fetchall()
     counts = {row["status"]: int(row["n"]) for row in rows}
     return {
         "count": sum(counts.values()),

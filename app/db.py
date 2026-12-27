@@ -150,6 +150,40 @@ CREATE TABLE IF NOT EXISTS stream_events (
     UNIQUE(conversation_id, seq)
 );
 CREATE INDEX IF NOT EXISTS stream_events_conversation ON stream_events(conversation_id, seq);
+-- Project management: a named body of work; agent tasks link to it through
+-- tasks.project_id, milestones track its checkpoints.
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS milestones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    due TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+);
 -- One row per reply that was streamed, so a reply cut off by a disconnect or a
 -- crash is marked partial instead of looking finished.
 CREATE TABLE IF NOT EXISTS stream_replies (
@@ -296,6 +330,18 @@ def init_db():
         # The queue keeps the step limit the request asked for, so a task that is
         # planned later, by the worker, is planned under the same ceiling.
         _ensure_column(c, "tasks", "max_steps", "max_steps INTEGER")
+        # Multi-agent: a child task points at its parent, and the parent is
+        # marked kind='multi' so the worker advances it through the
+        # coordinator instead of the single-task planner.
+        _ensure_column(c, "tasks", "parent_id", "parent_id INTEGER")
+        _ensure_column(c, "tasks", "project_id", "project_id INTEGER")
+        # Multi-user isolation: NULL is the local single owner; a public
+        # server stamps every row with its user and filters by it.
+        _ensure_column(c, "conversations", "summary", "summary TEXT NOT NULL DEFAULT ''")
+        _ensure_column(c, "conversations", "summary_up_to", "summary_up_to INTEGER NOT NULL DEFAULT 0")
+        for _table in ("tasks", "memories", "projects", "conversations", "approvals", "tool_jobs"):
+            _ensure_column(c, _table, "user_id", "user_id INTEGER")
+        _ensure_column(c, "tasks", "kind", "kind TEXT NOT NULL DEFAULT 'single'")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")

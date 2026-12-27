@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -8,7 +8,7 @@ from pathlib import Path
 from . import streams
 from .db import init_db, connect
 from .memory import add_memory, delete_memory, edit_memory, recent_memories, retrieve_memories, search_memories
-from . import base_layer, lessons, prompt_assembly, user_context
+from . import base_layer, lessons, lessons_text, prompt_assembly, user_context
 from .memory import status as memory_status
 from . import config, keys, llm, provider_settings, providers
 from .llm import chat_with_provider
@@ -47,7 +47,23 @@ async def lifespan(_app: FastAPI):
         await WORKER.stop()
 
 
-app = FastAPI(title="YOUSSEF AI", version="0.1.0", lifespan=lifespan)
+async def _set_user_context(request: Request):
+    """Resolve the account (public mode) into the request context.
+
+    Local single-owner mode has no account: the user is None and every
+    owner-scoped query matches the local owner's NULL rows, as before.
+    """
+    from .tools.sandbox import set_workspace_user
+    from .users import set_current_user, user_from_request
+
+    user = user_from_request(request)
+    set_current_user(user["id"] if user else None)
+    set_workspace_user(user["id"] if user else None)
+    return user
+
+
+app = FastAPI(title="YOUSSEF AI", version="0.2.0", lifespan=lifespan,
+              dependencies=[Depends(_set_user_context)])
 # No authentication yet: refuse anything that did not arrive on loopback.
 app.add_middleware(LoopbackOnlyMiddleware)
 app.add_middleware(PairingAuthMiddleware)
@@ -84,6 +100,12 @@ CORRECTION_MARKERS = (
 )
 
 
+def _current_user_id():
+    from .users import current_user_id
+
+    return current_user_id()
+
+
 def _looks_like_correction(text: str) -> bool:
     low = (text or "").lower()
     return any(marker in low for marker in CORRECTION_MARKERS)
@@ -95,9 +117,10 @@ def _capture_correction(message: str, history_messages: list[dict], conversation
         (str(m.get("content") or "") for m in reversed(history_messages) if m.get("role") == "assistant"),
         "",
     )
+    trigger, correct = lessons_text.user_correction(message[:200])
     lessons.safe_capture(
-        f"the user corrected the agent: {message[:120]}",
-        f"follow the user's correction: {message[:200]}",
+        trigger[:200],
+        correct,
         wrong=previous[:200],
         source_kind="user_correction",
         source_ref=f"conversation:{conversation_id}",
@@ -127,10 +150,56 @@ def home():
 @app.get("/api/health")
 def health():
     """A liveness answer. A key is reported by whether it exists, never by value."""
+    from . import config as _config
+
+    if _config.AUTH_MODE == "public":
+        return {"status": "ok", "app": "YOUSSEF AI"}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
     return {"status": "ok", "app": "YOUSSEF AI", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured}
+
+class UserInput(BaseModel):
+    username: str = Field(min_length=3, max_length=40)
+    password: str = Field(min_length=8, max_length=200)
+
+
+@app.post("/api/users/register")
+def users_register(body: UserInput):
+    from . import users as users_store
+
+    try:
+        return users_store.register(body.username, body.password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/users/login")
+def users_login(body: UserInput):
+    from . import users as users_store
+
+    result = users_store.login(body.username, body.password)
+    if result is None:
+        raise HTTPException(401, "اسم المستخدم أو كلمة المرور غلط")
+    return result
+
+
+@app.post("/api/users/logout")
+def users_logout(request: Request):
+    from . import users as users_store
+
+    return {"logged_out": users_store.logout(users_store.token_from_request(request))}
+
+
+@app.get("/api/users/me")
+def users_me(request: Request):
+    from . import users as users_store
+
+    user = users_store.user_from_request(request)
+    if user is None:
+        raise HTTPException(401, "login required")
+    return user
+
 
 @app.get("/pair")
 def pair(request: Request, t: str = "", device: str = ""):
@@ -250,8 +319,10 @@ def conversations():
             " COALESCE(MAX(m.created_at), c.created_at) AS last_at,"
             " COALESCE(MAX(m.id), 0) AS last_message_id"
             " FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id"
+            " WHERE c.user_id IS ?"
             " GROUP BY c.id, c.title, c.created_at"
-            " ORDER BY last_message_id DESC, c.id DESC LIMIT 30"
+            " ORDER BY last_message_id DESC, c.id DESC LIMIT 30",
+            (_current_user_id(),),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -260,6 +331,11 @@ def get_conversation(conversation_id: int):
     # The provider travels with a saved reply: a conversation reloaded tomorrow
     # must say which engine answered, not only a reply that is still on screen.
     with connect() as c:
+        owner = c.execute(
+            "SELECT user_id FROM conversations WHERE id=?", (conversation_id,)
+        ).fetchone()
+        if owner is None or owner["user_id"] != _current_user_id():
+            raise HTTPException(404, "المحادثة غير موجودة")
         rows = c.execute(
             "SELECT role, content, provider, model, created_at FROM messages "
             "WHERE conversation_id=? ORDER BY id",
@@ -269,14 +345,26 @@ def get_conversation(conversation_id: int):
 
 @app.post("/api/chat")
 async def send_chat(body: ChatInput):
+    import time as _time
+
+    _started = _time.monotonic()
     message = body.message.strip()
     if not message:
         raise HTTPException(400, "اكتب رسالة أولاً.")
     with connect() as c:
         cid = body.conversation_id
         if cid is None:
-            cur = c.execute("INSERT INTO conversations(title) VALUES (?)", (message[:45],))
+            cur = c.execute(
+                "INSERT INTO conversations(title, user_id) VALUES (?, ?)",
+                (message[:45], _current_user_id()),
+            )
             cid = cur.lastrowid
+        else:
+            owner = c.execute(
+                "SELECT user_id FROM conversations WHERE id=?", (cid,)
+            ).fetchone()
+            if owner is None or owner["user_id"] != _current_user_id():
+                raise HTTPException(404, "المحادثة غير موجودة")
         history = c.execute("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 12", (cid,)).fetchall()
         c.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, 'user', ?)", (cid, message))
     history_messages = [{"role": r["role"], "content": r["content"]} for r in reversed(history)]
@@ -287,7 +375,11 @@ async def send_chat(body: ChatInput):
     # Lessons are advice only; the permission gate never reads them.
     # The system prompt travels as the head of the message list, exactly as it
     # does on the streaming path, so the provider layer sends one system prompt.
-    assembled = prompt_assembly.assemble(message, history_messages)
+    from .conversation_summary import summary_for
+
+    assembled = prompt_assembly.assemble(
+        message, history_messages, summary=summary_for(cid)
+    )
     prompt_messages = [{"role": "system", "content": assembled["system"]}, *assembled["messages"]]
     try:
         result = await chat(prompt_messages)
@@ -318,6 +410,7 @@ async def send_chat(body: ChatInput):
         "fell_back": result.fell_back,
         "notice": result.notice or "",
         "prompt_report": assembled["report"],
+        "latency_ms": int((_time.monotonic() - _started) * 1000),
     }
 
 class ProviderKeyInput(BaseModel):
@@ -365,6 +458,8 @@ def get_provider_settings():
 
 @app.put("/api/settings/providers")
 def put_provider_settings(body: ProviderChoiceInput):
+    if _current_user_id() is not None:
+        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
     """Remember the choice and the model names. Neither is a secret."""
     try:
         state = provider_settings.update(choice_name=body.choice, models=body.models)
@@ -378,6 +473,8 @@ def put_provider_settings(body: ProviderChoiceInput):
 
 @app.post("/api/settings/keys")
 def put_provider_key(body: ProviderKeyInput):
+    if _current_user_id() is not None:
+        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
     """Keep one key. The response says it was stored; it never repeats it."""
     try:
         described = keys.set_key(body.provider, body.key)
@@ -389,6 +486,8 @@ def put_provider_key(body: ProviderKeyInput):
 
 @app.post("/api/settings/keys/bulk")
 def put_provider_keys(body: ProviderKeysInput):
+    if _current_user_id() is not None:
+        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
     """Keep several keys at once. One bad paste does not discard the others."""
     result = keys.set_many(body.keys)
     providers.clear_health_cache()
@@ -397,6 +496,8 @@ def put_provider_keys(body: ProviderKeysInput):
 
 @app.delete("/api/settings/keys/{provider}")
 def delete_provider_key(provider: str):
+    if _current_user_id() is not None:
+        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
     described = keys.clear_key(provider)
     providers.clear_health_cache()
     return {"deleted": True, **described}
@@ -404,6 +505,8 @@ def delete_provider_key(provider: str):
 
 @app.post("/api/settings/providers/test")
 def test_provider(body: ProviderTestInput):
+    if _current_user_id() is not None:
+        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
     """Try a key without saving it, and say in Arabic what happened.
 
     This is what the "اختبر" button calls: the user pastes a key, the app asks
@@ -525,9 +628,9 @@ def list_memories():
 
 
 @app.get("/api/memories/search")
-def find_memories(q: str = "", limit: int = 20):
+def find_memories(q: str = "", limit: int = 20, kind: str | None = None, tag: str | None = None):
     """Ranked search over every memory, not only the newest hundred."""
-    found = search_memories(q, limit=limit)
+    found = search_memories(q, limit=limit, kind=kind, tag=tag)
     return {"query": q, "engine": found["engine"], "count": found["count"], "results": found["results"]}
 
 
@@ -598,6 +701,7 @@ def _with_state(task: dict | None):
 class AgentRunInput(BaseModel):
     goal: str = Field(min_length=1, max_length=4000)
     max_steps: int | None = Field(default=None, ge=1, le=50)
+    project_id: int | None = None
 
 
 class ToolRunInput(BaseModel):
@@ -622,7 +726,7 @@ def dry_run_tool(tool_name: str, body: ToolRunInput):
     anything: it is the same preview the approval gate shows, produced by the
     same code path.
     """
-    result = TOOL_EXECUTOR.preview(ExecutionRequest(tool=tool_name, args=body.args, actor="api:dry-run"))
+    result = TOOL_EXECUTOR.preview(ExecutionRequest(tool=tool_name, args=body.args, actor="api:dry-run", user_id=_current_user_id()))
     if not result.get("ok"):
         status = 404 if str(result.get("error") or "").startswith("unknown tool") else 400
         raise HTTPException(status, result.get("error") or "فشل معاينة الأداة")
@@ -654,7 +758,7 @@ def tool_audit(
 
 @app.post("/api/tools/{tool_name}/run")
 def run_tool(tool_name: str, body: ToolRunInput):
-    result = TOOL_EXECUTOR.execute(ExecutionRequest(tool=tool_name, args=body.args, actor="api"))
+    result = TOOL_EXECUTOR.execute(ExecutionRequest(tool=tool_name, args=body.args, actor="api", user_id=_current_user_id()))
     if result.decision == REQUIRE_APPROVAL and result.approval is not None:
         return JSONResponse(
             status_code=409,
@@ -680,7 +784,7 @@ def list_approvals(status: str | None = None, limit: int = 50):
 def approve(approval_id: int, body: ApprovalDecision | None = None):
     body = body or ApprovalDecision()
     approval = approvals_store.get(approval_id)
-    if approval is None:
+    if approval is None or approval.get("user_id") != _current_user_id():
         raise HTTPException(404, "الموافقة غير موجودة")
     if approval["status"] != "pending":
         raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
@@ -736,7 +840,7 @@ def get_tool_job(job_id: int):
 def reject(approval_id: int, body: ApprovalDecision | None = None):
     body = body or ApprovalDecision()
     approval = approvals_store.get(approval_id)
-    if approval is None:
+    if approval is None or approval.get("user_id") != _current_user_id():
         raise HTTPException(404, "الموافقة غير موجودة")
     if approval["status"] != "pending":
         raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
@@ -763,9 +867,179 @@ def agent_run(body: AgentRunInput):
     request, so the request cannot time out on work it does not own.
     """
     try:
-        return _with_state(ORCHESTRATOR.enqueue(body.goal, body.max_steps))
+        return _with_state(ORCHESTRATOR.enqueue(body.goal, body.max_steps, project_id=body.project_id))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+@app.post("/api/agent/multi-run")
+def agent_multi_run(body: AgentRunInput):
+    """Queue a multi-agent goal: sub-goals separated by newlines/semicolons.
+
+    Each sub-goal becomes a child task run by its own agent through the same
+    planner, tools and approval gate; the parent task reports every child.
+    Nothing runs inside this request.
+    """
+    from .agent.multi import enqueue_multi
+
+    try:
+        return _with_state(enqueue_multi(ORCHESTRATOR, body.goal, body.max_steps, project_id=body.project_id))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+# ------------------------------------------------------------- projects
+class ProjectInput(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+
+
+class ProjectEdit(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    status: str | None = None
+
+
+class MilestoneInput(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    due: str = Field(default="", max_length=40)
+
+
+class MilestoneEdit(BaseModel):
+    status: str
+
+
+@app.get("/api/voice/status")
+def voice_status():
+    from . import voice
+
+    return voice.status()
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(file: UploadFile = File(...), language: str = "ar"):
+    from . import voice
+
+    audio = await file.read()
+    try:
+        return voice.transcribe(audio, file.filename or "voice.webm",
+                                file.content_type or "audio/webm", language)
+    except voice.VoiceUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+class SpeakInput(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    voice: str = Field(default="", max_length=40)
+
+
+@app.post("/api/voice/speak")
+def voice_speak(body: SpeakInput):
+    from fastapi.responses import Response
+
+    from . import voice
+
+    try:
+        audio, media_type = voice.speak(body.text, body.voice)
+    except voice.VoiceUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return Response(content=audio, media_type=media_type)
+
+
+@app.get("/api/devices/status")
+def devices_status():
+    from .devices import environment_status
+
+    return environment_status()
+
+
+@app.get("/api/devices/check")
+def devices_check(need: str = ""):
+    from .devices import check_need
+
+    return check_need(need)
+
+
+@app.get("/api/projects")
+def projects_list(status: str | None = None):
+    from . import projects as projects_store
+
+    items = projects_store.list_projects(status=status)
+    return {"count": len(items), "projects": items}
+
+
+@app.post("/api/projects")
+def projects_create(body: ProjectInput):
+    from . import projects as projects_store
+
+    try:
+        return projects_store.create_project(body.name, body.description)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/projects/{project_id}")
+def projects_get(project_id: int):
+    from . import projects as projects_store
+
+    project = projects_store.get_project(project_id)
+    if project is None:
+        raise HTTPException(404, "المشروع غير موجود")
+    return project
+
+
+@app.patch("/api/projects/{project_id}")
+def projects_update(project_id: int, body: ProjectEdit):
+    from . import projects as projects_store
+
+    try:
+        project = projects_store.update_project(
+            project_id, name=body.name, description=body.description, status=body.status
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if project is None:
+        raise HTTPException(404, "المشروع غير موجود")
+    return project
+
+
+@app.delete("/api/projects/{project_id}")
+def projects_delete(project_id: int):
+    from . import projects as projects_store
+
+    if not projects_store.delete_project(project_id):
+        raise HTTPException(404, "المشروع غير موجود")
+    return {"deleted": True, "project_id": project_id}
+
+
+@app.post("/api/projects/{project_id}/milestones")
+def milestones_create(project_id: int, body: MilestoneInput):
+    from . import projects as projects_store
+
+    try:
+        milestone = projects_store.add_milestone(project_id, body.title, body.due)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if milestone is None:
+        raise HTTPException(404, "المشروع غير موجود")
+    return milestone
+
+
+@app.patch("/api/projects/{project_id}/milestones/{milestone_id}")
+def milestones_update(project_id: int, milestone_id: int, body: MilestoneEdit):
+    from . import projects as projects_store
+
+    try:
+        milestone = projects_store.set_milestone_status(project_id, milestone_id, body.status)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if milestone is None:
+        raise HTTPException(404, "المعلم غير موجود")
+    return milestone
 
 
 @app.get("/api/agent/tasks")
@@ -774,12 +1048,16 @@ def agent_tasks(limit: int = 20):
     return {"count": len(tasks), "tasks": tasks}
 
 
+def _owned_task(task_id: int):
+    task = ORCHESTRATOR.get_task(task_id)
+    if task is None or task.get("user_id") != _current_user_id():
+        raise HTTPException(404, "المهمة غير موجودة")
+    return task
+
+
 @app.get("/api/agent/tasks/{task_id}")
 def agent_task(task_id: int):
-    task = ORCHESTRATOR.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "المهمة غير موجودة")
-    return _with_state(task)
+    return _with_state(_owned_task(task_id))
 
 
 @app.get("/api/worker/status")
@@ -795,9 +1073,7 @@ def agent_resume(task_id: int):
     Nothing is advanced inside this request: the task goes back to the queue and
     the worker picks it up, which is the same path every other run takes.
     """
-    task = ORCHESTRATOR.get_task(task_id)
-    if task is None:
-        raise HTTPException(404, "المهمة غير موجودة")
+    task = _owned_task(task_id)
     if task["status"] not in ("running", "awaiting_approval"):
         raise HTTPException(409, f"حالة المهمة {task['status']} ومش ممكن تكمل")
     try:
@@ -815,6 +1091,7 @@ class CancelInput(BaseModel):
 def agent_cancel(task_id: int, body: CancelInput | None = None):
     """Stop a task. Its steps and its unspent approvals stop with it."""
     body = body or CancelInput()
+    _owned_task(task_id)
     try:
         task = ORCHESTRATOR.cancel(task_id, actor="api", reason=body.reason)
     except TaskStateError as exc:
@@ -832,6 +1109,7 @@ def agent_retry(task_id: int):
     tool runs inside this request, so a retry that takes a minute cannot time
     the request out.
     """
+    _owned_task(task_id)
     try:
         task = ORCHESTRATOR.enqueue_retry(task_id, actor="api")
     except LookupError:

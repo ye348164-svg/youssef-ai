@@ -122,6 +122,62 @@ CANDIDATE_POOL = 40
 SUBSTRING_WINDOW = 500
 
 
+# --------------------------------------------------------------- synonyms
+# The same concept, said the Egyptian way, the MSA way, or in English.
+# Retrieval counts a concept once: a query about a "car" is covered by a
+# memory about a "عربية", and the coverage floor still measures concepts,
+# not spellings, so the gate is not weakened by the expansion.
+SYNONYM_GROUPS = (
+    ("سياره", "عربيه", "car"),
+    ("هاتف", "موبايل", "تليفون", "phone", "mobile"),
+    ("اجتماع", "ميتنج", "meeting"),
+    ("بريد", "ايميل", "email", "mail"),
+    ("باسورد", "password"),
+    ("بيت", "منزل", "home", "house"),
+    ("شغل", "عمل", "work", "job"),
+    ("فلوس", "مال", "money"),
+    ("سعر", "تمن", "ثمن", "price", "cost"),
+    ("بكره", "غدا", "tomorrow"),
+    ("النهارده", "اليوم", "today"),
+    ("عنوان", "address"),
+    ("ملف", "file"),
+    ("صوره", "photo", "picture", "image"),
+    ("فيديو", "video"),
+    ("دكتور", "طبيب", "doctor"),
+    ("مدرسه", "school"),
+    ("جامعه", "university", "college"),
+    ("صاحب", "صديق", "friend"),
+    ("عيله", "اسره", "family"),
+    ("اكل", "طعام", "food"),
+    ("سفر", "رحله", "travel", "trip"),
+    ("كتاب", "book"),
+    ("كمبيوتر", "حاسوب", "لابتوب", "computer", "laptop"),
+    ("اسم", "name"),
+)
+_SYNONYMS: dict[str, frozenset] = {}
+for _group in SYNONYM_GROUPS:
+    _folded = frozenset(normalize(word) for word in _group)
+    for _word in _folded:
+        _SYNONYMS[_word] = _folded
+
+
+def synonyms_of(token: str) -> frozenset:
+    """Every spelling of this concept, including the token itself."""
+    return _SYNONYMS.get(token, frozenset({token}))
+
+
+def expand_tokens(tokens: list[str]) -> list[str]:
+    """The tokens plus their synonyms, once each, originals first."""
+    seen: set[str] = set()
+    expanded: list[str] = []
+    for token in tokens:
+        for word in (token, *sorted(synonyms_of(token))):
+            if word not in seen:
+                seen.add(word)
+                expanded.append(word)
+    return expanded
+
+
 # ---------------------------------------------------------------- the query
 def content_tokens(text: str) -> list[str]:
     """The words of a query that say what it is about, in order, once each.
@@ -148,6 +204,7 @@ def match_expression(text: str) -> str:
     decides what the prompt carries.
     """
     tokens = [word for word in words(text) if len(word) > 1][:MAX_CONTENT_TOKENS]
+    tokens = expand_tokens(tokens)[:MAX_CONTENT_TOKENS * 3]
     return " OR ".join('"' + token.replace('"', '""') + '"' for token in tokens)
 
 
@@ -157,13 +214,20 @@ def token_expression(tokens: list[str]) -> str:
 
 
 # ---------------------------------------------------------------- the gate
+def _bare(word: str) -> str:
+    """The word without the Arabic definite article: العربية -> عربيه."""
+    return word[2:] if word.startswith("ال") and len(word) > 4 else word
+
+
 def contains(token: str, pool: set[str]) -> bool:
     """Whether a row contains this word, allowing a plural or a verb ending."""
-    if token in pool:
+    bare_pool = {_bare(word) for word in pool}
+    token = _bare(token)
+    if token in pool or token in bare_pool:
         return True
     if len(token) < PREFIX_FROM:
         return False
-    return any(word.startswith(token) for word in pool)
+    return any(word.startswith(token) for word in bare_pool)
 
 
 def matched(tokens: list[str], content: str) -> int:
@@ -171,7 +235,10 @@ def matched(tokens: list[str], content: str) -> int:
     if not tokens:
         return 0
     pool = set(words(content))
-    return sum(1 for token in tokens if contains(token, pool))
+    return sum(
+        1 for token in tokens
+        if any(contains(word, pool) for word in synonyms_of(token))
+    )
 
 
 def coverage(tokens: list[str], content: str) -> float:

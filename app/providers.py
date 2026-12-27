@@ -297,11 +297,11 @@ def _transport(name: str):
 
 
 def _client(name: str, timeout: httpx.Timeout) -> httpx.Client:
-    return httpx.Client(timeout=timeout, transport=_transport(name))
+    return httpx.Client(timeout=timeout, transport=_transport(name), trust_env=False)
 
 
 def _async_client(name: str, timeout: httpx.Timeout) -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=timeout, transport=_transport(name))
+    return httpx.AsyncClient(timeout=timeout, transport=_transport(name), trust_env=False)
 
 
 # --------------------------------------------------------------------- health
@@ -509,6 +509,208 @@ def health(name: str, *, timeout: float | None = None, use_cache: bool = True) -
     return {**value, "cached": False, "cache_age_ms": 0.0}
 
 
+# ------------------------------------------------------- constrained decoding
+# A plan request can carry a decoding constraint: a GBNF grammar (llama.cpp's
+# field, and what Ollama passes through to llama.cpp) or a JSON schema in
+# `format` (what Ollama documents). Which one an engine honours cannot be read
+# off its name: an engine that ignores an unknown field looks exactly like one
+# that obeys it, because both answer 200. So each mechanism is probed with a
+# reply only that mechanism can produce, and the answer is remembered. A
+# constraint that is not honoured is never sent as if it were: the status says
+# which mechanism is in force, and why.
+GRAMMAR_MECHANISM = "grammar"
+SCHEMA_MECHANISM = "json_schema"
+JSON_MECHANISM = "json"
+UNKNOWN_MECHANISM = "unknown"
+
+# The probe answers. A model asked for "one short word" writes "Hello!"; the only
+# way to get exactly this text back is for the engine to have applied the
+# constraint that admits nothing else.
+GRAMMAR_PROBE_GRAMMAR = 'root ::= "GRAMMAR-OK"'
+GRAMMAR_PROBE_REPLY = "GRAMMAR-OK"
+SCHEMA_PROBE_REPLY = "SCHEMA-OK"
+SCHEMA_PROBE_SCHEMA = {
+    "type": "object",
+    "properties": {"reply": {"enum": [SCHEMA_PROBE_REPLY]}},
+    "required": ["reply"],
+    "additionalProperties": False,
+}
+PROBE_MESSAGE = "Reply with one short word."
+
+
+def _constraint_key(name: str) -> str:
+    return f"constraint:{name}"
+
+
+def _constraint(mechanism: str, enforced: bool | None, reason: str, **extra) -> dict:
+    return {
+        "mechanism": mechanism,
+        "enforced": enforced,
+        "reason": reason,
+        "checked_at": extra.get("checked_at"),
+        "model": model_for(OLLAMA),
+        "base_url": config.OLLAMA_BASE_URL,
+        "cached": bool(extra.get("cached", False)),
+        "cache_age_ms": extra.get("cache_age_ms", 0.0),
+    }
+
+
+def _probe_chat(body: dict, timeout: float) -> str:
+    """One short non-streaming chat call, used only by the capability probes."""
+    with httpx.Client(
+        timeout=httpx.Timeout(timeout, connect=min(timeout, 2.0)), transport=TRANSPORT
+    ) as client:
+        response = client.post(f"{config.OLLAMA_BASE_URL}/api/chat", json=body)
+        response.raise_for_status()
+        data = response.json()
+    return str((data.get("message") or {}).get("content") or "")
+
+
+def _probe_body() -> dict:
+    return {
+        "model": config.OLLAMA_MODEL,
+        "messages": [{"role": "user", "content": PROBE_MESSAGE}],
+        "stream": False,
+        "options": {"temperature": 0, "num_predict": 16},
+    }
+
+
+def _probe_grammar(timeout: float) -> tuple[bool, str]:
+    body = {**_probe_body(), "grammar": GRAMMAR_PROBE_GRAMMAR}
+    try:
+        content = _probe_chat(body, timeout)
+    except httpx.HTTPStatusError as exc:
+        return False, f"the engine refused a grammar request (HTTP {exc.response.status_code})"
+    except httpx.HTTPError as exc:
+        return False, f"the engine could not be probed for grammar support ({type(exc).__name__})"
+    except (KeyError, ValueError, TypeError):
+        return False, "the engine answered the grammar probe with something that is not a chat answer"
+    if content.strip() == GRAMMAR_PROBE_REPLY:
+        return True, "the engine answered the grammar probe with the only text that grammar allows"
+    return False, "the engine ignored the grammar field: its answer was not the constrained text"
+
+
+def _probe_schema(timeout: float) -> tuple[bool, str]:
+    body = {**_probe_body(), "format": SCHEMA_PROBE_SCHEMA}
+    try:
+        content = _probe_chat(body, timeout)
+    except httpx.HTTPStatusError as exc:
+        return False, f"the engine refused a JSON-schema request (HTTP {exc.response.status_code})"
+    except httpx.HTTPError as exc:
+        return False, f"the engine could not be probed for schema support ({type(exc).__name__})"
+    except (KeyError, ValueError, TypeError):
+        return False, "the engine answered the schema probe with something that is not a chat answer"
+    try:
+        answer = json.loads(content)
+    except ValueError:
+        return False, "the engine ignored the JSON schema in format: its answer was not JSON"
+    if isinstance(answer, dict) and answer.get("reply") == SCHEMA_PROBE_REPLY:
+        return True, "the engine answered the schema probe with the only object that schema allows"
+    return False, "the engine ignored the JSON schema in format: its answer did not match it"
+
+
+def _probe_constraint(name: str, timeout: float) -> dict:
+    """Ask the engine, once, which constraint it honours."""
+    honoured, grammar_reason = _probe_grammar(timeout)
+    if honoured:
+        return _constraint(GRAMMAR_MECHANISM, True, grammar_reason, checked_at=_now())
+    honoured, schema_reason = _probe_schema(timeout)
+    if honoured:
+        return _constraint(SCHEMA_MECHANISM, True, schema_reason, checked_at=_now())
+    return _constraint(
+        JSON_MECHANISM,
+        False,
+        f"{grammar_reason}; {schema_reason}. The request keeps JSON mode.",
+        checked_at=_now(),
+    )
+
+
+def _constraint_read(name: str) -> dict | None:
+    remembered = _cache_read(
+        _constraint_key(name),
+        max(config.CONSTRAINT_PROBE_TTL_SECONDS, config.PROVIDER_HEALTH_TTL_SECONDS),
+    )
+    if remembered is None:
+        return None
+    value, age_ms = remembered
+    if not isinstance(value, dict) or value.get("model") != model_for(OLLAMA):
+        return None
+    if value.get("base_url") != config.OLLAMA_BASE_URL:
+        return None
+    # A verified capability holds for the long window; an engine that ignored
+    # both mechanisms is asked again soon, because the engine may have been
+    # started or upgraded in between.
+    limit = config.CONSTRAINT_PROBE_TTL_SECONDS if value.get("enforced") else config.PROVIDER_HEALTH_TTL_SECONDS
+    if age_ms >= limit * 1000:
+        return None
+    return {**value, "cached": True, "cache_age_ms": round(age_ms, 1)}
+
+
+def constraint_state(*, name: str = OLLAMA, timeout: float | None = None,
+                     use_cache: bool = True, probe: bool = True) -> dict:
+    """Which decoding constraint this engine will honour, and how that was decided.
+
+    ``probe=False`` answers from what is already known and never contacts the
+    engine, which is what a status page needs. ``mechanism`` is one of
+    ``grammar``, ``json_schema``, ``json`` (no constraint, JSON mode only) or
+    ``unknown`` (not probed yet). ``enforced`` is true only when the engine has
+    been shown to apply the constraint, so nothing downstream can mistake a
+    dropped constraint for an applied one.
+    """
+    mode = (config.CONSTRAINED_DECODING or "auto").strip().lower()
+    if mode == "json":
+        return _constraint(JSON_MECHANISM, False, "CONSTRAINED_DECODING=json: the constraint was turned off")
+    if mode == "grammar":
+        return _constraint(GRAMMAR_MECHANISM, False, "CONSTRAINED_DECODING=grammar: the engine is trusted to honour it")
+    if mode == "schema":
+        return _constraint(SCHEMA_MECHANISM, False, "CONSTRAINED_DECODING=schema: the engine is trusted to honour it")
+    if not is_configured(name):
+        return _constraint(JSON_MECHANISM, False, "the engine is not configured, so nothing was probed")
+    if use_cache:
+        remembered = _constraint_read(name)
+        if remembered is not None:
+            return remembered
+    if not probe:
+        return _constraint(UNKNOWN_MECHANISM, None, "not probed yet: the first plan asks the engine")
+    seconds = timeout if timeout is not None else config.CONSTRAINT_PROBE_TIMEOUT_SECONDS
+    value = _probe_constraint(name, seconds)
+    _cache_write(_constraint_key(name), value)
+    return {**value, "cached": False, "cache_age_ms": 0.0}
+
+
+def decoding_constraint(*, grammar: str | None = None, schema: dict | None = None,
+                        timeout: float | None = None) -> dict:
+    """The fields to add to a plan request, and the state they came from.
+
+    ``fields`` is merged into the request body: ``{"grammar": ...}`` when the
+    engine honours a grammar, ``{"format": <schema>}`` when it honours a schema,
+    and ``{"format": "json"}`` when it honours neither. The returned state is the
+    one the status page reports, so a constraint that was dropped is visible
+    instead of silent.
+    """
+    if not grammar:
+        return {
+            **_constraint(JSON_MECHANISM, False, "no grammar was generated for this request"),
+            "fields": {"format": "json"},
+        }
+    state = constraint_state(timeout=timeout)
+    mechanism = state["mechanism"]
+    if mechanism == GRAMMAR_MECHANISM:
+        return {**state, "fields": {"grammar": grammar}}
+    if mechanism == SCHEMA_MECHANISM and schema:
+        return {**state, "fields": {"format": schema}}
+    reason = state["reason"]
+    if mechanism == SCHEMA_MECHANISM and not schema:
+        reason = "the engine takes a JSON schema, but none was generated for this request"
+    return {
+        **state,
+        "mechanism": JSON_MECHANISM,
+        "enforced": False,
+        "reason": reason,
+        "fields": {"format": "json"},
+    }
+
+
 # ------------------------------------------------------------------ last answer
 _last_lock = threading.Lock()
 _last: dict | None = None
@@ -551,6 +753,18 @@ def last_answer() -> dict | None:
         return dict(_last) if _last else None
 
 
+def _constraint_for_status(name: str) -> dict:
+    """The constraint state as the status page reports it: remembered, never probed."""
+    if name != OLLAMA:
+        return {
+            "mechanism": "not_applicable",
+            "enforced": None,
+            "reason": "planning runs on the local engine only",
+            "checked_at": None,
+        }
+    return constraint_state(use_cache=True, probe=False)
+
+
 def status_snapshot(*, timeout: float | None = None) -> dict:
     """The real state of every provider, for the interface and for a health check.
 
@@ -584,6 +798,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
                 "models": state.get("models") or [],
                 "checked_at": state.get("checked_at"),
                 "cached": state.get("cached", False),
+                "constraint": _constraint_for_status(name),
             }
         )
     active = chain()
@@ -620,6 +835,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
         "serving": {"provider": serving["name"], "model": serving["model"]} if serving else None,
         "fallback_active": bool(serving and answering and serving["name"] != answering),
         "providers": providers,
+        "planner_constraint": _constraint_for_status(OLLAMA),
         "last_answer": last_answer(),
         "health_ttl_seconds": config.PROVIDER_HEALTH_TTL_SECONDS,
         "notice": "" if active else notice_for_chain(),

@@ -51,6 +51,12 @@ RETRYABLE = (FAILED, REJECTED, CANCELED)
 OPEN_STATUSES = (QUEUED, RUNNING, AWAITING)
 
 
+def _current_user():
+    from ..users import current_user_id
+
+    return current_user_id()
+
+
 class TaskStateError(ValueError):
     """The task is not in a state where this action is allowed."""
 
@@ -76,7 +82,8 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ tasks
     def run(self, goal: str, max_steps: int | None = None, retry_of: int | None = None,
-            attempt: int | None = None) -> dict:
+            attempt: int | None = None, parent_id: int | None = None,
+            project_id: int | None = None) -> dict:
         text = (goal or "").strip()
         if not text:
             raise ValueError("goal is empty")
@@ -89,9 +96,9 @@ class Orchestrator:
             reason = f"the planner could not produce a valid plan ({type(exc).__name__})"
             with connect() as c:
                 cur = c.execute(
-                    "INSERT INTO tasks(goal, status, plan, error, retry_of, attempt) "
-                    "VALUES (?, ?, '[]', ?, ?, ?)",
-                    (text, FAILED, reason, retry_of, int(attempt or 1)),
+                    "INSERT INTO tasks(goal, status, plan, error, retry_of, attempt, parent_id, project_id, user_id) "
+                    "VALUES (?, ?, '[]', ?, ?, ?, ?, ?, ?)",
+                    (text, FAILED, reason, retry_of, int(attempt or 1), parent_id, project_id, _current_user()),
                 )
                 task_id = cur.lastrowid
             audit.record(
@@ -105,13 +112,16 @@ class Orchestrator:
             return self.get_task(task_id)
         with connect() as c:
             cur = c.execute(
-                "INSERT INTO tasks(goal, status, plan, retry_of, attempt) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, parent_id, project_id, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     text,
                     RUNNING,
                     json.dumps([s.to_dict() for s in steps], ensure_ascii=False),
                     retry_of,
                     int(attempt or 1),
+                    parent_id,
+                    project_id,
+                    _current_user(),
                 ),
             )
             task_id = cur.lastrowid
@@ -131,7 +141,7 @@ class Orchestrator:
         return self._advance(task_id)
 
     def enqueue(self, goal: str, max_steps: int | None = None, retry_of: int | None = None,
-                attempt: int | None = None) -> dict:
+                attempt: int | None = None, project_id: int | None = None) -> dict:
         """Write the task as queued and return at once.
 
         Nothing is planned and nothing runs here: the request that asks for the
@@ -142,12 +152,25 @@ class Orchestrator:
         text = (goal or "").strip()
         if not text:
             raise ValueError("goal is empty")
+        if project_id is not None:
+            from ..projects import project_exists
+
+            if not project_exists(project_id):
+                raise ValueError(f"project {project_id} does not exist")
+        user_id = _current_user()
+        if user_id is not None:
+            from ..users import tasks_today
+
+            if tasks_today(user_id) >= config.USER_DAILY_TASK_LIMIT:
+                raise ValueError(
+                    f"daily task limit reached ({config.USER_DAILY_TASK_LIMIT}); try tomorrow"
+                )
         limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS), config.AGENT_MAX_STEPS))
         with connect() as c:
             cur = c.execute(
-                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, max_steps) "
-                "VALUES (?, ?, '[]', ?, ?, ?)",
-                (text, QUEUED, retry_of, int(attempt or 1), limit),
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, max_steps, project_id, user_id) "
+                "VALUES (?, ?, '[]', ?, ?, ?, ?, ?)",
+                (text, QUEUED, retry_of, int(attempt or 1), limit, project_id, user_id),
             )
             task_id = cur.lastrowid
         audit.record(
@@ -159,6 +182,20 @@ class Orchestrator:
             detail=f"queued with a ceiling of {limit} step(s)",
         )
         return self.get_task(task_id)
+
+    def _wake_parent(self, task):
+        """A finished child hands its multi parent back to the queue."""
+        if not task or not task.get("parent_id"):
+            return task
+        if task["status"] in (QUEUED, RUNNING):
+            return task
+        with connect() as c:
+            c.execute(
+                "UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND kind='multi' AND status IN ('awaiting_approval','running')",
+                (QUEUED, task["parent_id"]),
+            )
+        return task
 
     def claim(self, task_id: int) -> bool:
         """Take a queued task into running, atomically. One worker wins."""
@@ -178,17 +215,26 @@ class Orchestrator:
         task = self.get_task(task_id)
         if task is None:
             return None
+        from ..tools.sandbox import set_workspace_user
+        from ..users import set_current_user
+
+        set_current_user(task.get("user_id"))
+        set_workspace_user(task.get("user_id"))
         if task["status"] == QUEUED:
             if not self.claim(task_id):
                 return None
             task = self.get_task(task_id)
         if task["status"] not in (RUNNING, AWAITING):
             return task
+        if task.get("kind") == "multi":
+            from .multi import advance_multi
+
+            return advance_multi(self, task)
         if not task["steps"]:
             task = self._plan_into(task_id, task)
         if task["status"] not in (RUNNING, AWAITING):
-            return task
-        return self._advance(task_id)
+            return self._wake_parent(task)
+        return self._wake_parent(self._advance(task_id))
 
     def _plan_into(self, task_id: int, task: dict) -> dict:
         """Plan a task that is already in the queue, and store its steps once.
@@ -357,7 +403,8 @@ class Orchestrator:
         if original["status"] not in RETRYABLE:
             raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
         attempt = int(original.get("attempt") or 1) + 1
-        fresh = self.enqueue(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt)
+        fresh = self.enqueue(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt,
+                             project_id=original.get("project_id"))
         audit.record(
             "task.retry",
             actor=actor,
@@ -438,20 +485,39 @@ class Orchestrator:
         task["approvals"] = [
             approval for approval in approvals_store.list_all(limit=500) if approval["task_id"] == task_id
         ]
+        if task.get("kind") == "multi":
+            with connect() as c:
+                rows = c.execute(
+                    "SELECT id, goal, status, result, error FROM tasks "
+                    "WHERE parent_id=? ORDER BY id",
+                    (task_id,),
+                ).fetchall()
+            task["children"] = [dict(row) for row in rows]
+            child_ids = {row["id"] for row in rows}
+            task["approvals"] += [
+                approval for approval in approvals_store.list_all(limit=500)
+                if approval["task_id"] in child_ids
+            ]
         return task
 
     def list_tasks(self, limit: int = 20) -> list[dict]:
         with connect() as c:
             rows = c.execute(
-                "SELECT id, goal, status, result, error, created_at, updated_at, retry_of, attempt "
-                "FROM tasks ORDER BY id DESC LIMIT ?",
-                (max(1, min(int(limit), 200)),),
+                "SELECT id, goal, status, result, error, created_at, updated_at, retry_of, attempt, parent_id, kind, project_id, user_id "
+                "FROM tasks WHERE user_id IS ? ORDER BY id DESC LIMIT ?",
+                (_current_user(), max(1, min(int(limit), 200))),
             ).fetchall()
         return [dict(row) for row in rows]
 
     # -------------------------------------------------------------- internals
     def _advance(self, task_id: int):
         task = self.get_task(task_id)
+        if task is not None:
+            from ..tools.sandbox import set_workspace_user
+            from ..users import set_current_user
+
+            set_current_user(task.get("user_id"))
+            set_workspace_user(task.get("user_id"))
         if task is None:
             return None
         if task["status"] not in (RUNNING, AWAITING):
@@ -537,6 +603,7 @@ class Orchestrator:
                     task_id=task_id,
                     step_id=step["id"],
                     actor="agent",
+                    user_id=task.get("user_id"),
                 )
             )
 
@@ -717,9 +784,12 @@ class Orchestrator:
             # said, and that it failed. Capture only; it changes no decision.
             from ..services.secrets import redact
 
+            from .. import lessons_text
+
+            trigger, correct = lessons_text.task_error(redact(str(error)))
             lessons.safe_capture(
-                f"the task failed: {redact(str(error))}",
-                "do not repeat the same steps; the failure above names what stopped it",
+                trigger,
+                correct,
                 wrong="",
                 source_kind="task_error",
                 source_ref=f"task:{task_id}",

@@ -27,16 +27,17 @@ from . import base_layer, lessons, user_context
 
 # Per-section caps, in characters.
 CAPS = {
-    "base": 1200,
+    "base": 1700,
     "user_context": 800,
     "lessons": 600,
+    "summary": 900,
     "history": 4000,
     "message": 2000,
 }
 # The system prompt (base + user context + lessons) as a whole.
-TOTAL_SYSTEM_CAP = 2600
+TOTAL_SYSTEM_CAP = 4200
 
-ORDER = ("base", "user_context", "lessons", "conversation")
+ORDER = ("base", "user_context", "lessons", "summary", "conversation")
 
 USER_HEADER = "[[SECTION:user-context]]"
 LESSONS_HEADER = "[[SECTION:lessons|advisory-only]]"
@@ -55,6 +56,7 @@ def assemble(
     caps: dict | None = None,
     with_context: bool = True,
     with_lessons: bool = True,
+    summary: str | None = None,
 ) -> dict:
     """Build the system prompt and the message list for one turn.
 
@@ -131,11 +133,24 @@ def assemble(
                          "dropped": 0, "items": 0, "ids": [], "considered": 0, "kept": 0,
                          "min_coverage": None})
 
+    summary_text = ""
+    if summary:
+        header = ("[[SECTION:conversation-summary|sourced-facts]]\n"
+                  "حقائق قالها المستخدم في أول المحادثة، بنصها ورقم رسالتها مصدرها. "
+                  "دي حقائق موثقة مش استنتاجات؛ لو تعارضت مع كلامه الجديد فالجديد هو الصح:")
+        summary_text, summary_cut = _cut(header + "\n" + str(summary), limits["summary"])
+        sections.append({"name": "summary", "chars": len(summary_text),
+                         "cap": limits["summary"], "dropped": 1 if summary_cut else 0})
+    else:
+        sections.append({"name": "summary", "chars": 0, "cap": limits["summary"], "dropped": 0})
+
     parts = [base_text]
     if context["text"]:
         parts.append(USER_HEADER + "\n" + context["text"])
     if lesson_block["text"]:
         parts.append(lesson_block["text"])
+    if summary_text:
+        parts.append(summary_text)
     system = "\n\n".join(parts)
     system_cut = False
     if len(system) > TOTAL_SYSTEM_CAP:

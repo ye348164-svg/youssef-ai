@@ -152,6 +152,23 @@ MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
 # A pending approval older than this is treated as expired.
 APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
 
+# --- Constrained decoding ----------------------------------------------------
+# A plan is JSON, and a small model gets JSON wrong often enough that the cost is
+# a second generation. Instead of parsing and retrying, the request carries a
+# constraint built from the tool registry, so the invalid token is never sampled.
+# How that is done depends on what the engine actually honours:
+#   auto   - probe the engine once and use the strongest mechanism it accepts
+#   grammar - send a GBNF grammar and trust the engine (llama.cpp's own field)
+#   schema  - send a JSON schema in `format` (what Ollama documents)
+#   json    - send neither, keep JSON mode, and say so in the status
+CONSTRAINED_DECODING = os.getenv("CONSTRAINED_DECODING", "auto").strip().lower()
+# A capability probe is one short generation, so its answer is kept: support for
+# a request field changes when the engine is upgraded, not between two requests.
+CONSTRAINT_PROBE_TTL_SECONDS = max(0, _int_env("CONSTRAINT_PROBE_TTL_SECONDS", 3600))
+# A probe must answer quickly; it is a capability check, not a plan.
+CONSTRAINT_PROBE_TIMEOUT_SECONDS = max(1, _int_env("CONSTRAINT_PROBE_TIMEOUT_SECONDS", 30))
+
+
 # --- Streaming and background execution -------------------------------------
 # A pause between streamed tokens, in milliseconds. It is 0 in normal use; it
 # exists so a stream can be watched, and interrupted, in a live demo or a test.
@@ -205,3 +222,18 @@ PROVIDER_READ_TIMEOUT_SECONDS = max(1, _int_env("PROVIDER_READ_TIMEOUT_SECONDS",
 # One transient failure may be retried; a malformed request never is.
 PROVIDER_MAX_ATTEMPTS = max(1, min(_int_env("PROVIDER_MAX_ATTEMPTS", 2), 5))
 PROVIDER_RETRY_BACKOFF_MS = max(0, _int_env("PROVIDER_RETRY_BACKOFF_MS", 200))
+
+# --- Public multi-user server mode -------------------------------------------
+# AUTH_MODE=public: anyone may register; every person's data is isolated by
+# user_id and the workspace is per-user. Registration can be closed by the
+# operator, and each user has a daily task ceiling so one account cannot
+# spend the whole free server.
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "1").strip() not in {"0", "false", "no"}
+USER_DAILY_TASK_LIMIT = max(1, _int_env("USER_DAILY_TASK_LIMIT", 100))
+# Voice providers (optional; absent means voice is honestly unavailable).
+VOICE_PROVIDER = os.getenv("VOICE_PROVIDER", "").strip().lower()
+VOICE_BASE_URL = os.getenv("VOICE_BASE_URL", "").rstrip("/")
+VOICE_API_KEY = os.getenv("VOICE_API_KEY", "")
+STT_MODEL = os.getenv("STT_MODEL", "whisper-1")
+TTS_MODEL = os.getenv("TTS_MODEL", "tts-1")
+TTS_VOICE = os.getenv("TTS_VOICE", "alloy")

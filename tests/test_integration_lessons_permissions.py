@@ -134,7 +134,7 @@ def test_a_failure_inside_the_isolated_run_writes_a_lesson(workspace_dir):
     assert len(found) == before + 1
     newest = max(found, key=lambda item: item["id"])
     assert newest["source_kind"] == "tool_failure"
-    assert "workspace_write failed" in newest["trigger"]
+    assert newest["trigger"].startswith("فشل نداء أداة workspace_write")
     assert blocker.name in newest["wrong"]
 
 

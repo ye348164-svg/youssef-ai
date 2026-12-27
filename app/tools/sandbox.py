@@ -13,6 +13,7 @@ allowlist, never the server's own environment. Nothing the application holds -
 provider keys, session secrets, an audit key - is inherited by a child process.
 """
 
+import contextvars
 import os
 from pathlib import Path
 
@@ -26,10 +27,27 @@ SAFE_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 DEFAULT_MAX_OUTPUT_BYTES = 64_000
 
 
+_WORKSPACE_USER: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "youssef_workspace_user", default=None
+)
+
+
+def set_workspace_user(user_id: int | None):
+    """Scope every workspace tool to one user's folder (public mode)."""
+    return _WORKSPACE_USER.set(user_id)
+
+
+def workspace_user() -> int | None:
+    return _WORKSPACE_USER.get()
+
+
 def workspace_root() -> Path:
     root = Path(config.WORKSPACE_DIR)
     if not root.is_absolute():
         root = Path(__file__).resolve().parents[2] / root
+    user_id = _WORKSPACE_USER.get()
+    if user_id is not None:
+        root = root / "users" / str(int(user_id))
     root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
 

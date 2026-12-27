@@ -228,10 +228,21 @@ def open_turn(conversation_id: int | None, message: str) -> tuple[int, list[dict
     """Store the user's message and build the message list the model sees."""
     text = (message or "").strip()
     with connect() as c:
+        from .users import current_user_id
+
         cid = conversation_id
         if cid is None:
-            cur = c.execute("INSERT INTO conversations(title) VALUES (?)", (text[:45],))
+            cur = c.execute(
+                "INSERT INTO conversations(title, user_id) VALUES (?, ?)",
+                (text[:45], current_user_id()),
+            )
             cid = cur.lastrowid
+        else:
+            owner = c.execute(
+                "SELECT user_id FROM conversations WHERE id=?", (cid,)
+            ).fetchone()
+            if owner is None or owner["user_id"] != current_user_id():
+                raise StreamError("المحادثة غير موجودة")
         history = c.execute(
             "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 12",
             (cid,),
@@ -245,7 +256,9 @@ def open_turn(conversation_id: int | None, message: str) -> tuple[int, list[dict
     # context, then lessons, then the conversation. The system message travels at
     # the head of the list, and the provider layer uses it as the one system
     # prompt instead of adding a second one.
-    assembled = prompt_assembly.assemble(text, messages)
+    from .conversation_summary import summary_for
+
+    assembled = prompt_assembly.assemble(text, messages, summary=summary_for(cid))
     messages = [{"role": "system", "content": assembled["system"]}, *assembled["messages"]]
     return int(cid), messages
 
@@ -309,6 +322,10 @@ async def stream_reply(
         )
     )
     delay = config.STREAM_TOKEN_DELAY_MS / 1000.0 if delay_seconds is None else delay_seconds
+    import time as _time
+
+    _started = _time.monotonic()
+    _first_token_ms = None
     cid, messages = open_turn(conversation_id, message)
 
     # A client that reconnects with a cursor gets what it missed before anything
@@ -340,6 +357,8 @@ async def stream_reply(
             if await _disconnected(is_disconnected):
                 _cut_off(cid, reply_id, sent, "the client disconnected")
                 return
+            if _first_token_ms is None:
+                _first_token_ms = int((_time.monotonic() - _started) * 1000)
             raw += chunk
             piece, sent, replace = _next_piece(raw, sent)
             if piece is None:
@@ -437,6 +456,8 @@ async def stream_reply(
                 "provider": answered["provider"],
                 "model": answered["model"],
                 "notice": answered.get("notice") or "",
+                "latency_ms": int((_time.monotonic() - _started) * 1000),
+                "first_token_ms": _first_token_ms,
             },
         )
     except StreamError as exc:

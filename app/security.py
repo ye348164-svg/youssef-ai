@@ -109,8 +109,12 @@ def lan_serving() -> bool:
     steps aside. If the token is missing the answer is no, which is the same
     answer as before this function existed.
     """
-    from . import auth
+    from . import auth, config
 
+    if config.AUTH_MODE == "public":
+        # Public multi-user mode: account sessions are the gate (below),
+        # so the loopback guard steps aside exactly as in LAN mode.
+        return True
     try:
         return auth.lan_mode() and auth.token_configured()
     except Exception:  # noqa: BLE001 - an unreadable setting is not permission
@@ -150,7 +154,13 @@ def origin_is_allowed(request, require_loopback: bool = True) -> bool:
     host = (request.headers.get("host") or "").lower()
     if parsed.netloc.lower() != host:
         return False
-    return parsed.scheme == request.url.scheme
+    if parsed.scheme == request.url.scheme:
+        return True
+    # Behind a TLS-terminating proxy (the usual free-server shape) the
+    # browser speaks https while uvicorn sees http; same host is enough.
+    from . import config
+
+    return config.AUTH_MODE == "public" and parsed.scheme == "https"
 
 
 class RedactResponsesMiddleware(BaseHTTPMiddleware):
@@ -213,17 +223,19 @@ class RedactResponsesMiddleware(BaseHTTPMiddleware):
 
 
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
-    # A liveness answer that names no user, no key and no data. It is exempt for
-    # the same reason PairingAuthMiddleware exempts it: the app must be able to
-    # tell "the server is up" apart from "the server refused me", and a guard bug
-    # must never be able to make a working server look dead.
-    OPEN_PATHS = ("/api/health",)
+    # No path is exempt here, /api/health included: its answer names the
+    # configured provider and which cloud providers hold keys, which is not
+    # public information. The phone's own health check reaches it because
+    # is_loopback_host unwraps the IPv4-mapped peer address Android reports
+    # (::ffff:127.0.0.1); that fix, not an exemption, is what keeps a working
+    # server from looking dead. PairingAuthMiddleware still exempts health
+    # from the pairing session, which is a different gate.
 
     async def dispatch(self, request, call_next):
         # LAN mode with a pairing token is the documented way in from a phone;
         # everything else stays closed to the network exactly as before.
         open_to_the_lan = lan_serving()
-        if not open_to_the_lan and request.url.path not in self.OPEN_PATHS:
+        if not open_to_the_lan:
             if not client_is_loopback(request):
                 # The phone log could only say "403"; the reason has to be in it too.
                 _warn(f"loopback refused: path={request.url.path} "
@@ -277,7 +289,19 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
         return auth.client_identity(request)
 
     async def dispatch(self, request, call_next):
-        from . import auth
+        from . import auth, config
+
+        if config.AUTH_MODE == "public":
+            path = request.url.path
+            open_public = ("/", "/api/health", "/static",
+                           "/api/users/register", "/api/users/login")
+            if any(path == p or path.startswith(p + "/") for p in open_public):
+                return await call_next(request)
+            from .users import user_from_request
+
+            if user_from_request(request) is not None:
+                return await call_next(request)
+            return JSONResponse({"detail": "login required"}, status_code=401)
 
         if not auth.lan_mode():
             return await call_next(request)

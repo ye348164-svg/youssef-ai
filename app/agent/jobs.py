@@ -66,13 +66,14 @@ def enqueue(approval: dict, actor: str = "api") -> dict | None:
     try:
         with connect() as c:
             cur = c.execute(
-                "INSERT INTO tool_jobs(approval_id, tool, args, actor, status) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO tool_jobs(approval_id, tool, args, actor, status, user_id) VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     approval["id"],
                     approval["tool"],
                     json.dumps(approval.get("args") or {}, ensure_ascii=False),
                     actor or "api",
                     QUEUED,
+                    approval.get("user_id"),
                 ),
             )
             job_id = cur.lastrowid
@@ -106,10 +107,12 @@ def for_approval(approval_id: int):
 
 
 def list_all(status: str | None = None, limit: int = 50) -> list[dict]:
-    query = "SELECT * FROM tool_jobs"
-    params: list = []
+    from ..users import current_user_id
+
+    query = "SELECT * FROM tool_jobs WHERE user_id IS ?"
+    params: list = [current_user_id()]
     if status:
-        query += " WHERE status=?"
+        query += " AND status=?"
         params.append(status)
     query += " ORDER BY id DESC LIMIT ?"
     params.append(max(1, min(int(limit), 500)))
@@ -174,6 +177,7 @@ def run(job_id: int, executor) -> dict | None:
                 args=job["args"] or {},
                 approval_id=job["approval_id"],
                 actor=job["actor"] or "api",
+                user_id=job.get("user_id"),
             )
         )
     except Exception as exc:  # noqa: BLE001 - a broken run must fail the job, not the worker
