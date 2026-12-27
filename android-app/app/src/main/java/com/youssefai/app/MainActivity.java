@@ -1,12 +1,28 @@
 package com.youssefai.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaRecorder;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -19,6 +35,12 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * YOUSSEF AI native Android app (no WebView, no external libraries).
@@ -38,6 +60,32 @@ public class MainActivity extends Activity {
     private EditText chatInput;
     private TextView typing;
     private boolean sending;
+    private LinearLayout attachmentPreview;
+    private Uri attachmentUri;
+    private String attachmentName = "";
+    private String attachmentType = "";
+    private long attachmentSize;
+    private static final int PICK_ATTACHMENT = 42;
+    private static final long MAX_ATTACHMENT_BYTES = 25L * 1024 * 1024;
+
+    // Live voice / voice-note state. Permission is requested only on tap.
+    private static final int MIC_PERMISSION = 41;
+    private SpeechRecognizer recognizer;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private boolean voiceMode;
+    private boolean liveConversation;
+    private boolean muted;
+    private boolean listening;
+    private boolean recording;
+    private MediaRecorder recorder;
+    private File recordFile;
+    private TextView voiceStatus;
+    private TextView voiceTranscript;
+    private Button voiceTalkButton;
+    private Button voiceRecordButton;
+    private Button voiceMuteButton;
+    private String pendingVoiceAction = "";
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -137,19 +185,53 @@ public class MainActivity extends Activity {
         typing.setPadding(dp(18), 0, dp(18), dp(4));
         root.addView(typing);
 
+        attachmentPreview = new LinearLayout(this);
+        attachmentPreview.setOrientation(LinearLayout.HORIZONTAL);
+        attachmentPreview.setGravity(Gravity.CENTER_VERTICAL);
+        attachmentPreview.setPadding(dp(14), dp(6), dp(14), dp(6));
+        attachmentPreview.setVisibility(View.GONE);
+        root.addView(attachmentPreview);
+        refreshAttachmentPreview();
+
+        // Simple bar: attachments + microphone + writing box + round send arrow.
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(8), dp(12), dp(12));
+        bar.setPadding(dp(10), dp(8), dp(10), dp(12));
+        Button attach = new Button(this);
+        attach.setText("⋮");
+        attach.setTextColor(WHITE);
+        attach.setTextSize(30);
+        attach.setTypeface(Typeface.DEFAULT_BOLD);
+        attach.setBackgroundColor(Color.TRANSPARENT);
+        attach.setContentDescription("ارفع صورة أو ملف أو فيديو");
+        attach.setOnClickListener(v -> pickAttachment());
+        bar.addView(attach, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        Button mic = greenButton("🎙");
+        mic.setContentDescription("محادثة صوتية وتسجيل ريكورد");
+        mic.setTextSize(20);
+        mic.setOnClickListener(v -> showVoice());
+        bar.addView(mic, new LinearLayout.LayoutParams(dp(52), dp(52)));
         chatInput = input("اكتب رسالتك…", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         chatInput.setSingleLine(false);
         chatInput.setMaxLines(4);
-        bar.addView(chatInput, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button send = greenButton("ابعت");
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        inputParams.setMargins(dp(6), 0, dp(6), 0);
+        bar.addView(chatInput, inputParams);
+        Button send = new Button(this);
+        send.setText("↑");
+        send.setTextColor(Color.BLACK);
+        send.setTextSize(28);
+        send.setTypeface(Typeface.DEFAULT_BOLD);
+        send.setContentDescription("ابعت");
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(GREEN);
+        send.setBackground(circle);
         send.setOnClickListener(v -> sendMessage());
-        bar.addView(send);
+        bar.addView(send, new LinearLayout.LayoutParams(dp(54), dp(54)));
         root.addView(bar);
 
         setContentView(root);
@@ -159,27 +241,189 @@ public class MainActivity extends Activity {
 
     private void sendMessage() {
         String message = chatInput.getText().toString().trim();
+        if ((message.isEmpty() && attachmentUri == null) || sending) return;
+        chatInput.setText("");
+        if (attachmentUri == null) {
+            sendChatMessage(message, false);
+            return;
+        }
+        Uri uri = attachmentUri;
+        String name = attachmentName;
+        String type = attachmentType;
+        clearAttachment();
+        sending = true;
+        addBubble("📎 " + name + (message.isEmpty() ? "" : "\n" + message), true);
+        typing.setText("برفع المرفق…");
+        new Thread(() -> {
+            File copy = null;
+            try {
+                copy = copyAttachmentToCache(uri, name);
+                JSONObject uploaded = Api.uploadFile(SERVER, "/api/files/upload",
+                        copy, type.isEmpty() ? "application/octet-stream" : type,
+                        "Bearer " + Store.session(this));
+                String note = uploaded.optString("message", "");
+                String prompt = (message.isEmpty() ? "شوف المرفق ده وقولي عنه." : message)
+                        + "\n\n[مرفق مرفوع: " + uploaded.optString("name", name)
+                        + " | النوع: " + uploaded.optString("kind", "file")
+                        + " | المسار: " + uploaded.optString("path", "")
+                        + " | الحجم: " + uploaded.optLong("size", 0) + " بايت]"
+                        + (note.isEmpty() ? "" : "\n" + note);
+                runOnUiThread(() -> {
+                    typing.setText("");
+                    sending = false;
+                    if (!note.isEmpty()) addBubble(note, false);
+                    sendChatMessage(prompt, false, false);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    typing.setText("");
+                    sending = false;
+                    addBubble("معرفناش نرفع المرفق: " + e.getMessage(), false);
+                });
+            } finally {
+                if (copy != null) copy.delete();
+            }
+        }).start();
+    }
+
+    private void pickAttachment() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "image/*", "video/*", "audio/*", "application/pdf",
+                "text/*", "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.ms-excel",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/zip"});
+        startActivityForResult(intent, PICK_ATTACHMENT);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_ATTACHMENT || resultCode != RESULT_OK
+                || data == null || data.getData() == null) return;
+        attachmentUri = data.getData();
+        attachmentType = getContentResolver().getType(attachmentUri);
+        if (attachmentType == null) attachmentType = "";
+        attachmentName = "مرفق";
+        attachmentSize = 0;
+        try (Cursor cursor = getContentResolver().query(attachmentUri,
+                new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isEmpty()) attachmentName = name;
+                if (!cursor.isNull(1)) attachmentSize = cursor.getLong(1);
+            }
+        } catch (Exception ignored) {}
+        if (attachmentSize > MAX_ATTACHMENT_BYTES) {
+            toast("الملف أكبر من 25MB، اختار ملف أصغر.");
+            clearAttachment();
+            return;
+        }
+        refreshAttachmentPreview();
+    }
+
+    private void refreshAttachmentPreview() {
+        if (attachmentPreview == null) return;
+        attachmentPreview.removeAllViews();
+        if (attachmentUri == null) {
+            attachmentPreview.setVisibility(View.GONE);
+            return;
+        }
+        attachmentPreview.setVisibility(View.VISIBLE);
+        if (attachmentType.startsWith("image/")) {
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            try (InputStream in = getContentResolver().openInputStream(attachmentUri)) {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = 8;
+                Bitmap bitmap = BitmapFactory.decodeStream(in, null, options);
+                if (bitmap != null) thumb.setImageBitmap(bitmap);
+            } catch (Exception ignored) {}
+            attachmentPreview.addView(thumb,
+                    new LinearLayout.LayoutParams(dp(54), dp(54)));
+        }
+        String icon = attachmentType.startsWith("video/") ? "🎬 "
+                : attachmentType.startsWith("image/") ? "🖼 " : "📎 ";
+        String size = attachmentSize > 0
+                ? " • " + String.format(Locale.US, "%.1f MB",
+                        attachmentSize / 1024.0 / 1024.0) : "";
+        TextView label = text(icon + attachmentName + size, 15, WHITE, false);
+        attachmentPreview.addView(label, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button remove = greenButton("✕");
+        remove.setContentDescription("شيل المرفق");
+        remove.setOnClickListener(v -> clearAttachment());
+        attachmentPreview.addView(remove,
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+    }
+
+    private void clearAttachment() {
+        attachmentUri = null;
+        attachmentName = "";
+        attachmentType = "";
+        attachmentSize = 0;
+        refreshAttachmentPreview();
+    }
+
+    private File copyAttachmentToCache(Uri uri, String name) throws Exception {
+        String safe = name.replaceAll("[^A-Za-z0-9._-]+", "_");
+        if (safe.isEmpty()) safe = "attachment";
+        File copy = new File(getCacheDir(), "upload-" + safe);
+        long total = 0;
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(copy)) {
+            if (in == null) throw new IllegalStateException("معرفناش نفتح الملف");
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                total += read;
+                if (total > MAX_ATTACHMENT_BYTES) {
+                    copy.delete();
+                    throw new IllegalStateException("الملف أكبر من 25MB");
+                }
+                out.write(buffer, 0, read);
+            }
+        }
+        return copy;
+    }
+
+    private void sendChatMessage(String message, boolean speakReply) {
+        sendChatMessage(message, speakReply, true);
+    }
+
+    private void sendChatMessage(String message, boolean speakReply,
+                                 boolean showUserBubble) {
         if (message.isEmpty() || sending) return;
         sending = true;
-        chatInput.setText("");
-        addBubble(message, true);
+        if (!voiceMode && showUserBubble) addBubble(message, true);
         if (needsPhoneControl(message) && !Store.paired(this)) {
             // Permission is asked only when a request actually needs it.
-            addBubble("عشان أنفذ ده على تليفونك محتاج إذن التحكم مرة واحدة. "
-                    + "افتح الإعدادات واقرن التليفون وفعّل الإذن، وبعدها اطلب تاني.", false);
-            Button open = greenButton("افتح الإعدادات");
-            open.setOnClickListener(v -> showSettings());
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT);
-            params.gravity = Gravity.END;
-            params.setMargins(dp(4), dp(4), dp(4), dp(8));
-            messages.addView(open, params);
-            chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+            String warning = "عشان أنفذ ده على تليفونك محتاج إذن التحكم مرة واحدة. "
+                    + "افتح الإعدادات واقرن التليفون وفعّل الإذن، وبعدها اطلب تاني.";
+            if (voiceMode) {
+                setVoiceStatus(warning);
+                if (speakReply) speak(warning, false);
+            } else {
+                addBubble(warning, false);
+                Button open = greenButton("افتح الإعدادات");
+                open.setOnClickListener(v -> showSettings());
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                params.gravity = Gravity.END;
+                params.setMargins(dp(4), dp(4), dp(4), dp(8));
+                messages.addView(open, params);
+                chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+            }
             sending = false;
             return;
         }
-        typing.setText("YOUSSEF AI بيكتب…");
+        if (voiceMode) setVoiceStatus("YOUSSEF AI بيفكر…");
+        else typing.setText("YOUSSEF AI بيكتب…");
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject().put("message", message);
@@ -191,16 +435,27 @@ public class MainActivity extends Activity {
                 String answer = reply.optString("answer", "");
                 String notice = reply.optString("notice", "");
                 runOnUiThread(() -> {
-                    typing.setText("");
-                    addBubble(answer.isEmpty() ? "السيرفر ما ردش بنص." : answer, false);
-                    if (!notice.isEmpty()) addBubble(notice, false);
+                    String shown = answer.isEmpty() ? "السيرفر ما ردش بنص." : answer;
+                    if (voiceMode) {
+                        setVoiceStatus(shown);
+                        if (speakReply) speak(shown, liveConversation);
+                    } else {
+                        typing.setText("");
+                        addBubble(shown, false);
+                        if (!notice.isEmpty()) addBubble(notice, false);
+                    }
                     sending = false;
                 });
             } catch (Exception e) {
                 // Honest server message (e.g. intelligence not enabled yet).
                 runOnUiThread(() -> {
-                    typing.setText("");
-                    addBubble(e.getMessage(), false);
+                    if (voiceMode) {
+                        setVoiceStatus(e.getMessage());
+                        if (speakReply) speak(e.getMessage(), false);
+                    } else {
+                        typing.setText("");
+                        addBubble(e.getMessage(), false);
+                    }
                     sending = false;
                 });
             }
@@ -231,6 +486,371 @@ public class MainActivity extends Activity {
         params.setMargins(dp(4), dp(5), dp(4), dp(5));
         messages.addView(bubble, params);
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    // --------------------------------------------------------------- voice
+    private void showVoice() {
+        voiceMode = true;
+        LinearLayout root = column();
+        root.setBackgroundColor(BG);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setPadding(dp(24), dp(36), dp(24), dp(24));
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        root.addView(icon, new LinearLayout.LayoutParams(dp(96), dp(96)));
+        root.addView(text("محادثة صوتية", 26, WHITE, true));
+        voiceStatus = text("دوس «اتكلم» وقول اللي عايزه، أو سجل ريكورد وابعه.",
+                17, MUTED, false);
+        voiceStatus.setGravity(Gravity.CENTER);
+        root.addView(voiceStatus, match());
+        voiceTranscript = text("", 18, WHITE, false);
+        voiceTranscript.setGravity(Gravity.CENTER);
+        root.addView(voiceTranscript, match());
+
+        voiceTalkButton = greenButton("🎙 اتكلم لايف");
+        voiceTalkButton.setOnClickListener(v -> {
+            if (listening) stopListening();
+            else {
+                liveConversation = true;
+                ensureMicPermission("live");
+            }
+        });
+        root.addView(voiceTalkButton, match());
+
+        voiceRecordButton = greenButton("⏺ سجل ريكورد");
+        voiceRecordButton.setOnClickListener(v -> {
+            if (recording) stopRecordingAndSend();
+            else ensureMicPermission("record");
+        });
+        root.addView(voiceRecordButton, match());
+
+        voiceMuteButton = greenButton(muted ? "🔊 شغل صوت الرد" : "🔇 اكتم صوت الرد");
+        voiceMuteButton.setOnClickListener(v -> {
+            muted = !muted;
+            if (muted && tts != null) tts.stop();
+            voiceMuteButton.setText(muted ? "🔊 شغل صوت الرد" : "🔇 اكتم صوت الرد");
+            setVoiceStatus(muted ? "صوت الرد مكتوم، الرد هيظهر مكتوب."
+                    : "صوت الرد شغال.");
+        });
+        root.addView(voiceMuteButton, match());
+
+        Button stop = greenButton("⏹ وقف");
+        stop.setOnClickListener(v -> stopVoice());
+        root.addView(stop, match());
+
+        Button back = greenButton("ارجع للشات");
+        back.setOnClickListener(v -> {
+            stopVoice();
+            voiceMode = false;
+            showChat();
+        });
+        root.addView(back, match());
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
+                    + "تقدر تسجل ريكورد وتبعته، وهنحاول نفرغه على السيرفر.");
+            voiceTalkButton.setEnabled(false);
+        }
+        setContentView(root);
+    }
+
+    private void ensureMicPermission(String action) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            if ("record".equals(action)) startRecording();
+            else startListening();
+            return;
+        }
+        pendingVoiceAction = action;
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != MIC_PERMISSION) return;
+        boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted) {
+            setVoiceStatus("من غير إذن المايك مش هقدر أسمعك أو أسجل. "
+                    + "دوس الزر تاني ووافق لما أندرويد يسألك.");
+            liveConversation = false;
+            return;
+        }
+        if ("record".equals(pendingVoiceAction)) startRecording();
+        else if ("live".equals(pendingVoiceAction)) startListening();
+        pendingVoiceAction = "";
+    }
+
+    private void startListening() {
+        if (!voiceMode || listening || sending || recording) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
+                    + "استخدم تسجيل الريكورد بدل الكلام اللايف.");
+            liveConversation = false;
+            return;
+        }
+        if (tts != null) tts.stop();
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) {
+                    setVoiceStatus("سامعك… اتكلم");
+                }
+                @Override public void onBeginningOfSpeech() {
+                    setVoiceStatus("سامعك…");
+                }
+                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() {
+                    listening = false;
+                    updateVoiceButtons();
+                    setVoiceStatus("بحول كلامك لنص…");
+                }
+                @Override public void onError(int error) {
+                    listening = false;
+                    updateVoiceButtons();
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        setVoiceStatus("ما سمعتش كلام واضح. دوس «اتكلم لايف» وحاول تاني.");
+                    } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        setVoiceStatus("إذن المايك مش مفعّل. دوس «اتكلم لايف» ووافق على الإذن.");
+                    } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        setVoiceStatus("المايك مشغول لحظة. استنى ثانية وحاول تاني.");
+                    } else {
+                        setVoiceStatus("التعرف على الصوت وقف (خطأ " + error
+                                + "). جرب تاني أو سجل ريكورد.");
+                    }
+                    liveConversation = false;
+                }
+                @Override public void onResults(Bundle results) {
+                    listening = false;
+                    updateVoiceButtons();
+                    ArrayList<String> heard = results.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    String message = heard == null || heard.isEmpty()
+                            ? "" : heard.get(0).trim();
+                    if (message.isEmpty()) {
+                        setVoiceStatus("ما سمعتش كلام واضح. حاول تاني.");
+                        liveConversation = false;
+                        return;
+                    }
+                    voiceTranscript.setText("انت: " + message);
+                    sendChatMessage(message, true);
+                }
+                @Override public void onPartialResults(Bundle partialResults) {
+                    ArrayList<String> heard = partialResults.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (heard != null && !heard.isEmpty()) {
+                        voiceTranscript.setText("انت: " + heard.get(0));
+                    }
+                }
+                @Override public void onEvent(int eventType, Bundle params) {}
+            });
+        }
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG");
+        intent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        listening = true;
+        updateVoiceButtons();
+        setVoiceStatus("سامعك… اتكلم");
+        recognizer.startListening(intent);
+    }
+
+    private void stopListening() {
+        liveConversation = false;
+        if (recognizer != null && listening) recognizer.stopListening();
+        listening = false;
+        updateVoiceButtons();
+        setVoiceStatus("وقفنا الاستماع. دوس «اتكلم لايف» لما تحب تكمل.");
+    }
+
+    private void startRecording() {
+        if (recording || sending || listening) return;
+        liveConversation = false;
+        if (tts != null) tts.stop();
+        try {
+            recordFile = new File(getCacheDir(), "voice-note.m4a");
+            recorder = Build.VERSION.SDK_INT >= 31
+                    ? new MediaRecorder(this) : new MediaRecorder();
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioSamplingRate(44100);
+            recorder.setAudioEncodingBitRate(96000);
+            recorder.setOutputFile(recordFile.getAbsolutePath());
+            recorder.prepare();
+            recorder.start();
+            recording = true;
+            updateVoiceButtons();
+            setVoiceStatus("بسجل ريكورد… دوس «وقف وابعت الريكورد» لما تخلص.");
+        } catch (Exception e) {
+            recording = false;
+            releaseRecorder();
+            setVoiceStatus("معرفناش نبدأ التسجيل: " + e.getMessage());
+        }
+    }
+
+    private void stopRecordingAndSend() {
+        if (!recording || recorder == null) return;
+        try {
+            recorder.stop();
+        } catch (Exception e) {
+            recording = false;
+            releaseRecorder();
+            updateVoiceButtons();
+            setVoiceStatus("التسجيل كان قصير أو فاضي. جرب تسجل تاني.");
+            return;
+        }
+        recording = false;
+        releaseRecorder();
+        updateVoiceButtons();
+        if (recordFile == null || !recordFile.isFile() || recordFile.length() == 0) {
+            setVoiceStatus("التسجيل طلع فاضي. جرب تاني.");
+            return;
+        }
+        setVoiceStatus("ببعت الريكورد للسيرفر عشان يتفرغ…");
+        sending = true;
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.uploadAudio(SERVER,
+                        "/api/voice/transcribe?language=ar", recordFile,
+                        "audio/mp4", "Bearer " + Store.session(this));
+                String message = reply.optString("text", "").trim();
+                runOnUiThread(() -> {
+                    sending = false;
+                    if (message.isEmpty()) {
+                        setVoiceStatus("السيرفر ما طلعش كلام واضح من الريكورد.");
+                        return;
+                    }
+                    voiceTranscript.setText("انت: " + message);
+                    sendChatMessage(message, true);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    sending = false;
+                    setVoiceStatus("معرفناش نفرغ الريكورد: " + e.getMessage());
+                });
+            }
+        }).start();
+    }
+
+    private void releaseRecorder() {
+        if (recorder != null) {
+            try { recorder.release(); } catch (Exception ignored) {}
+            recorder = null;
+        }
+    }
+
+    private void speak(String value, boolean continueLive) {
+        if (muted || value == null || value.trim().isEmpty()) {
+            if (continueLive && liveConversation) maybeListenAgain();
+            return;
+        }
+        ensureTts(() -> {
+            if (!ttsReady || tts == null) {
+                setVoiceStatus(value + "\n\n(صوت الرد مش متاح على الجهاز، فالرد مكتوب بس.)");
+                return;
+            }
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String utteranceId) {
+                    runOnUiThread(() -> setVoiceStatus("YOUSSEF AI بيرد…"));
+                }
+                @Override public void onDone(String utteranceId) {
+                    runOnUiThread(() -> {
+                        if (continueLive && liveConversation && voiceMode) {
+                            setVoiceStatus("دورك، سامعك…");
+                            maybeListenAgain();
+                        }
+                    });
+                }
+                @Override public void onError(String utteranceId) {
+                    runOnUiThread(() -> setVoiceStatus(
+                            "معرفناش ننطق الرد، بس هو مكتوب قدامك."));
+                }
+            });
+            Bundle params = new Bundle();
+            tts.speak(value, TextToSpeech.QUEUE_FLUSH, params, "youssef-reply");
+        });
+    }
+
+    private void maybeListenAgain() {
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (voiceMode && liveConversation && !muted && !sending) startListening();
+        }, 450);
+    }
+
+    private void ensureTts(Runnable ready) {
+        if (tts != null) {
+            ready.run();
+            return;
+        }
+        tts = new TextToSpeech(this, status -> {
+            ttsReady = status == TextToSpeech.SUCCESS;
+            if (ttsReady) {
+                int result = tts.setLanguage(new Locale("ar", "EG"));
+                if (result == TextToSpeech.LANG_MISSING_DATA
+                        || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    result = tts.setLanguage(new Locale("ar"));
+                }
+                ttsReady = result != TextToSpeech.LANG_MISSING_DATA
+                        && result != TextToSpeech.LANG_NOT_SUPPORTED;
+                tts.setSpeechRate(1.0f);
+            }
+            runOnUiThread(ready);
+        });
+    }
+
+    private void stopVoice() {
+        liveConversation = false;
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+        }
+        listening = false;
+        if (recording && recorder != null) {
+            try { recorder.stop(); } catch (Exception ignored) {}
+            recording = false;
+            releaseRecorder();
+        }
+        if (tts != null) tts.stop();
+        updateVoiceButtons();
+        setVoiceStatus("وقفنا الصوت. دوس «اتكلم لايف» أو «سجل ريكورد» لما تحب.");
+    }
+
+    private void updateVoiceButtons() {
+        if (voiceTalkButton != null) {
+            voiceTalkButton.setText(listening ? "⏹ وقف الاستماع" : "🎙 اتكلم لايف");
+        }
+        if (voiceRecordButton != null) {
+            voiceRecordButton.setText(recording
+                    ? "⏹ وقف وابعت الريكورد" : "⏺ سجل ريكورد");
+        }
+    }
+
+    private void setVoiceStatus(String value) {
+        if (voiceStatus != null) voiceStatus.setText(value);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        if (voiceMode) stopVoice();
+    }
+
+    @Override protected void onDestroy() {
+        if (recognizer != null) recognizer.destroy();
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+        }
+        releaseRecorder();
+        super.onDestroy();
     }
 
     // ------------------------------------------------------------ settings

@@ -3,8 +3,17 @@
 Native Java app (no WebView, no external libraries), Arabic RTL, YE icon.
 
 - First launch: name + age -> guest account on the server -> straight into chat.
-- Chat is the whole home screen. Phone-control pairing/permission lives in
+- Chat is the whole home screen: attachments + microphone + writing box +
+  round green send arrow. Phone-control pairing/permission lives in
   Settings and is only prompted when a chat request needs phone control.
+- Microphone opens a simple voice screen: live Egyptian-Arabic conversation
+  (Android SpeechRecognizer `ar-EG` + Arabic TextToSpeech, mute/stop/back),
+  or record a voice note and send it to `/api/voice/transcribe`. Microphone
+  permission is asked only when a voice button is tapped.
+- Attachments use the Android document picker (image/video/audio/PDF/text/
+  office/zip), show a preview/name/size before sending, upload to
+  `/api/files/upload` (25 MB cap, caller's isolated workspace), and state
+  plainly that visual/video content analysis is not enabled yet.
 - Server: https://youssef-ai-production.up.railway.app (`/api/users/guest`, `/api/chat`).
 - Session token is encrypted with AndroidKeyStore; name/age/conversation id
   are kept locally so reopening goes straight to chat.
