@@ -10,7 +10,7 @@ from .db import init_db, connect
 from .memory import add_memory, delete_memory, edit_memory, recent_memories, retrieve_memories, search_memories
 from . import base_layer, lessons, prompt_assembly, user_context
 from .memory import status as memory_status
-from . import config, llm, providers
+from . import config, keys, llm, provider_settings, providers
 from .llm import chat_with_provider
 from .agent import approvals as approvals_store
 from .agent import jobs as jobs_store
@@ -126,8 +126,11 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "app": "YOUSSEF AI", "provider": config.AI_PROVIDER,
-            "cloud_key_configured": bool(config.CLOUD_API_KEY)}
+    """A liveness answer. A key is reported by whether it exists, never by value."""
+    configured = [name for name in providers.KEYED if keys.get_key(name)]
+    return {"status": "ok", "app": "YOUSSEF AI", "provider": provider_settings.choice(),
+            "cloud_key_configured": bool(configured),
+            "cloud_providers_with_keys": configured}
 
 @app.get("/pair")
 def pair(request: Request, t: str = "", device: str = ""):
@@ -290,12 +293,13 @@ async def send_chat(body: ChatInput):
         result = await chat(prompt_messages)
     except providers.ProviderUnavailable as e:
         # The failure text can carry a URL or an internal detail, so it goes to
-        # the server log and the client gets a short, true sentence.
+        # the server log and the client gets one short, true Arabic sentence
+        # saying what happened and what to do about it.
         print(f"provider error: {type(e).__name__}: {redact(e)}", flush=True)
-        raise HTTPException(503, "تعذر الوصول إلى نموذج الذكاء الاصطناعي. راجع إعداد المزود في ملف .env.")
+        raise HTTPException(503, providers.user_message(e))
     except Exception as e:  # noqa: BLE001
         print(f"provider error: {type(e).__name__}: {redact(e)}", flush=True)
-        raise HTTPException(503, "تعذر الوصول إلى نموذج الذكاء الاصطناعي. راجع إعداد المزود في ملف .env.")
+        raise HTTPException(503, providers.user_message(e))
     answer = result.text
     with connect() as c:
         c.execute(
@@ -312,8 +316,132 @@ async def send_chat(body: ChatInput):
         "provider": result.provider,
         "model": result.model,
         "fell_back": result.fell_back,
+        "notice": result.notice or "",
         "prompt_report": assembled["report"],
     }
+
+class ProviderKeyInput(BaseModel):
+    # A key is short and has no spaces. The limit is a guard against pasting a
+    # whole file into the field, not a rule about any provider's format.
+    provider: str = Field(min_length=1, max_length=40)
+    key: str = Field(min_length=1, max_length=400)
+
+
+class ProviderKeysInput(BaseModel):
+    """Several keys at once, which is how the phone hands them over at start-up."""
+
+    keys: dict[str, str] = Field(default_factory=dict)
+
+
+class ProviderChoiceInput(BaseModel):
+    choice: str | None = Field(default=None, max_length=40)
+    models: dict[str, str] | None = None
+
+
+class ProviderTestInput(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    key: str | None = Field(default=None, max_length=400)
+    model: str | None = Field(default=None, max_length=120)
+
+
+@app.get("/api/settings/providers")
+def get_provider_settings():
+    """Which provider answers, and the state of every key, without any key value."""
+    snapshot = providers.status_snapshot()
+    return {
+        "choice": snapshot["choice"],
+        "chain": snapshot["chain"],
+        "notice": snapshot["notice"],
+        "providers": snapshot["providers"],
+        "choices": [
+            {"name": provider_settings.AUTO, "label": "تلقائي: السحابي لو فيه مفتاح، وإلا المحلي"},
+            {"name": provider_settings.LOCAL, "label": "المحلي الأول"},
+            {"name": providers.OPENAI, "label": providers.SPECS[providers.OPENAI].label},
+            {"name": providers.ANTHROPIC, "label": providers.SPECS[providers.ANTHROPIC].label},
+            {"name": providers.GEMINI, "label": providers.SPECS[providers.GEMINI].label},
+        ],
+    }
+
+
+@app.put("/api/settings/providers")
+def put_provider_settings(body: ProviderChoiceInput):
+    """Remember the choice and the model names. Neither is a secret."""
+    try:
+        state = provider_settings.update(choice_name=body.choice, models=body.models)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    # The cached health of a provider that was just re-pointed is not about the
+    # provider it now names.
+    providers.clear_health_cache()
+    return {"choice": state.get("choice"), "models": state.get("models") or {}}
+
+
+@app.post("/api/settings/keys")
+def put_provider_key(body: ProviderKeyInput):
+    """Keep one key. The response says it was stored; it never repeats it."""
+    try:
+        described = keys.set_key(body.provider, body.key)
+    except keys.KeyError_ as exc:
+        raise HTTPException(400, str(exc))
+    providers.clear_health_cache()
+    return {"saved": True, **described}
+
+
+@app.post("/api/settings/keys/bulk")
+def put_provider_keys(body: ProviderKeysInput):
+    """Keep several keys at once. One bad paste does not discard the others."""
+    result = keys.set_many(body.keys)
+    providers.clear_health_cache()
+    return result
+
+
+@app.delete("/api/settings/keys/{provider}")
+def delete_provider_key(provider: str):
+    described = keys.clear_key(provider)
+    providers.clear_health_cache()
+    return {"deleted": True, **described}
+
+
+@app.post("/api/settings/providers/test")
+def test_provider(body: ProviderTestInput):
+    """Try a key without saving it, and say in Arabic what happened.
+
+    This is what the "اختبر" button calls: the user pastes a key, the app asks
+    the provider's own /models with it, and the answer says whether the key, the
+    network or the model name is the problem. A key that is only being tested is
+    not stored anywhere.
+    """
+    name = (body.provider or "").strip().lower()
+    if name not in providers.KEYED:
+        raise HTTPException(400, "المزوّد ده مش سحابي.")
+    temporary = False
+    previous = keys.get_key(name)
+    if body.key:
+        try:
+            keys.set_key(name, body.key)
+        except keys.KeyError_ as exc:
+            raise HTTPException(400, str(exc))
+        temporary = True
+    if body.model:
+        provider_settings.update(models={name: body.model})
+    try:
+        state = providers.health(name, use_cache=False)
+    finally:
+        if temporary:
+            if previous:
+                keys.set_key(name, previous)
+            else:
+                keys.clear_key(name)
+    return {
+        "provider": name,
+        "label": providers.label_for(name),
+        "ok": bool(state.get("ok")),
+        "reason": state.get("reason") or "",
+        "message": state.get("reason_ar") or "",
+        "models": state.get("models") or [],
+        "latency_ms": state.get("latency_ms"),
+    }
+
 
 class ChatStreamInput(ChatInput):
     # The last sequence number the client saw, so a reconnecting client is given

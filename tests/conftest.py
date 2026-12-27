@@ -11,6 +11,11 @@ os.environ["AI_PROVIDER"] = "mock"
 os.environ["DATABASE_PATH"] = str(_TMP / "test.db")
 os.environ["WORKSPACE_DIR"] = str(_TMP / "workspace")
 os.environ["AUDIT_ANCHOR_PATH"] = str(_TMP / "audit_anchor.jsonl")
+# Keys and the provider choice are written next to the database in real use.
+# In a test run they go to the temporary directory too, so a test can never
+# leave a key in the repository.
+os.environ["PROVIDER_KEYS_PATH"] = str(_TMP / "provider_keys.json")
+os.environ["PROVIDER_SETTINGS_PATH"] = str(_TMP / "provider_settings.json")
 
 
 @pytest.fixture(scope="session")
@@ -92,3 +97,19 @@ def settle_job(client):
             time.sleep(0.02)
 
     return _settle_job
+
+
+@pytest.fixture(autouse=True)
+def _no_key_leaks():
+    """No test may leave a provider key behind for the next one.
+
+    The key store is process-wide by design (one process, one set of keys), so a
+    test that saves a key would otherwise decide what the next test's routing
+    does. Clearing it before and after every test keeps each one honest, and
+    keeps a real key out of a test run's leftovers.
+    """
+    from app import keys
+
+    keys._keys.clear()
+    yield
+    keys._keys.clear()
