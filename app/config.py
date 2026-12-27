@@ -53,6 +53,17 @@ CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
 # Free tiers, no card (docs/free-providers.md). Keys stay server-side in env.
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+# Keyless free fallback (docs/free-providers.md): no account, key or card.
+# It is tried only after every keyed provider and the local model, and can be
+# turned off entirely with KEYLESS_FALLBACK_ENABLED=0.
+KEYLESS_FALLBACK_ENABLED = os.getenv("KEYLESS_FALLBACK_ENABLED", "1").strip() not in {"0", "false", "no"}
+KILO_BASE_URL = os.getenv("KILO_BASE_URL", "https://ai-gateway.kilo.ai/api/v1").rstrip("/")
+POLLINATIONS_BASE_URL = os.getenv(
+    "POLLINATIONS_BASE_URL", "https://text.pollinations.ai"
+).rstrip("/")
+# A keyless provider gets one bounded try, not the keyed retry budget: its
+# free quota is shared per server IP and a retry spends it twice.
+KEYLESS_TIMEOUT_SECONDS = max(1, _int_env("KEYLESS_TIMEOUT_SECONDS", 45))
 
 # A default model per provider. It is only a starting point: the interface fills
 # a list from the provider's own /models once a key works, because a model name
@@ -63,6 +74,8 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 CLOUD_MODEL = os.getenv("CLOUD_MODEL", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
+KILO_MODEL = os.getenv("KILO_MODEL", "kilo-auto/free").strip()
+POLLINATIONS_MODEL = os.getenv("POLLINATIONS_MODEL", "openai-fast").strip()
 
 # Where the non-secret choice (which provider, which model) is remembered. Next
 # to the database, so a restart keeps what the user picked.
