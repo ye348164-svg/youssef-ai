@@ -279,6 +279,11 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
 </style>
 </head>
 <body>
+<div id="waking" hidden style="position:fixed;inset:0;z-index:99;place-items:center;background:rgba(7,8,15,.92);text-align:center;padding:24px">
+  <div><div style="font-size:34px;margin-bottom:12px">⏳</div>
+  <div style="font-size:20px;font-weight:800;margin-bottom:8px">السيرفر بيصحى…</div>
+  <div style="color:var(--muted);line-height:1.9">YOUSSEF AI شغال على استضافة مجانية بتنام لما محدش يستخدمها.<br>أول فتح بعد النوم ممكن ياخد حوالي دقيقة، وبعدها بيبقى سريع. استنى شوية وما تقفلش الصفحة.</div></div>
+</div>
 <div class="shell">
   <aside class="side">
     <div class="brand"><div class="dot"></div><div>YOUSSEF <span>AI</span></div></div>
@@ -2349,5 +2354,13 @@ html[dir="ltr"] .msg.assistant{text-align:left}
 html[dir="ltr"] table.audit th{text-align:left}
 html[dir="ltr"] table.audit td.t{text-align:left}
 </style>
+<script>
+(function(){
+  var box=document.getElementById('waking');
+  var timer=setTimeout(function(){ if(box){ box.hidden=false; box.style.display='grid'; } }, 3000);
+  fetch('/api/health').then(function(){ clearTimeout(timer); if(box){ box.hidden=true; box.style.display='none'; } })
+    .catch(function(){ clearTimeout(timer); if(box){ box.hidden=true; box.style.display='none'; } });
+})();
+</script>
 </body>
 </html>

@@ -28,6 +28,11 @@ from .tools.registry import build_default_registry
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Ephemeral free hosting (Render): restore durable state from
+    # Supabase Storage before opening the local database.
+    from . import snapshot as _snapshot
+
+    _snapshot.restore_on_boot()
     init_db()
     # Refuse to serve on a log that does not verify: writing new rows on top of
     # an altered history would make the alteration look legitimate.
@@ -41,9 +46,18 @@ async def lifespan(_app: FastAPI):
     recovery_store.requeue_orphans()
     if config.WORKER_ENABLED:
         WORKER.start()
+    _snap_task = None
+    if _snapshot.enabled():
+        import asyncio as _asyncio
+
+        _snap_task = _asyncio.create_task(_snapshot.snapshot_loop())
     try:
         yield
     finally:
+        if _snap_task is not None:
+            _snap_task.cancel()
+        # Final snapshot on graceful shutdown (Render sleep sends SIGTERM).
+        _snapshot.upload_now()
         await WORKER.stop()
 
 
@@ -198,8 +212,11 @@ def health():
 
     supa = supabase_client.status()
     if _config.AUTH_MODE == "public":
+        from . import snapshot as _snapshot
+
         return {"status": "ok", "app": "YOUSSEF AI",
-                "supabase_configured": supa["configured"]}
+                "supabase_configured": supa["configured"],
+                "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
     return {"status": "ok", "app": "YOUSSEF AI", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),

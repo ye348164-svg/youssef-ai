@@ -3,7 +3,7 @@
 Supabase holds the shared data layer for the public server: accounts
 (Auth), per-user rows (Postgres + Row Level Security through PostgREST)
 and private files (Storage). The Agent brain stays on our own server
-(Oracle Always Free); Supabase is never asked to run agent code.
+(Render Free); Supabase is never asked to run agent code.
 
 Configuration comes from the server environment only:
 
@@ -284,6 +284,28 @@ class SupabaseClient:
         signed = (data or {}).get("signedURL") or ""
         return {"url": f"{self.config.url}/storage/v1{signed}" if signed else "",
                 "expires_in": expires_in}
+
+    # -- Server snapshot (secret key only; path is server-private) -----
+    def server_upload(self, path: str, data: bytes,
+                      content_type: str = "application/octet-stream") -> dict:
+        self._request(
+            "POST",
+            f"/storage/v1/object/{self.config.bucket}/{quote(path)}",
+            server=True, content=data,
+            headers={"Content-Type": content_type, "x-upsert": "true"})
+        return {"bucket": self.config.bucket, "path": path, "size": len(data)}
+
+    def server_download(self, path: str) -> bytes:
+        try:
+            data = self._request(
+                "GET",
+                f"/storage/v1/object/{self.config.bucket}/{quote(path)}",
+                server=True)
+        except SupabaseError as exc:
+            if exc.status == 404:
+                return b""
+            raise
+        return data if isinstance(data, bytes) else b""
 
     def download_file(self, path: str, access_token: str) -> bytes:
         data = self._request(
