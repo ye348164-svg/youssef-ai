@@ -56,13 +56,15 @@ def call(port: int, method: str, path: str, body: dict | None = None, timeout: f
 
 
 class Server:
-    def __init__(self, python: str, data: Path, port: int, model: Path, max_tokens: int, deps: str):
+    def __init__(self, python: str, data: Path, port: int, model: Path, max_tokens: int, deps: str,
+                 stage: str = ""):
         self.python = python
         self.data = data
         self.port = port
         self.model = model
         self.max_tokens = max_tokens
         self.deps = deps
+        self.stage = stage
         self.proc: subprocess.Popen | None = None
         self.log = data / "server.log"
 
@@ -73,10 +75,22 @@ class Server:
         env["PHONE_PORT"] = str(self.port)
         env["PHONE_MAX_TOKENS"] = str(self.max_tokens)
         env["PHONE_THREADS"] = "1"
-        parts = [str(REPO), str(REPO / "phone" / "profile"), str(REPO / "phone" / "profile" / "shims")]
-        if self.deps:
-            parts.append(self.deps)
-        env["PYTHONPATH"] = os.pathsep.join(parts)
+        if self.stage:
+            # Run against the tree the APK actually ships: the trimmed stdlib, the
+            # bundled dependencies and the profile as they are unpacked on the
+            # phone. A module the trim removed fails here, not on his phone.
+            stage = Path(self.stage)
+            env["PYTHONHOME"] = str(stage)
+            env["PYTHONPATH"] = os.pathsep.join([
+                str(stage),
+                str(stage / "lib" / "python3.13" / "site-packages"),
+                str(stage / "lib" / "python3.13" / "lib-dynload"),
+            ])
+        else:
+            parts = [str(REPO), str(REPO / "phone" / "profile"), str(REPO / "phone" / "profile" / "shims")]
+            if self.deps:
+                parts.append(self.deps)
+            env["PYTHONPATH"] = os.pathsep.join(parts)
         env["PYTHONUNBUFFERED"] = "1"
         return env
 
@@ -86,8 +100,9 @@ class Server:
         if not target.exists():
             os.symlink(self.model, target)
         handle = open(self.log, "ab")
+        script = Path(self.stage) / "profile" / "bootstrap.py" if self.stage else BOOTSTRAP
         self.proc = subprocess.Popen(
-            [self.python, str(BOOTSTRAP)], cwd=str(REPO), env=self.env(),
+            [self.python, str(script)], cwd=str(self.stage or REPO), env=self.env(),
             stdout=handle, stderr=subprocess.STDOUT,
         )
         deadline = time.time() + 120
@@ -126,11 +141,13 @@ def main() -> int:
     parser.add_argument("--max-tokens", type=int, default=48)
     parser.add_argument("--deps", default=os.environ.get("PHONE_DEPS", ""))
     parser.add_argument("--keep", action="store_true", help="keep the data directory")
+    parser.add_argument("--stage", default="",
+                        help="run against an unpacked copy of the shipped tree instead of the repo")
     args = parser.parse_args()
 
     model = Path(args.model).resolve()
     data = Path(tempfile.mkdtemp(prefix="phone-smoke-"))
-    server = Server(args.python, data, args.port, model, args.max_tokens, args.deps)
+    server = Server(args.python, data, args.port, model, args.max_tokens, args.deps, args.stage)
     try:
         server.start()
         status, health = call(args.port, "GET", "/api/health")

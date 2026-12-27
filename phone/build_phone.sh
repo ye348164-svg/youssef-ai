@@ -45,7 +45,8 @@ mkdir -p "$stage/lib/python3.13" "$stage/lib/python3.13/site-packages"
     --exclude='test' --exclude='tests' --exclude='idlelib' --exclude='tkinter' \
     --exclude='ensurepip' --exclude='lib2to3' --exclude='turtledemo' --exclude='pydoc_data' \
     --exclude='venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='config-3.13*' \
-    --exclude='lib-dynload/_test*' --exclude='lib-dynload/xxlimited*' .) \
+    --exclude='lib-dynload' --exclude='lib-dynload/_test*' --exclude='lib-dynload/xxlimited*' \
+    --exclude='ssl.py' --exclude='_ssl*' .) \
   | (cd "$stage/lib/python3.13" && tar xf -)
 cp -r "$DEPS"/. "$stage/lib/python3.13/site-packages/"
 find "$stage/lib/python3.13/site-packages" -maxdepth 1 -name '*.dist-info' -prune -exec rm -rf {} +
@@ -101,10 +102,22 @@ echo "== 7. dex"
 "$BUILD_TOOLS/d8" --release --lib "$PLATFORM_JAR" --min-api "$MIN_SDK" --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
 
+echo "== 7b. the C++ runtime the JNI bridge needs"
+# libpybridge is compiled with the NDK's default STL, which is libc++_shared, so
+# the APK has to carry it. A phone proved this the hard way: the first launch died
+# with "library libc++_shared.so not found" before a single line of Python ran.
+# The NDK lays its sysroot out by target triple, not by ABI name.
+CXX_TRIPLE="aarch64-linux-android"
+[ "$ABI" = "x86_64" ] && CXX_TRIPLE="x86_64-linux-android"
+CXX_SHARED="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$CXX_TRIPLE/libc++_shared.so"
+cp "$CXX_SHARED" "$OUT/lib/$ABI/libc++_shared.so"
+"$STRIP" --strip-unneeded "$OUT/lib/$ABI/libc++_shared.so"
+echo "   libc++_shared.so: $(du -h "$OUT/lib/$ABI/libc++_shared.so" | cut -f1)"
+
 echo "== 8. package"
 cp "$OUT/pkg/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
-(cd "$OUT" && zip -q -0 unsigned.apk lib/$ABI/libpython3.13.so lib/$ABI/libpybridge.so)
+(cd "$OUT" && zip -q -0 unsigned.apk lib/$ABI/libpython3.13.so lib/$ABI/libpybridge.so lib/$ABI/libc++_shared.so)
 "$BUILD_TOOLS/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 KS="$OUT/debug.keystore"
 if [ ! -f "$KS" ]; then
@@ -114,6 +127,9 @@ if [ ! -f "$KS" ]; then
 fi
 "$BUILD_TOOLS/apksigner" sign --ks "$KS" --ks-pass pass:youssefai --key-pass pass:youssefai \
   --out "$OUT/youssef-ai-phone.apk" "$OUT/aligned.apk"
+
+echo "== 9. every dependency resolves, or the build fails"
+READELF="$TOOLCHAIN/llvm-readelf" "$here/tools/check_native_deps.sh" "$OUT/youssef-ai-phone.apk"
 
 echo "== result"
 ls -l "$OUT/youssef-ai-phone.apk"
