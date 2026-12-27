@@ -181,7 +181,9 @@ def _tls_check() -> None:
     bundle = os.environ.get("SSL_CERT_FILE", "")
     _log(f"tls: CA bundle {bundle or '(unset)'} exists={os.path.exists(bundle)}")
     try:
-        context = ssl.create_default_context()
+        # cafile is passed explicitly: SSL_CERT_FILE alone left the phone with
+        # "unable to get local issuer certificate" while the bundle was fine.
+        context = ssl.create_default_context(cafile=bundle or None)
         with socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=12) as raw:
             with context.wrap_socket(raw, server_hostname="generativelanguage.googleapis.com") as tls:
                 _log(f"tls: handshake ok {tls.version()} {tls.cipher()[0]}")
@@ -350,9 +352,23 @@ def main() -> int:
 
         try:
             with _socket.create_connection(("127.0.0.1", PORT), timeout=5) as probe_conn:
-                probe_conn.sendall(b"GET /api/health HTTP/1.0\r\n\r\n")
-                first = probe_conn.recv(64)
-            _log(f"loopback check: {first.splitlines()[0] if first else b'no reply'!r}")
+                # A Host header is not optional: the loopback guard refuses a request
+                # without one, and the first version of this probe sent none and
+                # logged "403 Forbidden" on a server that was answering perfectly.
+                request = (
+                    f"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{PORT}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode()
+                probe_conn.sendall(request)
+                reply = b""
+                while len(reply) < 4096:
+                    chunk = probe_conn.recv(4096)
+                    if not chunk:
+                        break
+                    reply += chunk
+            status_line = reply.split(b"\r\n", 1)[0].decode("latin-1") if reply else "no reply"
+            body = reply.split(b"\r\n\r\n", 1)[1].decode("utf-8", "replace") if b"\r\n\r\n" in reply else ""
+            _log(f"loopback check: {status_line} body={body[:200]}")
         except OSError as exc:
             _log(f"loopback check failed: {exc}")
             raise SystemExit(

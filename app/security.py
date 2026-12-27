@@ -27,6 +27,16 @@ from .services.secrets import redact, redact_tree
 from starlette.responses import JSONResponse, Response
 
 # "testserver"/"testclient" are what the in-process test client sends.
+def _warn(message: str) -> None:
+    """Straight to stderr, which the phone app captures into its log file.
+
+    A logger would depend on whatever logging configuration uvicorn set up; this
+    line has to appear in the phone's log or the next round is another guess.
+    """
+    import sys
+
+    print(f"security: {message}", file=sys.stderr, flush=True)
+
 LOOPBACK_NAMES = {"localhost", "testserver", "testclient"}
 
 
@@ -52,9 +62,17 @@ def is_loopback_host(host: str) -> bool:
     if name in LOOPBACK_NAMES:
         return True
     try:
-        return ipaddress.ip_address(name).is_loopback
+        addr = ipaddress.ip_address(name)
     except ValueError:
         return False
+    # On Android the peer of a connection to 127.0.0.1 arrives as the
+    # IPv4-mapped address ::ffff:127.0.0.1, and ipaddress reports that as NOT
+    # loopback. That single fact is what answered 403 to the app's own health
+    # check on the phone while curl on a desktop got 200.
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return addr.is_loopback
 
 
 def assert_safe_bind(host: str) -> str:
@@ -195,17 +213,30 @@ class RedactResponsesMiddleware(BaseHTTPMiddleware):
 
 
 class LoopbackOnlyMiddleware(BaseHTTPMiddleware):
+    # A liveness answer that names no user, no key and no data. It is exempt for
+    # the same reason PairingAuthMiddleware exempts it: the app must be able to
+    # tell "the server is up" apart from "the server refused me", and a guard bug
+    # must never be able to make a working server look dead.
+    OPEN_PATHS = ("/api/health",)
+
     async def dispatch(self, request, call_next):
         # LAN mode with a pairing token is the documented way in from a phone;
         # everything else stays closed to the network exactly as before.
         open_to_the_lan = lan_serving()
-        if not open_to_the_lan:
+        if not open_to_the_lan and request.url.path not in self.OPEN_PATHS:
             if not client_is_loopback(request):
+                # The phone log could only say "403"; the reason has to be in it too.
+                _warn(f"loopback refused: path={request.url.path} "
+                      f"client={getattr(request.client, 'host', None)!r} "
+                      f"host={request.headers.get('host')!r}")
                 return JSONResponse(
                     {"detail": "الطلبات من عناوين غير محلية مرفوضة لحد ما يتضاف تسجيل دخول."},
                     status_code=403,
                 )
             if not is_loopback_host(request.headers.get("host", "")):
+                _warn(f"host refused: path={request.url.path} "
+                      f"host={request.headers.get('host')!r} "
+                      f"client={getattr(request.client, 'host', None)!r}")
                 return JSONResponse(
                     {"detail": "اسم المضيف في الطلب مش محلي."},
                     status_code=403,
