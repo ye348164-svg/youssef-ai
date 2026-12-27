@@ -1,0 +1,70 @@
+package com.youssefai.app;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+/** HTTPS-only JSON client for the YOUSSEF AI server phone protocol. */
+final class Api {
+    private Api() {}
+
+    static JSONObject post(String server, String path, JSONObject body, String token) throws Exception {
+        HttpURLConnection conn = open(server, path, token);
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        try (OutputStream out = conn.getOutputStream()) {
+            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return read(conn);
+    }
+
+    static JSONObject get(String server, String path, String token) throws Exception {
+        HttpURLConnection conn = open(server, path, token);
+        conn.setRequestMethod("GET");
+        return read(conn);
+    }
+
+    private static HttpURLConnection open(String server, String path, String token) throws Exception {
+        String base = server.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        if (!base.startsWith("https://")) {
+            throw new IllegalArgumentException("رابط السيرفر لازم يبدأ بـ https://");
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(base + path).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(90000); // chat + server wake-up can be slow
+        conn.setRequestProperty("Accept", "application/json");
+        if (token != null && token.startsWith("Bearer ")) {
+            conn.setRequestProperty("Authorization", token);
+        } else if (token != null && !token.isEmpty()) {
+            conn.setRequestProperty("x-device-token", token);
+        }
+        return conn;
+    }
+
+    private static JSONObject read(HttpURLConnection conn) throws Exception {
+        int status = conn.getResponseCode();
+        InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        StringBuilder text = new StringBuilder();
+        if (stream != null) {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) text.append(line);
+            }
+        }
+        JSONObject json = text.length() == 0 ? new JSONObject() : new JSONObject(text.toString());
+        if (status >= 400) {
+            throw new IllegalStateException(json.optString("detail",
+                    "السيرفر رد بخطأ " + status));
+        }
+        return json;
+    }
+}

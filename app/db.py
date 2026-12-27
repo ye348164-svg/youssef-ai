@@ -342,6 +342,9 @@ def init_db():
         for _table in ("tasks", "memories", "projects", "conversations", "approvals", "tool_jobs"):
             _ensure_column(c, _table, "user_id", "user_id INTEGER")
         _ensure_column(c, "tasks", "kind", "kind TEXT NOT NULL DEFAULT 'single'")
+        # Guest onboarding from the Android app: display name + age only.
+        _ensure_column(c, "users", "display_name", "display_name TEXT NOT NULL DEFAULT ''")
+        _ensure_column(c, "users", "age", "age INTEGER")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")
