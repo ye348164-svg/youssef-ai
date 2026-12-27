@@ -756,6 +756,42 @@ def put_provider_key(body: ProviderKeyInput):
     return {"saved": True, **described}
 
 
+class GroqKeyInput(BaseModel):
+    key: str = Field(min_length=1, max_length=400)
+
+
+@app.get("/api/settings/groq-key")
+def get_groq_key_status():
+    """Whether a Groq key is saved for the caller; never the value."""
+    uid = _current_user_id()
+    if uid is None and config.AUTH_MODE == "public":
+        raise HTTPException(401, "سجل دخول الأول.")
+    described = keys.describe_user(uid, "groq") if uid is not None else keys.describe("groq")
+    return {"saved": bool(described["present"]), "source": described["source"]}
+
+
+@app.post("/api/settings/groq-key")
+def put_groq_key(body: GroqKeyInput):
+    """Save the caller's own Groq key from inside the app, effective at once.
+
+    Public mode: only an authenticated registered user, and the key is scoped
+    to that account. Local single-owner mode: the owner on their own machine.
+    The response confirms saving and never repeats the key; nothing logs it.
+    """
+    uid = _current_user_id()
+    if uid is None and config.AUTH_MODE == "public":
+        raise HTTPException(401, "سجل دخول الأول.")
+    try:
+        if uid is not None:
+            described = keys.set_user_key(uid, "groq", body.key)
+        else:
+            described = keys.set_key("groq", body.key)
+    except keys.KeyError_ as exc:
+        raise HTTPException(400, str(exc))
+    providers.clear_health_cache()
+    return {"saved": True, "provider": "groq", "source": described["source"]}
+
+
 @app.post("/api/settings/keys/bulk")
 def put_provider_keys(body: ProviderKeysInput):
     if _current_user_id() is not None:

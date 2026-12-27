@@ -14,6 +14,9 @@ Native Java app (no WebView, no external libraries), Arabic RTL, YE icon.
   office/zip), show a preview/name/size before sending, upload to
   `/api/files/upload` (25 MB cap, caller's isolated workspace), and state
   plainly that visual/video content analysis is not enabled yet.
+- Settings has an optional Groq key field: saved over HTTPS to the
+  caller's own account, encrypted at rest on the server, effective at once;
+  the app only ever shows saved/not-saved, never the value.
 - Server: https://youssef-ai-production.up.railway.app (`/api/users/guest`, `/api/chat`).
 - Session token is encrypted with AndroidKeyStore; name/age/conversation id
   are kept locally so reopening goes straight to chat.

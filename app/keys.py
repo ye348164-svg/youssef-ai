@@ -22,9 +22,14 @@ than anyone expects. So:
    nobody can see.
 """
 
+import base64
+import hashlib
 import json
 import os
+import secrets
 import threading
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # The environment variable each provider already documents. Reading the
 # environment first keeps every existing .env setup working unchanged.
@@ -43,6 +48,7 @@ MAX_KEY_LENGTH = 400
 _lock = threading.Lock()
 # The copy this process holds. Never written anywhere unless a path is set.
 _keys: dict[str, str] = {}
+_user_keys: dict[str, dict[str, str]] = {}
 _loaded = False
 
 
@@ -54,6 +60,61 @@ def _path() -> str:
     from . import config
 
     return (config.PROVIDER_KEYS_PATH or "").strip()
+
+
+def _master_key() -> bytes:
+    """Encryption key for keys at rest; never stored beside ciphertext if env set.
+
+    Prefer an explicit server secret. On Railway the volume is persistent, so a
+    generated 0600 master-key file next to provider_keys.json lets the in-app
+    flow work with zero dashboard setup; it is still separate from the
+    ciphertext file and never returned by any endpoint.
+    """
+    from . import config
+
+    secret = (os.getenv("PROVIDER_KEYS_ENCRYPTION_KEY")
+              or getattr(config, "AUTH_SESSION_SECRET", "") or "").strip()
+    if secret:
+        return hashlib.sha256(secret.encode("utf-8")).digest()
+    path = _path()
+    if not path:
+        # Memory-only phone profile: process-lifetime key is enough.
+        return hashlib.sha256(b"youssef-ai-memory-only").digest()
+    key_path = path + ".key"
+    try:
+        with open(key_path, "rb") as handle:
+            raw = base64.urlsafe_b64decode(handle.read().strip())
+        if len(raw) == 32:
+            return raw
+    except (OSError, ValueError):
+        pass
+    raw = secrets.token_bytes(32)
+    directory = os.path.dirname(key_path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(base64.urlsafe_b64encode(raw))
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    return raw
+
+
+def _encrypt(value: str) -> str:
+    nonce = secrets.token_bytes(12)
+    sealed = AESGCM(_master_key()).encrypt(nonce, value.encode("utf-8"), b"provider-key")
+    return "enc:v1:" + base64.urlsafe_b64encode(nonce + sealed).decode("ascii")
+
+
+def _decrypt(value: str) -> str:
+    if not value.startswith("enc:v1:"):
+        return value  # legacy plaintext file; rewritten encrypted on next save
+    try:
+        raw = base64.urlsafe_b64decode(value[7:].encode("ascii"))
+        return AESGCM(_master_key()).decrypt(raw[:12], raw[12:], b"provider-key").decode("utf-8")
+    except Exception:
+        return ""
 
 
 def _clean(value: str) -> str:
@@ -88,10 +149,26 @@ def _load_file() -> None:
             data = json.load(handle)
     except (OSError, ValueError):
         return
-    if isinstance(data, dict):
+    if isinstance(data, dict) and data.get("version") == 2:
+        for name, value in (data.get("global") or {}).items():
+            if isinstance(value, str):
+                plain = _decrypt(value.strip())
+                if plain:
+                    _keys[str(name)] = plain
+        for uid, values in (data.get("users") or {}).items():
+            if isinstance(values, dict):
+                kept = {}
+                for name, value in values.items():
+                    if isinstance(value, str):
+                        plain = _decrypt(value.strip())
+                        if plain:
+                            kept[str(name)] = plain
+                if kept:
+                    _user_keys[str(uid)] = kept
+    elif isinstance(data, dict):
         for name, value in data.items():
             if isinstance(value, str) and value.strip():
-                _keys[str(name)] = value.strip()
+                _keys[str(name)] = _decrypt(value.strip())
 
 
 def _save_file() -> None:
@@ -106,7 +183,12 @@ def _save_file() -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(_keys, handle, ensure_ascii=False, indent=2)
+            json.dump({
+                "version": 2,
+                "global": {k: _encrypt(v) for k, v in _keys.items()},
+                "users": {uid: {k: _encrypt(v) for k, v in vals.items()}
+                          for uid, vals in _user_keys.items()},
+            }, handle, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
     finally:
         try:
@@ -153,11 +235,51 @@ def clear_key(name: str) -> dict:
     return describe(name)
 
 
-def get_key(name: str) -> str:
-    """The key for this provider, or an empty string. Never logged."""
+def set_user_key(user_id, name: str, value: str) -> dict:
+    """Keep a registered user's own key, encrypted at rest, usable at once."""
+    name = (name or "").strip().lower()
+    if name not in KEY_ENV:
+        raise KeyError_(f"مفيش مزوّد بالاسم ده: {name}")
+    if user_id is None:
+        raise KeyError_("لازم تكون مسجل عشان تحفظ مفتاحك.")
+    cleaned = _clean(value)
+    with _lock:
+        _load_file()
+        _user_keys.setdefault(str(user_id), {})[name] = cleaned
+        _save_file()
+    return describe_user(user_id, name)
+
+
+def describe_user(user_id, name: str) -> dict:
     name = (name or "").strip().lower()
     with _lock:
         _load_file()
+        own = _user_keys.get(str(user_id), {}).get(name, "") if user_id is not None else ""
+    if own:
+        return {"provider": name, "present": True, "source": "user", "hint": hint(own)}
+    described = describe(name)
+    described["source"] = described["source"] or ""
+    return described
+
+
+def get_key(name: str) -> str:
+    """The key for this provider, or an empty string. Never logged.
+
+    A registered user's own key wins for that user's requests only; other
+    users never see or spend it.
+    """
+    name = (name or "").strip().lower()
+    try:
+        from .users import current_user_id
+        uid = current_user_id()
+    except Exception:
+        uid = None
+    with _lock:
+        _load_file()
+        if uid is not None:
+            own = _user_keys.get(str(uid), {}).get(name, "")
+            if own:
+                return own
         remembered = _keys.get(name, "")
     if remembered:
         return remembered
