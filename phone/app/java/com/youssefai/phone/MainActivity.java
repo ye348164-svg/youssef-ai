@@ -112,11 +112,11 @@ public class MainActivity extends Activity {
             int code = PyBridge.start(home.getAbsolutePath(), script.getAbsolutePath(),
                     new File(getFilesDir(), "python.log").getAbsolutePath());
             if (code != 0) {
-                say("التشغيل فشل:\n" + PyBridge.lastError());
+                fail("التشغيل فشل", PyBridge.lastError());
                 return;
             }
         } catch (Throwable problem) {
-            say("فشل التحضير:\n" + problem);
+            fail("فشل التحضير", String.valueOf(problem));
             return;
         }
 
@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
             }
             sleep(500);
         }
-        say("الوكيل ماردّش على 127.0.0.1:" + PORT + ". شوف python.log");
+        fail("الوكيل ماردّش على 127.0.0.1:" + PORT, tailOfLog());
     }
 
     private boolean healthy() {
@@ -526,6 +526,49 @@ public class MainActivity extends Activity {
                     out.write(buffer, 0, read);
                 }
             }
+        }
+    }
+
+    // --------------------------------------------------------------- failure
+    /**
+     * A failure the owner can read and act on: what broke, the last lines of
+     * Python's own log, and a tap to try again. Never a blank screen.
+     */
+    private void fail(String headline, String detail) {
+        String tail = detail == null ? "" : detail.trim();
+        if (tail.length() > 900) {
+            tail = tail.substring(tail.length() - 900);
+        }
+        String text = headline + "\n\n" + tail + "\n\n(اضغط هنا لإعادة المحاولة)";
+        runOnUiThread(() -> {
+            banner.setText(text);
+            banner.setTextIsSelectable(true);
+            banner.setOnClickListener(v -> recreate());
+        });
+    }
+
+    private String tailOfLog() {
+        try {
+            File log = new File(getFilesDir(), "python.log");
+            if (!log.exists()) {
+                return "";
+            }
+            byte[] all = new byte[(int) Math.min(log.length(), 4096)];
+            try (FileInputStream in = new FileInputStream(log)) {
+                long skip = log.length() - all.length;
+                long skipped = 0;
+                while (skipped < skip) {
+                    long step = in.skip(skip - skipped);
+                    if (step <= 0) {
+                        break;
+                    }
+                    skipped += step;
+                }
+                int read = in.read(all);
+                return read > 0 ? new String(all, 0, read, "UTF-8") : "";
+            }
+        } catch (Exception problem) {
+            return "";
         }
     }
 
