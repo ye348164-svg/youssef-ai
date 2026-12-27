@@ -1,14 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.youssefai.phone"
-    android:versionCode="5"
-    android:versionName="1.3">
+    android:versionCode="6"
+    android:versionName="1.4">
 
     <!-- Android gates every socket on this permission, including 127.0.0.1, and
          the WebView talks to the backend over loopback. No traffic leaves the
          phone: no account, no key, no provider is configured, and the app runs
          with airplane mode on. -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Asked for when the microphone button is first used, and never before.
+         Refusing it leaves the whole app usable: the text chat is the app, the
+         microphone is a layer on top of it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Android 11+ hides other apps unless they are named here. Both the speech
+         recognizer and the text-to-speech engine are separate apps, and without
+         this the microphone button would report "not available" on a phone that
+         has them. -->
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 

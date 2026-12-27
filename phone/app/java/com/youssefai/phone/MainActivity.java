@@ -90,6 +90,237 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Voice, from Android's own engines: SpeechRecognizer for hearing and
+     * TextToSpeech for speaking. No key, no account, no network. Every failure
+     * comes back to the page as a sentence the user can read, because a button
+     * that does nothing is the worst outcome.
+     */
+    static final class VoiceBridge implements android.speech.RecognitionListener {
+        static final int ASK_MIC = 7;
+
+        private final Activity activity;
+        private final Handler ui = new Handler(Looper.getMainLooper());
+        private android.webkit.WebView web;
+        private android.speech.SpeechRecognizer recognizer;
+        private android.speech.tts.TextToSpeech tts;
+        private volatile boolean ttsReady = false;
+        private volatile String ttsProblem = "";
+        private volatile String lastHeard = "";
+
+        VoiceBridge(Activity activity) {
+            this.activity = activity;
+            this.tts = new android.speech.tts.TextToSpeech(activity, status -> {
+                if (status != android.speech.tts.TextToSpeech.SUCCESS) {
+                    ttsProblem = "محرك الكلام على الجهاز مش جاهز";
+                    return;
+                }
+                int result = tts.setLanguage(new java.util.Locale("ar"));
+                if (result == android.speech.tts.TextToSpeech.LANG_MISSING_DATA
+                        || result == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
+                    ttsProblem = "الصوت العربي مش متسطّب على الجهاز. نزّله من إعدادات أندرويد ← "
+                            + "اللغة والإدخال ← إخراج النص إلى كلام.";
+                    return;
+                }
+                tts.setSpeechRate(0.95f);
+                ttsReady = true;
+                ttsProblem = "";
+            });
+        }
+
+        void attach(android.webkit.WebView view) {
+            this.web = view;
+        }
+
+        private void emit(String json) {
+            if (web == null) {
+                return;
+            }
+            ui.post(() -> web.evaluateJavascript("window.voiceEvent(" + json + ");", null));
+        }
+
+        private static String quote(String text) {
+            if (text == null) {
+                return "\"\"";
+            }
+            return org.json.JSONObject.quote(text);
+        }
+
+        @android.webkit.JavascriptInterface
+        public String available() {
+            boolean recognizer = false;
+            String reason = "";
+            try {
+                recognizer = android.speech.SpeechRecognizer.isRecognitionAvailable(activity);
+            } catch (Throwable problem) {
+                reason = String.valueOf(problem);
+            }
+            if (!recognizer && reason.isEmpty()) {
+                reason = "محرك التعرف على الكلام مش موجود على الجهاز. محتاج تطبيق جوجل "
+                        + "(Google) أو أي محرك تعرّف مثبّت.";
+            }
+            return "{\"recognizer\":" + recognizer
+                    + ",\"recognizerProblem\":" + quote(reason)
+                    + ",\"tts\":" + ttsReady
+                    + ",\"ttsProblem\":" + quote(ttsProblem) + "}";
+        }
+
+        @android.webkit.JavascriptInterface
+        public String start() {
+            if (!android.speech.SpeechRecognizer.isRecognitionAvailable(activity)) {
+                emit("{\"type\":\"error\",\"message\":" + quote(
+                        "محرك التعرف على الكلام مش موجود على الجهاز.") + "}");
+                return "unavailable";
+            }
+            if (activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                ui.post(() -> activity.requestPermissions(
+                        new String[]{android.Manifest.permission.RECORD_AUDIO}, ASK_MIC));
+                return "asking";
+            }
+            ui.post(this::listen);
+            return "listening";
+        }
+
+        void onPermission(boolean granted) {
+            if (granted) {
+                ui.post(this::listen);
+            } else {
+                emit("{\"type\":\"error\",\"message\":" + quote(
+                        "من غير إذن المايك مفيش صوت. تقدر تكمّل بالكتابة عادي.") + "}");
+            }
+        }
+
+        private void listen() {
+            try {
+                if (recognizer == null) {
+                    recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(activity);
+                    recognizer.setRecognitionListener(this);
+                }
+                android.content.Intent intent = new android.content.Intent(
+                        android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,
+                        new java.util.Locale("ar", "EG").toLanguageTag());
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG");
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+                recognizer.startListening(intent);
+                emit("{\"type\":\"state\",\"state\":\"listening\"}");
+            } catch (Throwable problem) {
+                emit("{\"type\":\"error\",\"message\":" + quote(String.valueOf(problem)) + "}");
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        public void stop() {
+            ui.post(() -> {
+                if (recognizer != null) {
+                    recognizer.stopListening();
+                }
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean speak(String text) {
+            if (!ttsReady || text == null || text.trim().isEmpty()) {
+                return false;
+            }
+            tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "reply");
+            return true;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void shut() {
+            if (tts != null) {
+                tts.stop();
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        public String problem() {
+            return ttsProblem;
+        }
+
+        // ---------------------------------------------------- RecognitionListener
+        @Override
+        public void onReadyForSpeech(android.os.Bundle params) {
+        }
+
+        @Override
+        public void onBeginningOfSpeech() {
+        }
+
+        @Override
+        public void onRmsChanged(float rms) {
+        }
+
+        @Override
+        public void onBufferReceived(byte[] buffer) {
+        }
+
+        @Override
+        public void onEndOfSpeech() {
+            emit("{\"type\":\"state\",\"state\":\"thinking\"}");
+        }
+
+        @Override
+        public void onError(int error) {
+            String message;
+            switch (error) {
+                case android.speech.SpeechRecognizer.ERROR_NO_MATCH:
+                    message = "مسعتش كلام واضح. جرّب تاني.";
+                    break;
+                case android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+                    message = "مفيش كلام وصل. دوس المايك واتكلم.";
+                    break;
+                case android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                    message = "إذن المايك مش متفعّل.";
+                    break;
+                case android.speech.SpeechRecognizer.ERROR_NETWORK:
+                case android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                    message = "محرك التعرّف محتاج نت في الجهاز ده. جرّب تكتب.";
+                    break;
+                default:
+                    message = "التعرّف على الكلام وقف (كود " + error + ").";
+            }
+            emit("{\"type\":\"error\",\"message\":" + quote(message) + "}");
+        }
+
+        @Override
+        public void onResults(android.os.Bundle results) {
+            String text = firstResult(results);
+            if (text.isEmpty()) {
+                emit("{\"type\":\"error\",\"message\":" + quote("مسعتش كلام واضح.") + "}");
+                return;
+            }
+            lastHeard = text;
+            emit("{\"type\":\"final\",\"text\":" + quote(text) + "}");
+        }
+
+        @Override
+        public void onPartialResults(android.os.Bundle partial) {
+            String text = firstResult(partial);
+            if (!text.isEmpty()) {
+                emit("{\"type\":\"partial\",\"text\":" + quote(text) + "}");
+            }
+        }
+
+        @Override
+        public void onEvent(int type, android.os.Bundle params) {
+        }
+
+        private static String firstResult(android.os.Bundle bundle) {
+            if (bundle == null) {
+                return "";
+            }
+            java.util.ArrayList<String> list = bundle.getStringArrayList(
+                    android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+            return list == null || list.isEmpty() || list.get(0) == null ? "" : list.get(0).trim();
+        }
+    }
+
     private static final int PORT = 8731;
     private static final int PICK_MODEL = 42;
     private static final long GGUF_MIN_BYTES = 1L * 1024 * 1024;
@@ -101,6 +332,7 @@ public class MainActivity extends Activity {
     private ScrollView logScroll;
     private Button choose;
     private Button share;
+    private VoiceBridge voice;
     private boolean loaded = false;
     private volatile boolean copying = false;
 
@@ -158,6 +390,9 @@ public class MainActivity extends Activity {
         // in the Android keystore, and the page only ever sees them to hand them
         // to the backend that is running in this same app.
         web.addJavascriptInterface(new KeyBridge(this), "YoussefKeys");
+        voice = new VoiceBridge(this);
+        voice.attach(web);
+        web.addJavascriptInterface(voice, "YoussefVoice");
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -859,6 +1094,15 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- helpers
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] granted) {
+        super.onRequestPermissionsResult(request, permissions, granted);
+        if (request == VoiceBridge.ASK_MIC && voice != null) {
+            voice.onPermission(granted.length > 0
+                    && granted[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        }
+    }
+
     private void say(String text) {
         runOnUiThread(() -> banner.setText(text));
     }
