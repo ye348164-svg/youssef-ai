@@ -29,7 +29,7 @@ from typing import Any
 
 from .. import config
 from ..agent import approvals as approvals_store
-from .. import lessons
+from .. import lessons, lessons_text
 from ..db import connect
 from ..services import audit
 from ..services.secrets import redact, redact_tree
@@ -223,9 +223,10 @@ def _capture_tool_failure(tool_name: str, args: dict, error: str, request: "Exec
     hint = f" ({description})" if description else ""
     # The error string is redacted before it is stored: a lesson is text that is
     # later put in front of the model, so it must not carry a token or a key.
+    trigger, correct = lessons_text.tool_failure(tool_name, redact(str(error)), hint)
     lessons.safe_capture(
-        f"{tool_name} failed: {redact(str(error))}",
-        f"before calling {tool_name} again, fix what the error names{hint}",
+        trigger,
+        correct,
         wrong=_args_summary(args),
         source_kind="tool_failure",
         source_ref=f"tool:{tool_name}:task:{request.task_id or '-'}:step:{request.step_id or '-'}",

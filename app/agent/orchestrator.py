@@ -717,9 +717,12 @@ class Orchestrator:
             # said, and that it failed. Capture only; it changes no decision.
             from ..services.secrets import redact
 
+            from .. import lessons_text
+
+            trigger, correct = lessons_text.task_error(redact(str(error)))
             lessons.safe_capture(
-                f"the task failed: {redact(str(error))}",
-                "do not repeat the same steps; the failure above names what stopped it",
+                trigger,
+                correct,
                 wrong="",
                 source_kind="task_error",
                 source_ref=f"task:{task_id}",

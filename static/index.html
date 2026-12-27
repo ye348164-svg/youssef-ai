@@ -234,7 +234,7 @@ a{color:var(--blue);text-decoration:none}
 .lesson .body{margin-top:8px;display:grid;gap:8px}
 .lesson .line{display:grid;grid-template-columns:78px 1fr;gap:10px;font-size:13px;line-height:1.85}
 .lesson .line .k{color:var(--dim);font-size:12px;padding-top:2px}
-.lesson .line .v{overflow-wrap:anywhere;min-width:0}
+.lesson .line .v{overflow-wrap:anywhere;min-width:0;text-align:start}
 .lesson .facts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
 table.audit{width:100%;border-collapse:collapse;font-size:12.5px}
 table.audit th{text-align:right;color:var(--dim);font-weight:600;font-size:11.5px;padding:8px 10px;
@@ -1393,11 +1393,11 @@ function renderLesson(l){
   const st = l.status || 'hint';
   const stLabel = st === 'rule' ? 'قاعدة' : (st === 'retired' ? 'موقوفة' : 'تلميح');
   return `<div class="item lesson" style="cursor:default" data-lesson="${esc(l.id)}">
-    <div class="t"><span>${esc(l.trigger)}</span>
+    <div class="t"><span dir="auto">${esc(l.trigger)}</span>
       <span class="acts"><span class="tag ${st}">${esc(stLabel)}</span></span></div>
     <div class="body">
-      ${l.wrong ? `<div class="line"><div class="k">اللي حصل</div><div class="v">${esc(l.wrong)}</div></div>` : ''}
-      <div class="line"><div class="k">يعمل إيه</div><div class="v">${esc(l.correct)}</div></div>
+      ${l.wrong ? `<div class="line"><div class="k">اللي حصل</div><div class="v" dir="auto">${esc(l.wrong)}</div></div>` : ''}
+      <div class="line"><div class="k">يعمل إيه</div><div class="v" dir="auto">${esc(l.correct)}</div></div>
     </div>
     <div class="facts"><span class="badge">${lessonFacts(l)}</span>
       <span class="badge">#${esc(l.id)} · ${stamp(l.created_at)}</span>
@@ -1492,7 +1492,7 @@ async function loadContext(){
 }
 function renderContextItem(r){
   return `<div class="item" style="cursor:default" data-ctx="${esc(r.id)}">
-    <div class="t"><span>${esc(r.content)}</span>
+    <div class="t"><span dir="auto">${esc(r.content)}</span>
       <span class="acts">
         <button class="btn ghost mini" data-ctx-edit="${esc(r.id)}" type="button">تعديل</button>
         <button class="btn danger mini" data-ctx-del="${esc(r.id)}" type="button">حذف</button>

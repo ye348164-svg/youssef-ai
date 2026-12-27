@@ -146,7 +146,49 @@ def migrate() -> dict:
     except sqlite3.OperationalError as exc:  # a build without FTS5 is not a crash
         stats["error"] = str(exc)
         _FTS_STATE["available"] = False
+    stats["arabic"] = migrate_english_text()
     _ENSURED["done"] = True
+    return stats
+
+
+def migrate_english_text() -> dict:
+    """Rewrite the lessons this codebase stored in English, before it spoke Arabic.
+
+    Only the templates app/lessons_text.py owns are matched, and matching is
+    anchored, so a lesson a person wrote by hand, and a tool's own error string,
+    are left exactly as stored. The fingerprint is recomputed with the new text
+    so the next identical failure still lands on this row instead of creating a
+    second one, and search_text is rebuilt so the full-text index matches the
+    Arabic sentence.
+
+    Idempotent: a row that has been rewritten no longer matches a template, so a
+    second start finds nothing to do.
+    """
+    from .lessons_text import arabize
+
+    stats = {"checked": 0, "rewritten": 0, "skipped": 0}
+    with connect() as c:
+        rows = c.execute("SELECT id, trigger, wrong, correct FROM lessons").fetchall()
+    for row in rows:
+        stats["checked"] += 1
+        new_trigger, new_correct = arabize(row["trigger"], row["correct"])
+        if new_trigger is None and new_correct is None:
+            continue
+        trigger = _one_line(new_trigger or row["trigger"])
+        correct = _one_line(new_correct or row["correct"])
+        try:
+            with connect() as c:
+                c.execute(
+                    "UPDATE lessons SET trigger=?, correct=?, fingerprint=?, search_text=?, "
+                    "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (trigger, correct, fingerprint(trigger, row["wrong"]),
+                     _search_text(trigger, row["wrong"], correct), row["id"]),
+                )
+            stats["rewritten"] += 1
+        except sqlite3.IntegrityError:
+            # Another row already carries that fingerprint: leave this one as it
+            # is rather than lose a lesson to a merge.
+            stats["skipped"] += 1
     return stats
 
 

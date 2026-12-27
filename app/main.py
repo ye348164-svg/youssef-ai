@@ -8,7 +8,7 @@ from pathlib import Path
 from . import streams
 from .db import init_db, connect
 from .memory import add_memory, delete_memory, edit_memory, recent_memories, retrieve_memories, search_memories
-from . import base_layer, lessons, prompt_assembly, user_context
+from . import base_layer, lessons, lessons_text, prompt_assembly, user_context
 from .memory import status as memory_status
 from . import config, llm, providers
 from .llm import chat_with_provider
@@ -95,9 +95,10 @@ def _capture_correction(message: str, history_messages: list[dict], conversation
         (str(m.get("content") or "") for m in reversed(history_messages) if m.get("role") == "assistant"),
         "",
     )
+    trigger, correct = lessons_text.user_correction(message[:200])
     lessons.safe_capture(
-        f"the user corrected the agent: {message[:120]}",
-        f"follow the user's correction: {message[:200]}",
+        trigger[:200],
+        correct,
         wrong=previous[:200],
         source_kind="user_correction",
         source_ref=f"conversation:{conversation_id}",
