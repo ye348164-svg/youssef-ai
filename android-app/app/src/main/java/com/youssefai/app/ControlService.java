@@ -100,8 +100,8 @@ public class ControlService extends AccessibilityService {
     private String execute(String type, JSONObject payload) throws Exception {
         switch (type) {
             case "open_app":
-                openApp(payload.optString("package"), payload.optString("app"));
-                return "اتفتح التطبيق";
+                return "اتفتح التطبيق: " + openApp(
+                        payload.optString("package"), payload.optString("app"));
             case "back":
                 if (!performGlobalAction(GLOBAL_ACTION_BACK)) throw new IllegalStateException("رجوع فشل");
                 return "رجوع";
@@ -125,26 +125,38 @@ public class ControlService extends AccessibilityService {
         }
     }
 
-    private void openApp(String pkg, String label) throws Exception {
+    private String openApp(String pkg, String label) throws Exception {
         PackageManager pm = getPackageManager();
-        String target = pkg;
-        if (target == null || target.isEmpty()) target = packageForLabel(label);
-        Intent intent = target == null ? null : pm.getLaunchIntentForPackage(target);
-        if (intent == null) throw new IllegalStateException("التطبيق مش موجود على التليفون: " + label);
+        String target = pkg == null ? "" : pkg.trim();
+        Intent intent = target.isEmpty() ? null : pm.getLaunchIntentForPackage(target);
+        String shown = label == null || label.trim().isEmpty() ? target : label.trim();
+        if (intent == null) {
+            // Any launchable app installed on this phone, by Arabic or
+            // English name, transliteration, partial name, or close spelling.
+            InstalledApps.Match match = InstalledApps.resolve(this, label);
+            if (match == null && !target.isEmpty()) {
+                match = InstalledApps.resolve(this, target);
+            }
+            if (match == null) {
+                throw new IllegalStateException(
+                        "التطبيق مش موجود على التليفون أو اسمه مختلف: " + shown);
+            }
+            target = match.packageName;
+            shown = match.label;
+            intent = pm.getLaunchIntentForPackage(target);
+            if (intent == null) {
+                throw new IllegalStateException("التطبيق ده ما بيفتحش من بره: " + shown);
+            }
+        } else {
+            try {
+                ApplicationInfo info = pm.getApplicationInfo(target, 0);
+                shown = pm.getApplicationLabel(info).toString();
+            } catch (Exception ignored) {}
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
         sleep(1800);
-    }
-
-    private String packageForLabel(String label) {
-        PackageManager pm = getPackageManager();
-        List<ApplicationInfo> apps = pm.getInstalledApplications(0);
-        for (ApplicationInfo app : apps) {
-            if (pm.getApplicationLabel(app).toString().equalsIgnoreCase(label.trim())) {
-                return app.packageName;
-            }
-        }
-        return null;
+        return shown;
     }
 
     private String sendMessage(JSONObject payload) throws Exception {

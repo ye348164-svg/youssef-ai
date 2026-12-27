@@ -32,6 +32,12 @@ final class Store {
     static void setServer(Context c, String v) { prefs(c).edit().putString("server", v.trim()).apply(); }
     static boolean stopped(Context c) { return prefs(c).getBoolean("stopped", false); }
     static void setStopped(Context c, boolean v) { prefs(c).edit().putBoolean("stopped", v).apply(); }
+    static boolean wakeWordEnabled(Context c) {
+        return prefs(c).getBoolean("wake_word_enabled", false);
+    }
+    static void setWakeWordEnabled(Context c, boolean v) {
+        prefs(c).edit().putBoolean("wake_word_enabled", v).apply();
+    }
     static boolean paired(Context c) { return !token(c).isEmpty(); }
 
     static void saveToken(Context c, String token) {

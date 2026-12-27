@@ -85,10 +85,30 @@ _APP_ALIASES = {
     "فري فاير": "Free Fire", "free fire": "Free Fire",
     "ماين كرافت": "Minecraft", "minecraft": "Minecraft",
     "اعدادات التليفون": "الإعدادات", "phone settings": "الإعدادات",
+    "اعدادات": "الإعدادات", "settings": "الإعدادات",
+    "متجر بلاي": "Google Play", "بلاي ستور": "Google Play",
+    "play store": "Google Play", "المتجر": "Google Play", "google play": "Google Play",
+    "شات جي بي تي": "ChatGPT", "تشات جي بي تي": "ChatGPT",
+    "chat gpt": "ChatGPT", "جيمناي": "Gemini", "جيميناي": "Gemini",
+    "كلود": "Claude", "كوبايلوت": "Copilot",
+    "بينترست": "Pinterest", "لينكد ان": "LinkedIn", "ريديت": "Reddit",
+    "ديسكورد": "Discord", "ساوند كلاود": "SoundCloud",
+    "انغامي": "Anghami", "شاهد": "Shahid", "واتش ات": "Watch It",
+    "امازون": "Amazon", "نون": "Noon", "جوميا": "Jumia",
+    "طلبات": "Talabat", "اوبر": "Uber", "كريم": "Careem",
+    "انستاباي": "InstaPay", "فوري": "Fawry",
+    "فودافون": "Vodafone", "اورانج": "Orange",
+    "اف سي موبايل": "FC Mobile", "فيفا موبايل": "FC Mobile",
+    "كاندي كراش": "Candy Crush", "صب واي": "Subway Surfers",
+    "تمبل ران": "Temple Run", "درايف": "Drive", "مستندات": "Docs",
+    "ترجمه": "Translate", "مترجم": "Translate",
+    "هاتف": "Phone", "مكالمات": "Phone", "رسايل": "Messages",
+    "جهات الاتصال": "Contacts", "ملفات": "Files",
+    "ملاحظات": "Notes", "طقس": "Weather", "محفظه": "Wallet",
 }
 # «افتح الملف/الرابط/المحادثة» is not a phone command.
 _NOT_APPS = {"ملف", "رابط", "لينك", "محادثه", "شات", "كتاب", "صفحه", "موقع",
-             "اعدادات", "باب", "نافذه", "file", "link", "chat", "settings"}
+             "باب", "نافذه", "file", "link", "chat"}
 _OPEN_VERB_RE = re.compile(
     r"^(?:لو سمحت\s+|من فضلك\s+|please\s+)?"
     r"(?:(?:ممكن|تقدر|عايزك|عاوزك|ياريت)\s+(?:تفتح|تشغل|تفتحلي|تشغللي)\s+"
@@ -126,10 +146,10 @@ def parse_open_app_command(text: str) -> str | None:
             app = app[: -len(suffix)].strip()
     if app.startswith("ال") and len(app) > 2:
         app = app[2:].strip()
-    if not app or app.split()[0] in _NOT_APPS or len(app) > 40 or len(app.split()) > 4:
-        return None
     if app in _APP_ALIASES:
         return _APP_ALIASES[app]
+    if not app or app.split()[0] in _NOT_APPS or len(app) > 60 or len(app.split()) > 6:
+        return None
     if not re.fullmatch(r"[\w\u0600-\u06ff ]+", app):
         return None
     return app
