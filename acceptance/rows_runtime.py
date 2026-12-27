@@ -202,8 +202,9 @@ def r20_arabic_roundtrip(st: Stack, row: Row) -> None:
     answer = (body or {}).get("answer", "") if isinstance(body, dict) else ""
     row.notes.append(f"answer: {clip(answer, 300)}")
     row.notes.append(
-        "the reply is Arabic script, but it does not answer the question: it talks about a file "
-        "the test created. This row grades the plumbing only; the model's Arabic is graded in R21."
+        "the reply is Arabic script, but it does not answer the question: the 0.5B model "
+        "echoes its own system prompt or dodges. This row grades the plumbing only; the "
+        "model's Arabic is graded in R21."
     )
     checks = [
         row.ok(status == 200, f"HTTP {status}"),
@@ -256,7 +257,7 @@ def r22_tool_registry(st: Stack, row: Row) -> None:
     unknown_status, _ = st.post(row, "/api/tools/definitely_not_a_tool/run", {"args": {}})
     checks = [
         row.ok(status == 200, f"HTTP {status}"),
-        row.ok(names == ["calculator", "workspace_list", "workspace_read", "workspace_write"],
+        row.ok(names == ["calculator", "shell_run", "workspace_list", "workspace_read", "workspace_write"],
                f"tools: {names}"),
         row.ok(unknown_status == 404, f"an unknown tool is refused (HTTP {unknown_status})"),
     ]

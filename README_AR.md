@@ -56,9 +56,9 @@ uvicorn app.main:app --reload
 المرحلة الثانية مبنية فوق المرحلة الأولى: مفيش أي صفحة أو جدول أو ملف من المرحلة الأولى اتشال، والواجهة زي ما هي.
 
 - **المخطط (Basic Planner):** بيحوّل الهدف لخطوات مرتبة بقواعد كلمات مفتاحية عربي/إنجليزي. مفيش أي استدعاء لموديل ذكاء اصطناعي في التخطيط.
-- **سجل الأدوات (Tool Registry):** `calculator` و `workspace_list` و `workspace_read` و `workspace_write`.
+- **سجل الأدوات (Tool Registry):** `calculator` و `workspace_list` و `workspace_read` و `workspace_write` و `shell_run`.
 - **الأدوات:** الحاسبة بتشتغل من غير `eval` وترفض أي كود. أدوات مساحة العمل محصورة جوّه مجلد `workspace/` وترفض `..` والمسارات المطلقة.
-- **بوابة الموافقة:** أي أداة بتكتب (`workspace_write`) مبتنفذش لوحدها. المهمة بتقف على `awaiting_approval` لحد ما توافق أو ترفض من `/api/approvals/{id}/approve` أو `/reject`.
+- **بوابة الموافقة:** أي أداة خطرة (`workspace_write` و `shell_run`) مبتنفذش لوحدها. المهمة بتقف على `awaiting_approval` لحد ما توافق أو ترفض من `/api/approvals/{id}/approve` أو `/reject`.
 - **الذاكرة:** كل مهمة خلصت بتتسجل في SQLite بنوع `task`، والجداول الجديدة `tasks` و `task_steps` و `approvals`.
 - **الاختبارات:** `pip install -r requirements-dev.txt` ثم `python -m pytest tests -q` — 24 اختبار ناجح.
 

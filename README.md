@@ -141,6 +141,7 @@ Task states: `running` → `completed` | `failed` | `awaiting_approval` | `rejec
 | `workspace_list` | safe | Lists a folder inside the workspace. |
 | `workspace_read` | safe | Reads a UTF-8 text file inside the workspace. |
 | `workspace_write` | **confirm** | Writes a UTF-8 text file inside the workspace. Requires approval. |
+| `shell_run` | **confirm** | Runs a command inside the workspace with an allow-listed environment, capped output (64 KB per stream), a timeout, and its own process group. Requires approval, and the approval shows the exact command. This is not a jail: the command runs with the server's own permissions. |
 
 Every workspace path is resolved and checked against `WORKSPACE_DIR`. Absolute paths and `..` escapes are refused before any file operation.
 
