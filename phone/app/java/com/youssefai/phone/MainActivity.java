@@ -3,6 +3,7 @@ package com.youssefai.phone;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -136,14 +137,27 @@ public class MainActivity extends Activity {
         diag("boot: filesDir=" + getFilesDir().getAbsolutePath());
         diag("boot: python home=" + home.getAbsolutePath() + " exists=" + home.exists());
         diag("boot: bootstrap=" + script.getAbsolutePath() + " exists=" + script.exists());
+        // Everything the user owns (model, database, workspace) lives here, outside
+        // the code tree, so replacing the tree on an app update never touches it.
+        File data = new File(getFilesDir(), "data");
         try {
-            if (!script.exists()) {
+            data.mkdirs();
+            migrateLegacyData(home, data);
+            File stamp = new File(getFilesDir(), "pyroot.version");
+            String version = installedVersion();
+            String stamped = readText(stamp);
+            // An app update must replace the unpacked tree. Leaving the old one in
+            // place is what made a phone run import an extension module from a tree
+            // that no longer matches the APK.
+            if (!script.exists() || !version.equals(stamped)) {
                 say("بفكّ بايثون والتطبيق…");
+                deleteTree(home);
                 int entries = unpack("pyroot.zip", home);
+                writeText(stamp, version);
                 // Only data goes here: pure-Python stdlib, the app, the profile.
                 // Native modules never do, because Android 10+ will not dlopen a
                 // library from this directory.
-                diag("boot: pyroot.zip extracted " + entries + " entries");
+                diag("boot: pyroot.zip extracted " + entries + " entries for version " + version);
             }
             clearPartialCopies(home);
             diag("boot: profile/bootstrap.py exists=" + script.exists()
@@ -154,7 +168,7 @@ public class MainActivity extends Activity {
             String nativeLibs = getApplicationInfo().nativeLibraryDir;
             diag("boot: nativeLibraryDir=" + nativeLibs);
             int code = PyBridge.start(home.getAbsolutePath(), script.getAbsolutePath(),
-                    log.getAbsolutePath(), nativeLibs);
+                    log.getAbsolutePath(), nativeLibs, data.getAbsolutePath());
             diag("boot: PyBridge.start returned " + code);
             if (code != 0) {
                 fail("التشغيل فشل (كود " + code + ")", PyBridge.lastError());
@@ -645,6 +659,103 @@ public class MainActivity extends Activity {
     }
 
     // --------------------------------------------------------------- unpack
+    /** The installed version, so the unpacked tree can be replaced when it changes. */
+    private String installedVersion() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionCode + "/" + info.versionName;
+        } catch (Throwable problem) {
+            return "unknown";
+        }
+    }
+
+    private static String readText(File file) {
+        if (!file.exists()) {
+            return "";
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[(int) file.length()];
+            int read = in.read(buffer);
+            return read <= 0 ? "" : new String(buffer, 0, read, "UTF-8").trim();
+        } catch (IOException problem) {
+            return "";
+        }
+    }
+
+    private static void writeText(File file, String text) {
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(text.getBytes("UTF-8"));
+        } catch (IOException problem) {
+            // The stamp is an optimisation; the next launch simply unpacks again.
+        }
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteTree(child);
+            }
+        }
+        file.delete();
+    }
+
+    /** Older builds kept the model and the database inside the code tree. */
+    private void migrateLegacyData(File home, File data) {
+        File legacy = new File(home, "data");
+        String[] names = legacy.list();
+        if (names == null || names.length == 0) {
+            return;
+        }
+        boolean moved = false;
+        for (String name : names) {
+            File from = new File(legacy, name);
+            File to = new File(data, name);
+            if (to.exists()) {
+                continue;
+            }
+            if (from.renameTo(to)) {
+                moved = true;
+                continue;
+            }
+            try {
+                copyTree(from, to);
+                deleteTree(from);
+                moved = true;
+            } catch (IOException problem) {
+                diag("boot: could not move " + from + ": " + problem);
+            }
+        }
+        if (moved) {
+            diag("boot: moved the model and data out of the code tree into " + data);
+        }
+    }
+
+    private static void copyTree(File from, File to) throws IOException {
+        if (from.isDirectory()) {
+            to.mkdirs();
+            File[] children = from.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    copyTree(child, new File(to, child.getName()));
+                }
+            }
+            return;
+        }
+        File parent = to.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+        try (FileInputStream in = new FileInputStream(from);
+             FileOutputStream out = new FileOutputStream(to)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+    }
+
     private int unpack(String asset, File target) throws IOException {
         int entries = 0;
         try (ZipInputStream zip = new ZipInputStream(getAssets().open(asset))) {

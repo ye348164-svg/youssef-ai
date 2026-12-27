@@ -14,6 +14,8 @@
 #include <jni.h>
 #include <Python.h>
 
+#include <dlfcn.h>
+
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -49,7 +51,8 @@ void set_error(const char * text) {
 
 void capture_python_error(const char * where) {
     if (!PyErr_Occurred()) {
-        set_error("");
+        std::fprintf(g_log, "no Python exception was set for %s\n", where ? where : "?");
+        std::fflush(g_log);
         return;
     }
     PyObject * type = nullptr;
@@ -87,12 +90,48 @@ void capture_python_error(const char * where) {
     std::fflush(g_log);
 }
 
+/* libpython must be in the global symbol group before any extension module is
+ * loaded. Android loads a Java System.loadLibrary library into the app's local
+ * group, so a module dlopen'd afterwards cannot see PyLong_Type and friends and
+ * dies with "cannot locate symbol". Re-opening the same library with
+ * RTLD_GLOBAL promotes it (and everything already loaded) to the global group.
+ * The phone log is the reason this exists: the interpreter started fine and
+ * import sqlite3 failed on the very first Python symbol. */
+void promote_libpython(const char * libs_dir) {
+    const char * names[] = {"libpython3.13.so", "libpython3.so", nullptr};
+    void * handle = nullptr;
+    if (libs_dir != nullptr && libs_dir[0] != '\0') {
+        std::string absolute = std::string(libs_dir) + "/libpython3.13.so";
+        handle = dlopen(absolute.c_str(), RTLD_NOW | RTLD_GLOBAL);
+        if (handle != nullptr) {
+            log_line("libpython promoted to the global group via %s", absolute.c_str());
+            return;
+        }
+        const char * reason = dlerror();
+        log_line("dlopen(%s, RTLD_GLOBAL) failed: %s", absolute.c_str(), reason ? reason : "?");
+    }
+    for (int i = 0; names[i] != nullptr; ++i) {
+        handle = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
+        if (handle != nullptr) {
+            log_line("libpython promoted to the global group via %s", names[i]);
+            return;
+        }
+        const char * reason = dlerror();
+        log_line("dlopen(%s, RTLD_GLOBAL) failed: %s", names[i], reason ? reason : "?");
+    }
+    /* Not fatal here: on a host build libpython is linked in, not dlopen'd. */
+    log_line("libpython could not be promoted; extension modules may not resolve Python symbols");
+}
+
 /* Every script and self-test line runs in a dict this file builds itself.
  * PyEval_GetGlobals() is NULL when nothing is running yet, and CPython answers
  * a NULL globals with "globals must be a real dict" - which is exactly what the
  * first phone run reported. A script also needs __file__ (bootstrap.py reads it
  * to find the app tree) and __name__ __main__, so they are set here. */
 PyObject * new_globals(const char * filename) {
+    /* A failed import earlier must not poison this call: a pending exception here
+     * made the next self-test line report "no globals dict" and hid the real one. */
+    PyErr_Clear();
     PyObject * globals = PyDict_New();
     if (globals == nullptr) {
         return nullptr;
@@ -127,8 +166,7 @@ PyObject * new_globals(const char * filename) {
     PyDict_SetItemString(globals, "__loader__", Py_None);
     Py_DECREF(Py_None);
     if (PyErr_Occurred()) {
-        Py_DECREF(globals);
-        return nullptr;
+        PyErr_Clear();
     }
     return globals;
 }
@@ -168,10 +206,92 @@ void log_interpreter_state() {
     Py_DECREF(sys);
 }
 
+/* bootstrap.py installs the native finder, but the self-test runs before it.
+ * Install the same finder here first, so the self-test imports extension modules
+ * the way the app will, from lib<module>.so in the native library directory. */
+void install_native_finder() {
+    const char * code =
+        "import os, sys\n"
+        "profile = os.environ.get('PHONE_PROFILE', '')\n"
+        "libs = os.environ.get('PHONE_NATIVE_LIBS', '')\n"
+        "if profile and profile not in sys.path:\n"
+        "    sys.path.insert(0, profile)\n"
+        "if profile and libs and os.path.isdir(libs):\n"
+        "    import native_finder\n"
+        "    native_finder.install(libs)\n"
+        "    print('native finder installed:', libs, flush=True)\n"
+        "else:\n"
+        "    print('native finder not installed: profile=', profile, 'libs=', libs, flush=True)\n";
+    PyObject * globals = new_globals("<native-finder>");
+    if (globals == nullptr) {
+        capture_python_error("building the globals for the native finder");
+        return;
+    }
+    PyObject * result = PyRun_String(code, Py_file_input, globals, globals);
+    if (result == nullptr) {
+        capture_python_error("installing the native finder");
+    } else {
+        Py_DECREF(result);
+    }
+    Py_DECREF(globals);
+}
+
+/* Import every extension module the app ships, one at a time, and keep going.
+ * A module that cannot load is a line in the log, not a dead app: the phone run
+ * that reported one broken module told us nothing about the other 46. Each name
+ * is printed before its import, so a module that crashes the process still
+ * leaves its name as the last line. */
+int sweep_extension_modules() {
+    const char * sweep =
+        "import os, sys\n"
+        "d = os.environ.get('PHONE_NATIVE_LIBS', '')\n"
+        "names = []\n"
+        "if d and os.path.isdir(d):\n"
+        "    for f in sorted(os.listdir(d)):\n"
+        "        if f.startswith('lib_') and f.endswith('.so'):\n"
+        "            names.append(f[3:-3])\n"
+        "failed = []\n"
+        "for name in names:\n"
+        "    print('module: trying', name, flush=True)\n"
+        "    try:\n"
+        "        __import__(name)\n"
+        "        print('module: ok', name, flush=True)\n"
+        "    except BaseException as exc:\n"
+        "        failed.append((name, type(exc).__name__, str(exc)[:300]))\n"
+        "        print('module: FAILED', name, type(exc).__name__, str(exc)[:300], flush=True)\n"
+        "print('module sweep:', len(names) - len(failed), 'ok,', len(failed), 'failed', flush=True)\n"
+        "for name, kind, text in failed:\n"
+        "    print('module sweep failure:', name, kind, text, flush=True)\n"
+        "globals()['_sweep_failed'] = len(failed)\n";
+    PyObject * globals = new_globals("<module-sweep>");
+    if (globals == nullptr) {
+        capture_python_error("building the module-sweep globals");
+        return 0;
+    }
+    PyObject * result = PyRun_String(sweep, Py_file_input, globals, globals);
+    int failed = 0;
+    if (result == nullptr) {
+        capture_python_error("the extension module sweep");
+    } else {
+        Py_DECREF(result);
+        PyObject * count = PyDict_GetItemString(globals, "_sweep_failed");
+        if (count != nullptr) {
+            failed = (int) PyLong_AsLong(count);
+            if (failed < 0) {
+                failed = 0;
+                PyErr_Clear();
+            }
+        }
+    }
+    Py_DECREF(globals);
+    return failed;
+}
+
 /* The self-test the phone needed: one line per import, and the first one that
  * fails says which module and why. It runs before the server, so a broken tree
  * is a readable line rather than a server that never answers. */
-bool self_test() {
+int self_test() {
+    int failures = 0;
     log_line("self-test: interpreter is up, checking what the app needs");
     const char * checks[] = {
         "import sys, os; print('self-test: os ok', os.getcwd(), flush=True)",
@@ -197,12 +317,18 @@ bool self_test() {
             capture_python_error(checks[i]);
             std::fprintf(g_log, "self-test FAILED at: %s\n", checks[i]);
             std::fflush(g_log);
-            return false;
+            ++failures;
+        } else {
+            Py_DECREF(result);
         }
-        Py_DECREF(result);
     }
-    log_line("self-test: all checks passed");
-    return true;
+    failures += sweep_extension_modules();
+    if (failures == 0) {
+        log_line("self-test: all checks passed");
+    } else {
+        log_line("self-test: %d checks failed; carrying on so the log shows everything", failures);
+    }
+    return failures;
 }
 
 }  // namespace
@@ -219,11 +345,12 @@ Java_com_youssefai_phone_PyBridge_lastError(JNIEnv * env, jclass) {
 JNIEXPORT jint JNICALL
 Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_home,
                                         jstring script_path, jstring log_path,
-                                        jstring native_libs) {
+                                        jstring native_libs, jstring data_dir) {
     const char * home = env->GetStringUTFChars(python_home, nullptr);
     const char * script = env->GetStringUTFChars(script_path, nullptr);
     const char * log = env->GetStringUTFChars(log_path, nullptr);
     const char * libs = native_libs ? env->GetStringUTFChars(native_libs, nullptr) : nullptr;
+    const char * data = data_dir ? env->GetStringUTFChars(data_dir, nullptr) : nullptr;
 
     if (log != nullptr && log[0] != '\0') {
         g_log = std::fopen(log, "a");
@@ -243,8 +370,26 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
         // it and installs the finder that maps a module name to lib<name>.so.
         setenv("PHONE_NATIVE_LIBS", libs, 1);
     }
+    if (data != nullptr) {
+        // Outside the code tree, so replacing the unpacked tree on an app update
+        // never deletes the model, the database or the workspace.
+        setenv("PHONE_DATA", data, 1);
+    }
+    {
+        // The self-test runs before bootstrap.py, so the finder that maps a module
+        // name to lib<module>.so has to be installed here or the self-test imports
+        // through the plain import machinery and finds nothing.
+        std::string profile = script;
+        std::size_t cut = profile.find_last_of('/');
+        if (cut != std::string::npos) {
+            profile.erase(cut);
+            setenv("PHONE_PROFILE", profile.c_str(), 1);
+        }
+    }
     setenv("PYTHONUNBUFFERED", "1", 1);
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
+
+    promote_libpython(libs);
 
     /* Everything Python prints goes to the same log. */
     if (g_log != nullptr) {
@@ -267,6 +412,7 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
         env->ReleaseStringUTFChars(script_path, script);
         env->ReleaseStringUTFChars(log_path, log);
         if (libs != nullptr) env->ReleaseStringUTFChars(native_libs, libs);
+        if (data != nullptr) env->ReleaseStringUTFChars(data_dir, data);
         return 2;
     }
 
@@ -286,6 +432,7 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
         env->ReleaseStringUTFChars(script_path, script);
         env->ReleaseStringUTFChars(log_path, log);
         if (libs != nullptr) env->ReleaseStringUTFChars(native_libs, libs);
+        if (data != nullptr) env->ReleaseStringUTFChars(data_dir, data);
         return 2;
     }
     PyStatus home_status = PyConfig_SetString(&config, &config.home, wide_home);
@@ -327,19 +474,24 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
         env->ReleaseStringUTFChars(script_path, script);
         env->ReleaseStringUTFChars(log_path, log);
         if (libs != nullptr) env->ReleaseStringUTFChars(native_libs, libs);
+        if (data != nullptr) env->ReleaseStringUTFChars(data_dir, data);
         return 2;
     }
     log_line("interpreter initialised");
     log_interpreter_state();
+    install_native_finder();
 
-    if (!self_test()) {
-        /* The self-test already reported which import failed. capture_python_error
-         * clears the exception, so the return value - not PyErr_Occurred - decides. */
-        env->ReleaseStringUTFChars(python_home, home);
-        env->ReleaseStringUTFChars(script_path, script);
-        env->ReleaseStringUTFChars(log_path, log);
-        if (libs != nullptr) env->ReleaseStringUTFChars(native_libs, libs);
-        return 3;
+    /* A failing self-test no longer stops the boot: the phone needs the whole
+     * picture in one run, and bootstrap.py reports its own failure in full. The
+     * count goes into the banner so the screen still says what is broken. */
+    int self_test_failures = self_test();
+    if (self_test_failures > 0) {
+        char summary[256];
+        std::snprintf(summary, sizeof(summary),
+                      "%d startup check(s) failed - see the log for the exact module",
+                      self_test_failures);
+        set_error(summary);
+        log_line("%s", summary);
     }
 
     FILE * file = std::fopen(script, "r");
@@ -373,6 +525,7 @@ Java_com_youssefai_phone_PyBridge_start(JNIEnv * env, jclass, jstring python_hom
     env->ReleaseStringUTFChars(script_path, script);
     env->ReleaseStringUTFChars(log_path, log);
     if (libs != nullptr) env->ReleaseStringUTFChars(native_libs, libs);
+    if (data != nullptr) env->ReleaseStringUTFChars(data_dir, data);
     return result;
 }
 

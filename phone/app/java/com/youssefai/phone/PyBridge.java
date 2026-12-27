@@ -15,7 +15,7 @@ public final class PyBridge {
      * @return 0 when it ran, 1 when Python raised, 2 when the interpreter could not start.
      */
     public static native int start(String pythonHome, String scriptPath, String logPath,
-                                   String nativeLibraryDir);
+                                   String nativeLibraryDir, String dataDir);
 
     /** The traceback of the last failure, or an empty string. */
     public static native String lastError();
