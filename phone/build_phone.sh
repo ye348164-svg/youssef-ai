@@ -33,6 +33,27 @@ TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 CLANGXX="$TOOLCHAIN/aarch64-linux-android$MIN_SDK-clang++"
 STRIP="$TOOLCHAIN/llvm-strip"
 
+# One key, forever. A key generated per build makes every build a different
+# application as far as Android is concerned: an update over the previous install
+# is refused, and the only way forward is an uninstall that wipes his data. A real
+# phone taught this lesson with "Installation failed. Please try again."
+: "${SIGNING_KEY:=/workspace/keys/youssef-ai-release.jks}"
+: "${SIGNING_KEY_ALIAS:=youssef-ai}"
+: "${SIGNING_KEYSTORE_PASS_FILE:=/workspace/keys/pass.txt}"
+if [ ! -f "$SIGNING_KEY" ]; then
+  echo "FAIL the signing key is missing: $SIGNING_KEY" >&2
+  echo "     Create it once with tools/make_signing_key.sh and keep it. A new key" >&2
+  echo "     means every future update needs a full uninstall on the phone." >&2
+  exit 1
+fi
+if [ -n "${SIGNING_KEYSTORE_PASS:-}" ]; then
+  KS_PASS="$SIGNING_KEYSTORE_PASS"
+elif [ -f "$SIGNING_KEYSTORE_PASS_FILE" ]; then
+  KS_PASS="$(cat "$SIGNING_KEYSTORE_PASS_FILE")"
+else
+  echo "FAIL the signing key exists but its password does not" >&2
+  exit 1
+fi
 PATH="$JAVA_HOME/bin:$PATH"
 rm -rf "$OUT"
 mkdir -p "$OUT"/{stage,assets,gen,classes,dex,pkg,lib/$ABI}
@@ -51,9 +72,26 @@ mkdir -p "$stage/lib/python3.13" "$stage/lib/python3.13/site-packages"
 cp -r "$DEPS"/. "$stage/lib/python3.13/site-packages/"
 find "$stage/lib/python3.13/site-packages" -maxdepth 1 -name '*.dist-info' -prune -exec rm -rf {} +
 mkdir -p "$stage/lib/python3.13/lib-dynload"
-cp -r "$repo/app" "$stage/app"
-cp -r "$repo/static" "$stage/static"
-cp -r "$here/profile" "$stage/profile"
+# Copy the contents, never the directory: "cp -r src dir" nests a second copy
+# when dir already exists, and a nested profile/ means the app cannot find
+# bootstrap.py on the phone while every file is still "present".
+mkdir -p "$stage/app" "$stage/static" "$stage/profile"
+cp -r "$repo/app/." "$stage/app/"
+cp -r "$repo/static/." "$stage/static/"
+cp -r "$here/profile/." "$stage/profile/"
+
+# The layout the phone depends on, checked here rather than discovered on his
+# phone as a blank screen.
+for required in profile/bootstrap.py app/main.py static/index.html lib/python3.13/os.py; do
+  if [ ! -f "$stage/$required" ]; then
+    echo "FAIL the staged tree is missing $required" >&2
+    exit 1
+  fi
+done
+if [ -d "$stage/profile/profile" ]; then
+  echo "FAIL the profile was copied into itself" >&2
+  exit 1
+fi
 find "$stage" -name '__pycache__' -type d -prune -exec rm -rf {} +
 echo "   app tree: $(du -sh "$stage" | cut -f1)"
 
@@ -89,7 +127,7 @@ echo "== 5. resources and manifest"
   --manifest "$here/app/AndroidManifest.xml" \
   -A "$OUT/assets" \
   --min-sdk-version "$MIN_SDK" --target-sdk-version "$TARGET_SDK" \
-  --version-code 1 --version-name 0.1 \
+  --version-code "${VERSION_CODE:-2}" --version-name "${VERSION_NAME:-1.0}" \
   --java "$OUT/gen" \
   "$OUT/res.zip"
 
@@ -119,14 +157,12 @@ cp "$OUT/pkg/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
 (cd "$OUT" && zip -q -0 unsigned.apk lib/$ABI/libpython3.13.so lib/$ABI/libpybridge.so lib/$ABI/libc++_shared.so)
 "$BUILD_TOOLS/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
-KS="$OUT/debug.keystore"
-if [ ! -f "$KS" ]; then
-  keytool -genkeypair -v -keystore "$KS" -storepass youssefai -keypass youssefai \
-    -alias youssefai -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=YOUSSEF AI Phone, O=Personal, C=EG" > /dev/null 2>&1
-fi
-"$BUILD_TOOLS/apksigner" sign --ks "$KS" --ks-pass pass:youssefai --key-pass pass:youssefai \
+"$BUILD_TOOLS/apksigner" sign --ks "$SIGNING_KEY" --ks-key-alias "$SIGNING_KEY_ALIAS" \
+  --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
   --out "$OUT/youssef-ai-phone.apk" "$OUT/aligned.apk"
+echo "   signed with:"
+"$BUILD_TOOLS/apksigner" verify --print-certs "$OUT/youssef-ai-phone.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: /   sha256 /p'
+"$BUILD_TOOLS/apksigner" verify --print-certs "$OUT/youssef-ai-phone.apk" | sed -n 's/^Signer #1 certificate DN: /   subject /p'
 
 echo "== 9. every dependency resolves, or the build fails"
 READELF="$TOOLCHAIN/llvm-readelf" "$here/tools/check_native_deps.sh" "$OUT/youssef-ai-phone.apk"
