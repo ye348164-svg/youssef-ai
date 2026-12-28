@@ -161,6 +161,10 @@ def revoke_current(value: str | None, actor: str = "user") -> bool:
     """End the session this cookie names. Other devices are untouched."""
     if not value or "." not in value:
         return False
+    # The session id alone is not proof: ids are listed for the owner,
+    # so revoking must require the secret half too.
+    if read_session(value) is None:
+        return False
     sid = value.split(".", 1)[0]
     with connect() as c:
         cur = c.execute(

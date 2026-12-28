@@ -152,6 +152,13 @@ def set_milestone_status(project_id: int, milestone_id: int, status: str) -> dic
     if status not in MILESTONE_STATUSES:
         raise ValueError(f"milestone status must be one of {MILESTONE_STATUSES}")
     with connect() as c:
+        # Ownership is part of the update: knowing another user's
+        # project/milestone ids must not let a caller change them.
+        if c.execute(
+            "SELECT id FROM projects WHERE id=? AND user_id IS ?",
+            (project_id, _owner_id()),
+        ).fetchone() is None:
+            return None
         cur = c.execute(
             "UPDATE milestones SET status=?, updated_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND project_id=?",

@@ -13,6 +13,11 @@ Three live failures put this here:
 
 Everything here is rule-based, Egyptian, and milliseconds-fast. Anything
 it does not recognise returns None and the normal tool/model path runs.
+
+Every entry point first reads the message through
+``app.egyptian.routing_text``: slang, Franco-Arabic and spelling variants
+fold to clear Egyptian (``enta meen``, ``e7seb 12 fe 3``, ``ana saken
+feen?``), while code, URLs, names and plain English come back unchanged.
 """
 
 from __future__ import annotations
@@ -21,12 +26,23 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from . import egyptian
 from . import identity as _identity
 from . import memory
 from .conversation_summary import extract_facts
 from .relevance import normalize
 from .tools.base import ToolError
 from .tools.calculator import calculate
+
+
+def _routing(message: str) -> str:
+    """Canonical Egyptian form for routing; never raises, never rewrites
+    code, URLs, names or plain English (see ``app.egyptian``)."""
+    try:
+        return egyptian.routing_text(message or "")
+    except Exception:  # noqa: BLE001 - fast path must never break chat
+        return " ".join((message or "").strip().split())
+
 
 # ------------------------------------------------------------------- identity
 _IDENTITY_AR = (
@@ -48,7 +64,7 @@ _IDENTITY_EXCLUDE = ("في الصوره", "في الصورة", "فيهم", "من
 
 
 def identity_answer(message: str) -> str | None:
-    text = " ".join((message or "").strip().split())
+    text = _routing(message)
     if not text or len(text) > 120:
         return None
     folded = normalize(text)
@@ -122,7 +138,7 @@ def _format_number(value) -> str:
 
 def calculator_answer(message: str) -> str | None:
     """Arithmetic via the calculator tool, or None if this is not arithmetic."""
-    raw = " ".join((message or "").strip().split())
+    raw = _routing(message)
     if not raw or len(raw) > 200:
         return None
     # Creation/control requests may contain arithmetic-looking project
@@ -185,7 +201,7 @@ _REQUEST_MARKERS = (
 
 def capture_facts(message: str) -> list[dict]:
     """Save stated user facts to long-term memory. Never raises."""
-    text = " ".join((message or "").strip().split())
+    text = _routing(message)
     if not text or len(text) > 600:
         return []
     lowered = text.lower()
@@ -227,7 +243,7 @@ def fact_acknowledgement(message: str, saved: list[dict]) -> str | None:
     """«تمام، حفظتها» when the whole message was the user stating facts."""
     if not saved:
         return None
-    lowered = (message or "").lower()
+    lowered = _routing(message).lower()
     if any(marker in lowered for marker in _REQUEST_MARKERS):
         return None
     # Acknowledge in clean second-person Egyptian, fact by fact — never
@@ -330,7 +346,7 @@ def recall_answer(message: str) -> str | None:
     the conversation history or the model may still know, and inventing
     «مش فاكر» here would be its own failure.
     """
-    text = " ".join((message or "").strip().split())
+    text = _routing(message)
     if not text or len(text) > 240:
         return None
     folded = normalize(text)
@@ -394,7 +410,7 @@ def recall_answer(message: str) -> str | None:
 
 # ------------------------------------------------------------------ utilities
 def utility_answer(message: str) -> str | None:
-    text=" ".join((message or "").strip().split()); folded=normalize(text)
+    text=_routing(message); folded=normalize(text)
     if len(text)>160: return None
     if folded in ("اهلا","أهلا","سلام","السلام عليكم","هاي","hi","hello","صباح الخير","مساء الخير"):
         return "أهلًا بيك! عامل إيه؟ قولي عايز نعمل إيه النهارده."
@@ -413,7 +429,7 @@ def utility_answer(message: str) -> str | None:
 
 def capabilities_answer(message: str) -> str | None:
     """«تقدر تعمل إيه؟» is a fixed fact: answer instantly, no model."""
-    text = " ".join((message or "").strip().split())
+    text = _routing(message)
     if not text or len(text) > 120:
         return None
     folded = normalize(text)
@@ -431,7 +447,7 @@ def capabilities_answer(message: str) -> str | None:
 
 def multi_calc_answer(message: str) -> str | None:
     """Several calculations in one message, all answered instantly."""
-    text = " ".join((message or "").strip().split())
+    text = _routing(message)
     if not text or len(text) > 300:
         return None
     parts = re.split(r"[،,؛;]|\s+و(?=احسب|كام|كم\s)", text)

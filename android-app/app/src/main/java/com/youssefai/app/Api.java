@@ -598,7 +598,7 @@ final class Api {
         conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("Accept", "application/json");
         conn.setRequestProperty("Accept-Encoding", "gzip");
-        conn.setRequestProperty("User-Agent", "X-AI-Android/7.3");
+        conn.setRequestProperty("User-Agent", "X-AI-Android/7.4");
         conn.setRequestProperty("Connection", "keep-alive");
         if (token != null && token.startsWith("Bearer ")) {
             conn.setRequestProperty("Authorization", token);

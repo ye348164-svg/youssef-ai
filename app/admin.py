@@ -160,8 +160,8 @@ def _like(term: str) -> str:
 
 
 def _page(page: int, per_page: int) -> tuple[int, int, int]:
-    page = max(1, page)
-    per_page = max(1, min(per_page, 100))
+    page = max(1, min(int(page), 1_000_000))
+    per_page = max(1, min(int(per_page), 100))
     return page, per_page, (page - 1) * per_page
 
 

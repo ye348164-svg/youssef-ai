@@ -186,6 +186,21 @@ def list_all(status: str | None = None, limit: int = 50):
     return [_decorate(row) for row in rows]
 
 
+def for_task(task_id):
+    """Every approval of one task, whoever is asking.
+
+    get_task used to filter the caller's newest 500 approvals, so a
+    task's approval vanished from its own view once the account had
+    500 newer ones (and for any caller who was not the owner).
+    """
+    ensure_columns()
+    with connect() as c:
+        rows = c.execute(
+            "SELECT * FROM approvals WHERE task_id=? ORDER BY id",
+            (task_id,)).fetchall()
+    return [_decorate(row) for row in rows]
+
+
 def pending_for_task(task_id):
     with connect() as c:
         row = c.execute(
@@ -216,6 +231,11 @@ def decide_once(approval_id, status: str, decided_by: str = "user", note: str = 
     if current is None:
         return None, False
     if current["status"] != PENDING:
+        return current, False
+    if status == APPROVED and current.get("expired"):
+        # The API checks this, but the chat-approval path did not: an
+        # expired approval must not become "approved" (then unspendable,
+        # with the task parked forever). Rejecting stays allowed.
         return current, False
     with connect() as c:
         cur = c.execute(
@@ -427,9 +447,21 @@ def consume(approval_id, tool: str, args: dict, task_id=None, step_id=None, clai
 
 
 def expire_stale():
-    """Mark pending approvals older than the TTL as expired. Returns the count."""
+    """Mark pending approvals older than the TTL as expired. Returns the count.
+
+    Deliberately NOT user-scoped: list_all() filters to the current
+    account, so at boot (no account) every public user's stale approval
+    survived, and one user's list call never expired another's.
+    """
+    ensure_columns()
+    with connect() as c:
+        rows = c.execute(
+            "SELECT * FROM approvals WHERE status=? "
+            "AND created_at <= datetime('now', ?) ORDER BY id LIMIT 500",
+            (PENDING, f"-{config.APPROVAL_TTL_HOURS} hours"),
+        ).fetchall()
     count = 0
-    for approval in list_all(status=PENDING, limit=500):
+    for approval in [_decorate(row) for row in rows]:
         if approval["expired"]:
             with connect() as c:
                 c.execute(

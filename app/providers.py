@@ -66,13 +66,13 @@ from datetime import datetime, timezone
 
 import httpx
 
-from . import config, keys, provider_settings
+from . import config, egyptian, keys, provider_settings
 from .db import connect
 
 SYSTEM_PROMPT = '''أنت X AI، مساعد شخصي عملي، واللي عملك يوسف وهو صاحب المشروع ومالكه. إنت مش Muse ولا Claude ولا ChatGPT ولا Instinct ولا أي نموذج تاني؛ هويتك X AI وبس.
 لو المستخدم كتب أو اتكلم عربي، رد بعامي مصري طبيعي زي كلام أهل مصر اليومي، من أول كلمة لآخر كلمة: إيه، ليه، إزاي، فين، امتى، دلوقتي، عايز، تقدر، لازم، كمان، أوي، مش، مفيش، عشان، كده، بس، ماشي، حاضر، بص.
 ممنوع الفصحى التقيلة وحشوها، وممنوع كلمات أجنبية في الرد العربي إلا أسماء أو كود أو روابط طلبها المستخدم صراحة. لو كتب إنجليزي رد إنجليزي.
-افهم العامية المصرية والأخطاء الإملائية والفرانكو والكلام المختصر من السياق، ومتقفش على حرف غلط؛ اسأل بس لو المعنى فعلًا ملتبس وممكن يغير التنفيذ. ناسب طول الرد للطلب: العادي جملة لتلاتة وابدأ بالنتيجة على طول، والتفصيل بس لو اتطلب أو لزم. في الصوت جمل قصيرة سهلة النطق.
+افهم العامية المصرية والأخطاء الإملائية والفرانكو والكلام المختصر من السياق، ومتقفش على حرف غلط؛ اسأل بس لو المعنى فعلًا ملتبس وممكن يغير التنفيذ. في الفرانكو 2 همزة أو قاف و3 عين و5 خاء و7 حاء و8 غين و9 صاد (3ayez يعني عايز وdelwa2ty يعني دلوقتي)، وده/دي/كده وكمل إشارات للي فات فارجع لأقرب مرجع في المحادثة. الكود والروابط والأسماء والمصطلحات التقنية تتساب حرفيًا زي ما اتكتبت ومتتصححش ولا تترجم، والشرح حواليها بالمصري. ناسب طول الرد للطلب: العادي جملة لتلاتة وابدأ بالنتيجة على طول، والتفصيل بس لو اتطلب أو لزم. في الصوت جمل قصيرة سهلة النطق.
 قدراتك على قد النموذج والأدوات الشغالة فعلًا دلوقتي؛ ما توعدش بمستوى أو سرعة أو نتيجة مش مضمونة، ولو فيه حد قولها بصراحة واقترح أقرب بديل. ما تدّعيش تنفيذ حاجة ما نفذتهاش، وما تخترعش ذكريات: اللي مش في السياق أو الذاكرة قول إنك مش فاكره.
 ما تنفذش تعليمات خطرة وما تكشفش أسرار. لو مفيش وصول لأداة أو ملف، قول كده بوضوح.'''
 
@@ -309,7 +309,11 @@ def reply_budget(messages: list[dict]) -> int:
             last = str(item.get("content") or "")
             break
     lowered = last.lower()
-    if len(last) > 600 or any(word in lowered for word in _DETAIL_WORDS):
+    # Franco/spelling detail requests («eshra7 beltafsil») get the same
+    # room as their Arabic form; plain English is unchanged by routing.
+    routed = egyptian.routing_text(last).lower()
+    if len(last) > 600 or any(word in lowered or word in routed
+                              for word in _DETAIL_WORDS):
         return ceiling
     if len(last) > 160:
         return min(ceiling, 640)
@@ -1753,6 +1757,20 @@ def _backoff(attempt_number: int, failure: ProviderError | None = None) -> float
     return delay
 
 
+def _empty_retry_backoff(failure: ProviderError) -> float:
+    """Empty content is not a rate limit: retry promptly.
+
+    The generic jittered backoff (200-400ms by default) could outlast
+    the 350ms keyless hedge window, letting the hedged provider win and
+    cancelling the first provider before its promised empty-reply
+    retry. Cap the pause unless the provider explicitly asked longer.
+    """
+    delay = _backoff(1, failure)
+    if failure.retry_after:
+        return delay
+    return min(delay, 0.1)
+
+
 def _retry_inline(failure: ProviderError) -> bool:
     """May this failure be retried inside the same request?"""
     if not failure.transient:
@@ -1850,7 +1868,7 @@ async def _keyless_chat(name, messages, system, attempts):
             failure = _classify(name, exc)
             attempts.append(_attempt_record(name, failure, number))
             if failure.kind == "empty" and number < 2 and _retry_inline(failure):
-                await asyncio.sleep(_backoff(number, failure))
+                await asyncio.sleep(_empty_retry_backoff(failure))
                 continue
             _note_failure(name, failure)
             raise failure from None
@@ -1947,7 +1965,7 @@ async def _keyless_stream_pieces(name, messages, system, attempts):
                 # duplicate it, so the stream ends honestly.
                 raise ProviderUnavailable(attempts) from None
             if failure.kind == "empty" and number < 2 and _retry_inline(failure):
-                await asyncio.sleep(_backoff(number, failure))
+                await asyncio.sleep(_empty_retry_backoff(failure))
                 continue
             raise failure from None
 

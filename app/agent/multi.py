@@ -32,7 +32,7 @@ def split_subgoals(goal: str) -> list[str]:
         text = _NUMBERING.sub("", chunk).strip(" \t-•")
         if text:
             parts.append(text)
-    return parts[:MAX_SUBGOALS]
+    return parts
 
 
 def _current_user():
@@ -50,6 +50,11 @@ def enqueue_multi(orchestrator, goal: str, max_steps: int | None = None,
     if not text:
         raise ValueError("goal is empty")
     subgoals = split_subgoals(text)
+    if len(subgoals) > MAX_SUBGOALS:
+        # Never silently drop sub-goals the user asked for.
+        raise ValueError(
+            f"a multi-agent goal takes at most {MAX_SUBGOALS} sub-goals; "
+            f"this one has {len(subgoals)}")
     if len(subgoals) < 2:
         raise ValueError(
             "a multi-agent goal needs at least two sub-goals separated by "
@@ -96,7 +101,8 @@ def _save_parent(parent_id: int, plan: list, status: str,
     with connect() as c:
         c.execute(
             "UPDATE tasks SET plan=?, status=?, result=?, error=?, "
-            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            "updated_at=CURRENT_TIMESTAMP WHERE id=? "
+            "AND status NOT IN ('canceled','completed','failed','rejected')",
             (json.dumps(plan, ensure_ascii=False), status, result, error, parent_id),
         )
 

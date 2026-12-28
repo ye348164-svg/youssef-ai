@@ -364,6 +364,14 @@ class ToolExecutor:
                          started=started, error=error)
             return {"ok": False, "tool": tool_name, "error": error}
         tool = self.registry.get(tool_name)
+        refusal = self._code_execution_refusal(request, tool_name)
+        if refusal:
+            self._record(request, tool_name=tool_name, tier=tool.tier,
+                         args=args, fingerprint=fingerprint, decision=DENY,
+                         outcome="denied", exit_status="refused",
+                         started=started, error=refusal)
+            return {"ok": False, "tool": tool_name, "tier": tool.tier,
+                    "error": refusal}
         try:
             tool.validate_args(args)
         except ToolError as exc:
@@ -567,6 +575,17 @@ class ToolExecutor:
             return ExecutionResult(ok=False, decision=DENY, error=redact(str(exc)), tier=tool.tier,
                                    call_id=call_id)
 
+        if (approval_row or {}).get("user_id") != request.user_id:
+            # An approval is its owner's yes, for their workspace/effects.
+            # Knowing an id + exact args must not let another account
+            # spend it under their own user context.
+            message = "approval belongs to a different user"
+            self._record(request, tool_name=tool_name, tier=tool.tier, args=args,
+                         fingerprint=fingerprint, decision=DENY,
+                         outcome="approval_refused", exit_status="refused",
+                         started=started, error=message, call_id=call_id)
+            return ExecutionResult(ok=False, decision=DENY, error=message,
+                                   tier=tool.tier, call_id=call_id)
         expected_preview = tool.preview_text(args)
         stored_hash = (approval_row or {}).get("preview_hash") or ""
         if stored_hash and stored_hash != _preview_hash(expected_preview):

@@ -13,9 +13,11 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
+import android.os.Build;
 import android.text.style.URLSpan;
 import android.view.View;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,6 +43,19 @@ final class Markdown {
             Pattern.compile("\\[([^\\]]{1,200})\\]\\((https?://[^)\\s]+)\\)");
     private static final Pattern BARE_URL =
             Pattern.compile("(https?://[^\\s<>\"']+|www\\.[^\\s<>\"']+)");
+    // Compiled once: render() runs on every streaming paint, and
+    // Pattern.compile per line per paint is pure jank.
+    private static final Pattern BULLET =
+            Pattern.compile("^(\\s*)[-*+]\\s+(.*)$");
+    private static final Pattern NUMBERED =
+            Pattern.compile("^(\\s*)(\\d{1,3})[.)]\\s+(.*)$");
+    private static final Pattern HR =
+            Pattern.compile("(-{3,}|\\*{3,}|_{3,})");
+    private static final Pattern TABLE_SEP =
+            Pattern.compile("\\|[\\s:|-]+\\|");
+    // Nested inline markup recursion cap: a crafted reply with
+    // thousands of nested ** markers must not stack-overflow.
+    private static final int MAX_INLINE_DEPTH = 8;
 
     static CharSequence render(String raw, int textColor, int codeBg,
                                int accent, LinkHandler links) {
@@ -114,7 +129,7 @@ final class Markdown {
                 continue;
             }
             // Horizontal rule
-            if (trimmed.matches("(-{3,}|\\*{3,}|_{3,})")) {
+            if (HR.matcher(trimmed).matches()) {
                 int start = out.length();
                 out.append("─ ─ ─ ─ ─ ─ ─ ─");
                 out.setSpan(new ForegroundColorSpan(accent), start,
@@ -123,7 +138,7 @@ final class Markdown {
             }
             // Table rows stay monospace; the separator row is dropped.
             if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-                if (trimmed.matches("\\|[\\s:|-]+\\|")) continue;
+                if (TABLE_SEP.matcher(trimmed).matches()) continue;
                 int start = out.length();
                 out.append(trimmed.replace("|", " │ "));
                 out.setSpan(new TypefaceSpan("monospace"), start,
@@ -137,17 +152,19 @@ final class Markdown {
                 int start = out.length();
                 appendInline(out, trimmed.replaceFirst("^>\\s?", ""),
                         accent, codeBg, links);
-                out.setSpan(new QuoteSpan(accent), start, out.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                // QuoteSpan(int) is API 28+; minSdk is 26, where it
+            // would crash rendering any blockquote.
+            out.setSpan(Build.VERSION.SDK_INT >= 28
+                            ? new QuoteSpan(accent) : new QuoteSpan(),
+                    start, out.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 out.setSpan(new StyleSpan(Typeface.ITALIC), start,
                         out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 continue;
             }
             // Lists: keep a clear marker, indent nested items a little.
-            Matcher bullet = Pattern.compile("^(\\s*)[-*+]\\s+(.*)$")
-                    .matcher(line);
-            Matcher numbered = Pattern.compile("^(\\s*)(\\d{1,3})[.)]\\s+(.*)$")
-                    .matcher(line);
+            Matcher bullet = BULLET.matcher(line);
+            Matcher numbered = NUMBERED.matcher(line);
             if (bullet.matches()) {
                 int indent = Math.min(3, bullet.group(1).length() / 2);
                 for (int k = 0; k < indent; k++) out.append("    ");
@@ -182,6 +199,16 @@ final class Markdown {
     private static void appendInline(SpannableStringBuilder out,
                                      String text, int accent, int codeBg,
                                      LinkHandler links) {
+        appendInline(out, text, accent, codeBg, links, 0);
+    }
+
+    private static void appendInline(SpannableStringBuilder out,
+                                     String text, int accent, int codeBg,
+                                     LinkHandler links, int depth) {
+        if (depth > MAX_INLINE_DEPTH) {
+            out.append(text);
+            return;
+        }
         int i = 0;
         while (i < text.length()) {
             char c = text.charAt(i);
@@ -205,7 +232,7 @@ final class Markdown {
                 if (close > i + 2) {
                     int start = out.length();
                     appendInline(out, text.substring(i + 2, close),
-                            accent, codeBg, links);
+                            accent, codeBg, links, depth + 1);
                     out.setSpan(new StyleSpan(Typeface.BOLD), start,
                             out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = close + 2;
@@ -217,7 +244,7 @@ final class Markdown {
                 if (close > i + 2) {
                     int start = out.length();
                     appendInline(out, text.substring(i + 2, close),
-                            accent, codeBg, links);
+                            accent, codeBg, links, depth + 1);
                     out.setSpan(new StrikethroughSpan(), start,
                             out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = close + 2;
@@ -229,7 +256,7 @@ final class Markdown {
                 if (close > i + 1 && close - i < 200) {
                     int start = out.length();
                     appendInline(out, text.substring(i + 1, close),
-                            accent, codeBg, links);
+                            accent, codeBg, links, depth + 1);
                     out.setSpan(new StyleSpan(Typeface.ITALIC), start,
                             out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = close + 1;
@@ -237,24 +264,29 @@ final class Markdown {
                 }
             }
             if (c == '[') {
-                Matcher m = LINK.matcher(text.substring(i));
+                // Region match, not substring(i): copying the rest
+                // of the line per '['/'h' made long lines O(n^2)
+                // on every streaming paint.
+                Matcher m = LINK.matcher(text);
+                m.region(i, text.length());
                 if (m.lookingAt()) {
                     int start = out.length();
                     out.append(m.group(1));
                     addLinkSpan(out, start, out.length(), m.group(2),
                             accent, links);
-                    i += m.end();
+                    i = m.end();
                     continue;
                 }
             }
             if ((c == 'h' || c == 'w')
                     && (i == 0 || Character.isWhitespace(text.charAt(i - 1)))) {
-                Matcher m = BARE_URL.matcher(text.substring(i));
+                Matcher m = BARE_URL.matcher(text);
+                m.region(i, text.length());
                 if (m.lookingAt()) {
                     String raw = m.group();
                     String trimmed = raw.replaceAll("[).,،؛!?]+$", "");
                     if (!trimmed.isEmpty()) {
-                        String url = trimmed.toLowerCase()
+                        String url = trimmed.toLowerCase(Locale.ROOT)
                                 .startsWith("www.")
                                 ? "https://" + trimmed : trimmed;
                         int start = out.length();

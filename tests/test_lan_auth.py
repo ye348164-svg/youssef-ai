@@ -10,6 +10,15 @@ import pytest
 from app import auth, config
 
 
+@pytest.fixture(autouse=True)
+def _no_leftover_lockout():
+    """Failures from earlier files must not lock out pairing here:
+    the lockout is now checked before the token (guessing cut-off)."""
+    auth.clear_failures("testclient")
+    yield
+    auth.clear_failures("testclient")
+
+
 def _lan(monkeypatch, token="pair-me-123"):
     monkeypatch.setattr(config, "AUTH_MODE", "lan")
     auth.set_pairing_token(token)

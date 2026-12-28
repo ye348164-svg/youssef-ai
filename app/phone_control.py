@@ -157,17 +157,32 @@ def verify_signature(command_id: str, payload: dict, expires_at: float,
 def create_pairing(user_id: str) -> dict:
     """A 6-digit code, valid ten minutes, shown once to the owner."""
     _ensure()
-    code = f"{secrets.randbelow(1_000_000):06d}"
     with connect() as c:
         # One live code per user: minting a new one kills the old ones,
         # so guessing surface never multiplies.
         c.execute(
             "UPDATE phone_pairings SET used=1 WHERE user_id=? AND used=0",
             (user_id,))
-        c.execute(
-            "INSERT OR REPLACE INTO phone_pairings(code_hash,user_id,expires_at,used) VALUES(?,?,?,0)",
-            (_hash(code), user_id, _now() + PAIRING_TTL_SECONDS),
-        )
+        # code_hash is the primary key and pairing looks a code up by
+        # hash alone: INSERT OR REPLACE (the old code) let one user's
+        # freshly minted code silently steal another user's identical
+        # live code, pairing the second phone to the first account.
+        # Mint until the code is unique among live pairings instead.
+        for _attempt in range(20):
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            clash = c.execute(
+                "SELECT user_id FROM phone_pairings WHERE code_hash=? "
+                "AND used=0 AND expires_at>=?",
+                (_hash(code), _now())).fetchone()
+            if clash is not None:
+                continue
+            c.execute(
+                "INSERT OR REPLACE INTO phone_pairings(code_hash,user_id,expires_at,used) VALUES(?,?,?,0)",
+                (_hash(code), user_id, _now() + PAIRING_TTL_SECONDS),
+            )
+            break
+        else:
+            raise PhoneControlError("معرفتش أعمل رمز إقران دلوقتي. حاول تاني.")
     _audit(user_id, "pairing_created", "رمز إقران جديد")
     return {"code": code, "expires_in_seconds": PAIRING_TTL_SECONDS}
 
@@ -332,10 +347,15 @@ def confirm(user_id: str, command_id: str, approve: bool) -> dict:
             c.execute("UPDATE phone_commands SET status='expired' WHERE id=?", (command_id,))
             raise PhoneControlError("الأمر خلصت صلاحيته. ابعته تاني.")
         status = "pending" if approve else "cancelled"
+        # Confirmation restarts the delivery window: confirming at
+        # second 119 of 120 used to expire before the phone's next poll.
         claimed = c.execute(
-            "UPDATE phone_commands SET status=? WHERE id=? AND user_id=? "
-            "AND status='awaiting_confirmation' AND expires_at>=?",
-            (status, command_id, user_id, _now())).rowcount
+            "UPDATE phone_commands SET status=?, expires_at=? WHERE id=? "
+            "AND user_id=? AND status='awaiting_confirmation' "
+            "AND expires_at>=?",
+            (status,
+             _now() + COMMAND_TTL_SECONDS if approve else row["expires_at"],
+             command_id, user_id, _now())).rowcount
         if claimed != 1:
             raise PhoneControlError("الأمر ده مش مستني تأكيد.")
     _audit(user_id, "command_confirmed" if approve else "command_rejected", row["type"])
@@ -346,6 +366,11 @@ def command_status(user_id: str, command_id: str) -> dict | None:
     """Status/result of one of the user's commands, for a truthful reply."""
     _ensure()
     with connect() as c:
+        c.execute(
+            "UPDATE phone_commands SET status='expired' WHERE id=? "
+            "AND user_id=? AND status IN "
+            "('pending','awaiting_confirmation','delivered') "
+            "AND expires_at<?", (command_id, user_id, _now()))
         row = c.execute(
             "SELECT status,result FROM phone_commands WHERE id=? AND user_id=?",
             (command_id, user_id),
@@ -359,9 +384,12 @@ def poll(token: str) -> dict:
     _ensure()
     with connect() as c:
         c.execute("UPDATE phone_devices SET last_seen=? WHERE id=?", (_now(), device["id"]))
+        # Delivered-but-unacked commands expire too: a phone that died
+        # after polling must not leave a command 'delivered' forever.
         c.execute(
             "UPDATE phone_commands SET status='expired' WHERE device_id=? "
-            "AND status IN ('pending','awaiting_confirmation') AND expires_at<?",
+            "AND status IN ('pending','awaiting_confirmation','delivered') "
+            "AND expires_at<?",
             (device["id"], _now()),
         )
         rows = c.execute(
@@ -370,6 +398,14 @@ def poll(token: str) -> dict:
         ).fetchall()
         commands = []
         for row in rows:
+            # Atomic claim: two concurrent polls must not both deliver
+            # (and the phone must not execute) the same command twice.
+            claimed = c.execute(
+                "UPDATE phone_commands SET status='delivered' WHERE id=? "
+                "AND status='pending' AND expires_at>=?",
+                (row["id"], _now())).rowcount
+            if claimed != 1:
+                continue
             payload = json.loads(row["payload"])
             commands.append({
                 "id": row["id"], "type": row["type"], "payload": payload,
@@ -377,7 +413,6 @@ def poll(token: str) -> dict:
                 "signature": _sign(row["id"], payload, row["expires_at"],
                                    device["token_hash"]),
             })
-            c.execute("UPDATE phone_commands SET status='delivered' WHERE id=?", (row["id"],))
     return {"commands": commands, "stopped": _stopped(device["user_id"])}
 
 
@@ -389,9 +424,9 @@ def ack(token: str, command_id: str, ok: bool, detail: str = "") -> dict:
         # or forged ack cannot rewrite done/failed/cancelled history.
         claimed = c.execute(
             "UPDATE phone_commands SET status=?, result=? WHERE id=? "
-            "AND device_id=? AND status='delivered'",
+            "AND device_id=? AND status='delivered' AND expires_at>=?",
             ("done" if ok else "failed", (detail or "")[:300],
-             command_id, device["id"]),
+             command_id, device["id"], _now()),
         ).rowcount
     if claimed != 1:
         raise PhoneControlError("الأمر ده مش في حالة تسمح بالتأكيد.")

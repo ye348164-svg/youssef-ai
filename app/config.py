@@ -146,14 +146,14 @@ ANTHROPIC_VERSION = os.getenv("ANTHROPIC_VERSION", "2023-06-01")
 WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "workspace")
 # Hard cap on how many plan steps one agent run may execute.
 # Ten is the ceiling: an environment variable may lower it, never raise it.
-AGENT_MAX_STEPS = min(_int_env("AGENT_MAX_STEPS", 10), 10)
+AGENT_MAX_STEPS = max(1, min(_int_env("AGENT_MAX_STEPS", 10), 10))
 # Nothing may raise that cap from a request: a client cannot buy more autonomy.
-MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
+MAX_TOOL_OUTPUT_BYTES = max(1024, _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000))
 # One tool call may not run longer than this, and only this many may run at once.
-TOOL_TIMEOUT_SECONDS = _int_env("TOOL_TIMEOUT_SECONDS", 15)
-TOOL_LONG_TIMEOUT_SECONDS = _int_env("TOOL_LONG_TIMEOUT_SECONDS", 600)
+TOOL_TIMEOUT_SECONDS = max(1, _int_env("TOOL_TIMEOUT_SECONDS", 15))
+TOOL_LONG_TIMEOUT_SECONDS = max(1, _int_env("TOOL_LONG_TIMEOUT_SECONDS", 600))
 # How long a worker owns a task before another worker may take it over.
-LEASE_TTL_SECONDS = _int_env("LEASE_TTL_SECONDS", 120)
+LEASE_TTL_SECONDS = max(5, _int_env("LEASE_TTL_SECONDS", 120))
 # A tool that changes something runs in its own process so it can really be
 # stopped. Tests may turn this off to exercise the thread path.
 ISOLATE_STATE_CHANGING_TOOLS = os.getenv("ISOLATE_STATE_CHANGING_TOOLS", "1").strip() not in {"0", "false", "no"}
@@ -184,7 +184,7 @@ AGENT_PLANNER = os.getenv("AGENT_PLANNER", "basic").strip().lower()
 AUTH_MODE = os.getenv("AUTH_MODE", "loopback").strip().lower()
 AUTH_TOKEN = os.getenv("AUTH_TOKEN", "")
 AUTH_SESSION_SECRET = os.getenv("AUTH_SESSION_SECRET", "")
-AUTH_SESSION_HOURS = _int_env("AUTH_SESSION_HOURS", 720)
+AUTH_SESSION_HOURS = max(1, _int_env("AUTH_SESSION_HOURS", 720))
 AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip() in {"1", "true", "yes"}
 # A client that keeps failing is locked out for a while. The count is stored in
 # the database, so a restart or a second process does not reset it.
@@ -217,9 +217,9 @@ ANCHOR_S3_ENDPOINT = os.getenv("ANCHOR_S3_ENDPOINT", "")
 ANCHOR_S3_LOCK_MODE = os.getenv("ANCHOR_S3_LOCK_MODE", "GOVERNANCE")
 ANCHOR_S3_RETENTION_DAYS = _int_env("ANCHOR_S3_RETENTION_DAYS", 30)
 AUDIT_ANCHOR_EVERY = _int_env("AUDIT_ANCHOR_EVERY", 25)
-MAX_CONCURRENT_TOOL_RUNS = _int_env("MAX_CONCURRENT_TOOL_RUNS", 2)
+MAX_CONCURRENT_TOOL_RUNS = max(1, _int_env("MAX_CONCURRENT_TOOL_RUNS", 2))
 # A pending approval older than this is treated as expired.
-APPROVAL_TTL_HOURS = _int_env("APPROVAL_TTL_HOURS", 24)
+APPROVAL_TTL_HOURS = max(1, _int_env("APPROVAL_TTL_HOURS", 24))
 
 # --- Constrained decoding ----------------------------------------------------
 # A plan is JSON, and a small model gets JSON wrong often enough that the cost is

@@ -217,7 +217,15 @@ def test_resume_only_queues_the_task(client, settle, monkeypatch):
 
 def test_resume_is_refused_while_a_worker_owns_the_task(client, settle):
     task = _awaiting_task(client, settle, "queue-resume-owned.txt")
-    other = leases.acquire(task["id"], "worker-other")
+    # The worker publishes awaiting_approval just before releasing its
+    # lease in its finally block; wait for that handoff instead of
+    # racing it (a resume in that instant correctly gets a 409).
+    deadline = time.monotonic() + 2.0
+    other = None
+    while other is None and time.monotonic() < deadline:
+        other = leases.acquire(task["id"], "worker-other")
+        if other is None:
+            time.sleep(0.01)
     assert other
     try:
         response = client.post(f"/api/agent/tasks/{task['id']}/resume")

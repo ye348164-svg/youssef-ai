@@ -109,13 +109,34 @@ class SupabaseConfig:
 
 def load_config(env: dict | None = None) -> SupabaseConfig:
     get = (env or os.environ).get
+    # The owner may save Supabase values on the in-app key card instead
+    # of the environment; those global values were stored but never
+    # read (the card appeared to work and did nothing). Only the
+    # server-wide card counts here -- a regular user's private card
+    # must never redirect server auth -- and SUPABASE_ENABLED=1 is
+    # still the explicit activation either way.
+    saved = {}
+    if env is None:
+        try:
+            from . import keys as _keys
+
+            saved = {
+                "url": _keys.get_global_key("supabase_url"),
+                "publishable": _keys.get_global_key("supabase_publishable"),
+                "secret": _keys.get_global_key("supabase_secret"),
+            }
+        except Exception:  # noqa: BLE001 - env config still works alone
+            saved = {}
     return SupabaseConfig(
-        url=(get("SUPABASE_URL") or "").strip().rstrip("/"),
+        url=((get("SUPABASE_URL") or "").strip()
+             or saved.get("url", "")).rstrip("/"),
         publishable_key=(
-            get("SUPABASE_PUBLISHABLE_KEY") or get("SUPABASE_ANON_KEY") or ""
+            get("SUPABASE_PUBLISHABLE_KEY") or get("SUPABASE_ANON_KEY")
+            or saved.get("publishable", "") or ""
         ).strip(),
         secret_key=(
-            get("SUPABASE_SECRET_KEY") or get("SUPABASE_SERVICE_ROLE_KEY") or ""
+            get("SUPABASE_SECRET_KEY") or get("SUPABASE_SERVICE_ROLE_KEY")
+            or saved.get("secret", "") or ""
         ).strip(),
         bucket=(get("SUPABASE_STORAGE_BUCKET") or "user-files").strip() or "user-files",
         enabled=(get("SUPABASE_ENABLED") or "").strip().lower()

@@ -256,13 +256,19 @@ def reconcile() -> int:
 
 
 # ------------------------------------------------------------------ one reply
-def open_turn(conversation_id: int | None, message: str) -> tuple[int, list[dict]]:
+def open_turn(conversation_id: int | None, message: str,
+              continue_latest: bool = False) -> tuple[int, list[dict]]:
     """Store the user's message and build the message list the model sees."""
     text = (message or "").strip()
     with connect() as c:
         from .users import current_user_id
 
         cid = conversation_id
+        if cid is None and continue_latest:
+            row = c.execute(
+                "SELECT id FROM conversations WHERE user_id IS ? "
+                "ORDER BY id DESC LIMIT 1", (current_user_id(),)).fetchone()
+            cid = row["id"] if row else None
         if cid is None:
             cur = c.execute(
                 "INSERT INTO conversations(title, user_id) VALUES (?, ?)",
@@ -386,6 +392,7 @@ async def stream_reply(
     provider_stream=None,
     is_disconnected=None,
     last_event_id: int = 0,
+    continue_latest: bool = False,
     delay_seconds: float | None = None,
 ):
     """Yield the SSE frames of one reply, saving each one before it is yielded.
@@ -419,7 +426,8 @@ async def stream_reply(
 
     _started = _time.monotonic()
     _first_token_ms = None
-    cid, messages = open_turn(conversation_id, message)
+    cid, messages = open_turn(conversation_id, message,
+                              continue_latest=continue_latest)
     # Same deterministic fast path as /api/chat: identity, calculator
     # and saved-fact recall answer at once, with no model call, and
     # stated facts are saved across conversations. An injected fake

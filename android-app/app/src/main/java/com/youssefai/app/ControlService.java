@@ -23,7 +23,11 @@ import java.util.Set;
  * Sensitive commands (type/send) reach this app only after the owner
  * confirmed that exact action on the server. The owner can stop control
  * here, unpair, or revoke the Accessibility permission in Android settings
- * at any moment. No game-play automation is implemented.
+ * at any moment. No game-play automation is implemented: protected
+ * games (eFootball) can be opened only — automated taps/typing inside
+ * them are refused here, on-device, whatever the server sends, so the
+ * account is never put at ban/protection risk and independent play is
+ * never claimed.
  */
 public class ControlService extends AccessibilityService {
     private static final int MAX_SEEN_COMMANDS = 200;
@@ -230,10 +234,27 @@ public class ControlService extends AccessibilityService {
                 || payload.optString("package").length() > 200) {
             throw new IllegalStateException("بيانات الأمر أكبر من الحد المسموح");
         }
-        switch (type == null ? "" : type) {
-            case "open_app":
-                return "اتفتح التطبيق: " + openApp(
-                        payload.optString("package"), payload.optString("app"));
+        String kind = type == null ? "" : type;
+        if (("tap_text".equals(kind) || "type_text".equals(kind)
+                || "send_message".equals(kind))
+                && (targetsProtectedGame(payload)
+                        || foregroundIsProtectedGame())) {
+            throw new IllegalStateException(
+                    "eFootball بيفتح بس من هنا؛ التنقل واللعب جواه بإيدك "
+                    + "انت، عشان حماية حسابك من الحظر. مش هنعمل "
+                    + "دوسات أو كتابة آلية جوه اللعبة.");
+        }
+        switch (kind) {
+            case "open_app": {
+                String opened = openApp(payload.optString("package"),
+                        payload.optString("app"));
+                return "اتفتح التطبيق: " + opened
+                        + (isProtectedGameName(opened)
+                                || targetsProtectedGame(payload)
+                                ? " — فتح بس؛ التنقل واللعب جواه بإيدك، "
+                                        + "مش لعب مستقل من X AI."
+                                : "");
+            }
             case "back":
                 if (!performGlobalAction(GLOBAL_ACTION_BACK)) throw new IllegalStateException("رجوع فشل");
                 return "رجوع";
@@ -290,6 +311,39 @@ public class ControlService extends AccessibilityService {
         startActivity(intent);
         sleep(1100);
         return shown;
+    }
+
+    /** eFootball by spoken/typed name, in any spelling we accept. */
+    private static boolean isProtectedGameName(String value) {
+        if (value == null) return false;
+        String v = value.toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}]+", "");
+        return v.contains("efootball") || v.contains("ايفوتبول")
+                || v.contains("إي فوتبول".replace(" ", ""));
+    }
+
+    private boolean targetsProtectedGame(JSONObject payload) {
+        return isProtectedGameName(payload.optString("app"))
+                || isProtectedGameName(payload.optString("package"));
+    }
+
+    /** True when a protected game is the foreground window, judged
+     *  by its installed label (never a guessed package name). */
+    private boolean foregroundIsProtectedGame() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null || root.getPackageName() == null) {
+                return false;
+            }
+            String pkg = root.getPackageName().toString();
+            if (pkg.equals(getPackageName())) return false;
+            PackageManager pm = getPackageManager();
+            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+            return isProtectedGameName(
+                    pm.getApplicationLabel(info).toString());
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private String sendMessage(JSONObject payload) throws Exception {

@@ -267,10 +267,21 @@ class Orchestrator:
             )
             return self.get_task(task_id)
         with connect() as c:
-            c.execute(
-                "UPDATE tasks SET plan=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            # Store the plan once, and only if the task is still open:
+            # a cancel (or a second planner) landing while planning must
+            # not leave duplicate/orphan pending steps behind.
+            existing = c.execute(
+                "SELECT COUNT(*) AS n FROM task_steps WHERE task_id=?",
+                (task_id,)).fetchone()["n"]
+            if existing:
+                return self.get_task(task_id)
+            cur = c.execute(
+                "UPDATE tasks SET plan=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status IN ('queued','running','awaiting_approval')",
                 (json.dumps([s.to_dict() for s in steps], ensure_ascii=False), task_id),
             )
+            if cur.rowcount != 1:
+                return self.get_task(task_id)
             for step in steps:
                 c.execute(
                     "INSERT INTO task_steps(task_id, step_index, action, tool, args, description, status) "
@@ -590,9 +601,7 @@ class Orchestrator:
             item = dict(step)
             item["args"] = self._load_json(item.get("args"), {})
             task["steps"].append(item)
-        task["approvals"] = [
-            approval for approval in approvals_store.list_all(limit=500) if approval["task_id"] == task_id
-        ]
+        task["approvals"] = approvals_store.for_task(task_id)
         if task.get("kind") == "multi":
             with connect() as c:
                 rows = c.execute(
@@ -601,11 +610,8 @@ class Orchestrator:
                     (task_id,),
                 ).fetchall()
             task["children"] = [dict(row) for row in rows]
-            child_ids = {row["id"] for row in rows}
-            task["approvals"] += [
-                approval for approval in approvals_store.list_all(limit=500)
-                if approval["task_id"] in child_ids
-            ]
+            for row in rows:
+                task["approvals"] += approvals_store.for_task(row["id"])
         return task
 
     def list_tasks(self, limit: int = 20) -> list[dict]:
