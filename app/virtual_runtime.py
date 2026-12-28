@@ -40,6 +40,7 @@ What is real here (stdlib only, free, no paid service):
 from __future__ import annotations
 
 import hashlib
+import json
 import ipaddress
 import os
 import platform
@@ -282,6 +283,27 @@ def probe() -> dict:
                 "screen understanding on supplied screenshots/labels "
                 "(app.efootball_vision)",
                 "paired physical phone via companion (app.phone_control)",
+            ],
+            "minimum_requirements": {
+                "kvm": "/dev/kvm readable+writable (nested virtualization or bare metal)",
+                "cpu": "x86_64 or arm64, 4 vCPU recommended",
+                "ram_gb": 4, "disk_free_gb": 10,
+                "software": "JDK 17, Android SDK cmdline-tools, emulator, platform-tools (adb), one system image, one AVD",
+                "env": "VIRTUAL_ANDROID_ENABLED=1 and ANDROID_HOME set",
+            },
+            "hosting_options_researched": [
+                {"option": "GitHub Actions ubuntu x64 (public repo)",
+                 "kvm": True, "persistent": False,
+                 "note": "free CI runners expose /dev/kvm; jobs are ephemeral (hours), so this proves boot/install/screenshot but is NOT a persistent phone; workflows permission was missing for this repo app"},
+                {"option": "Oracle Always Free Ampere A1",
+                 "kvm": False, "persistent": True,
+                 "note": "ARM free shapes do not support nested virtualization/KVM; also card verification blocked signup earlier"},
+                {"option": "Railway free trial (current)",
+                 "kvm": False, "persistent": True,
+                 "note": "container hosting, no /dev/kvm or binder, ~0.5GB RAM"},
+                {"option": "Any VPS/bare-metal with nested virt enabled",
+                 "kvm": True, "persistent": True,
+                 "note": "minimum real persistent route; paid plans found, none free+no-card verified"},
             ],
             "efootball_note": "even with an emulator, eFootball is an "
                               "ARM/Play-services game; running it in an "
@@ -1000,6 +1022,7 @@ def android_start(avd: str | None = None) -> dict:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True)
     _ANDROID_PROC["avd"] = chosen
+    _save_android_state({"avd": chosen, "running": True})
     return android_status() | {
         "reused": False,
         "note": "boot takes minutes; poll status until an adb device "
@@ -1014,6 +1037,7 @@ def android_stop() -> dict:
         except OSError:
             proc.terminate()
     _ANDROID_PROC["proc"] = None
+    _save_android_state({"running": False})
     return android_status()
 
 
@@ -1060,3 +1084,94 @@ def android_input(action: str, **kw) -> dict:
     else:
         raise RuntimeError_(f"unknown android input action: {action}")
     return _adb(*args, timeout=30)
+
+
+# ------------------------------------------- persistent Android session
+def _android_state_path() -> Path:
+    base = Path(os.getenv("VIRTUAL_ANDROID_STATE_DIR")
+                or (Path(config.WORKSPACE_DIR) / "virtual-android"))
+    return base / "session.json"
+
+
+def _save_android_state(extra: dict) -> dict:
+    path = _android_state_path()
+    state = {}
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        state = {}
+    state.update(extra)
+    state["updated_at"] = int(time.time())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.replace(path)
+    except OSError:
+        pass
+    return state
+
+
+def android_saved_session() -> dict:
+    """Session state that survives server restart (AVD, last actions)."""
+    try:
+        return json.loads(_android_state_path().read_text())
+    except (OSError, ValueError):
+        return {"avd": None, "note": "no saved virtual Android session yet"}
+
+
+def android_boot_completed() -> dict:
+    status = android_status()
+    ready = [d for d in status["devices"] if d["state"] == "device"]
+    if not ready:
+        return {"boot_completed": False, "devices": status["devices"],
+                "blockers": status["blockers"]}
+    out = _adb("shell", "getprop", "sys.boot_completed", timeout=15)
+    done = out["stdout"].strip() == "1"
+    _save_android_state({"boot_completed": done})
+    return {"boot_completed": done, "devices": status["devices"]}
+
+
+def android_install_apk(apk_path: str) -> dict:
+    """Install a real APK from the server workspace onto the device."""
+    status = android_status()
+    if not [d for d in status["devices"] if d["state"] == "device"]:
+        raise Blocked("no ready Android device/emulator over adb",
+                      status["blockers"] or ["emulator not booted yet"])
+    root = Path(config.WORKSPACE_DIR).resolve()
+    target = (root / apk_path).resolve()
+    if root not in target.parents or target.suffix.lower() != ".apk" \
+            or not target.is_file():
+        raise RuntimeError_("apk_path must be an existing .apk inside "
+                            "the server workspace")
+    result = _adb("install", "-r", str(target), timeout=180)
+    ok = "Success" in result["stdout"]
+    _save_android_state({"last_install": {"apk": target.name, "ok": ok}})
+    return result | {"installed": ok, "apk": target.name}
+
+
+def efootball_compatibility() -> dict:
+    """Honest eFootball-on-emulator assessment; never claims it runs."""
+    info = probe()["virtual_phone_android"]
+    status = android_status()
+    ready = [d for d in status["devices"] if d["state"] == "device"]
+    installed = None
+    if ready:
+        out = _adb("shell", "pm", "list", "packages",
+                   "jp.konami.pesam", timeout=20)
+        installed = "jp.konami.pesam" in out["stdout"]
+    return {
+        "emulator_possible_here": info["possible"],
+        "device_ready": bool(ready),
+        "efootball_installed": installed,
+        "blockers": info["blockers"],
+        "requirements": [
+            "ARM translation or arm64 system image (game ships ARM native libs)",
+            "Google Play services image for account login",
+            "4GB+ RAM and GPU acceleration for playable frame rates",
+            "user signs in personally; no password handling, no 2FA bypass",
+        ],
+        "independent_online_play": False,
+        "note": "menu navigation/coaching only; automating online "
+                "matches risks a ban and is not implemented",
+    }

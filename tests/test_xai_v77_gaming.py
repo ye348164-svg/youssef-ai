@@ -1,4 +1,4 @@
-"""v7.7 Gaming Agent: Arabic parse, honest blocked, schedules, stop."""
+"""v7.8 Gaming Agent: Arabic parse, honest blocked, schedules, stop."""
 import datetime
 
 import pytest
@@ -69,7 +69,7 @@ def test_android_gaming_ui_and_version():
             "/MainActivity.java").read_text(encoding="utf-8")
     assert "/api/gaming/command" in java
     assert "/api/gaming/stop" in java
-    assert "X AI 7.7" in java
+    assert "X AI 7.8" in java
     manifest = (root / "android-app/app/src/main/AndroidManifest.xml"
                 ).read_text(encoding="utf-8")
-    assert 'versionCode="31"' in manifest and 'versionName="7.7"' in manifest
+    assert 'versionCode="32"' in manifest and 'versionName="7.8"' in manifest

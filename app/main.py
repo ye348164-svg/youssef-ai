@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.7", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.8", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.7", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.8", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.7", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.8", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -2933,6 +2933,29 @@ def _vr_call(fn):
         raise HTTPException(400, str(exc))
 
 
+@app.get("/api/devices/virtual/android/session")
+def virtual_android_session():
+    return _vr_call(lambda vr: vr.android_saved_session())
+
+
+@app.get("/api/devices/virtual/android/boot")
+def virtual_android_boot():
+    return _vr_call(lambda vr: vr.android_boot_completed())
+
+
+@app.post("/api/devices/virtual/android/install")
+def virtual_android_install(body: dict):
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "owner only")
+    return _vr_call(lambda vr: vr.android_install_apk(
+        str(body.get("apk_path", ""))))
+
+
+@app.get("/api/devices/virtual/android/efootball-compatibility")
+def virtual_android_efootball():
+    return _vr_call(lambda vr: vr.efootball_compatibility())
+
+
 @app.get("/api/devices/capabilities")
 def devices_capabilities():
     """Honest probe: framebuffer/X11/terminal/browser/Android reality."""
@@ -3126,7 +3149,7 @@ async def efootball_analyze_screenshot(file: UploadFile = File(...)):
     return result
 
 
-# ------------------------------------------- gaming agent (7.7)
+# ------------------------------------------- gaming agent (7.8)
 class GamingCommandInput(BaseModel):
     command: str = Field(max_length=500)
 

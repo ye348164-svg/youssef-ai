@@ -770,15 +770,15 @@ public class MainActivity extends Activity {
         String text;
         int color;
         if (!isOnline()) {
-            text = "● من غير نت · X AI 7.7"
+            text = "● من غير نت · X AI 7.8"
                     + (pending > 0 ? " · " + pending + " في الانتظار" : "");
             color = AMBER;
         } else if (isMeteredOrWeak()) {
-            text = "● نت ضعيف/محدود · X AI 7.7"
+            text = "● نت ضعيف/محدود · X AI 7.8"
                     + (pending > 0 ? " · بنبعت المحفوظ…" : "");
             color = AMBER;
         } else {
-            text = "● متصل · X AI 7.7";
+            text = "● متصل · X AI 7.8";
             color = GREEN;
         }
         if (lastModelLabel.isEmpty()) {
@@ -990,7 +990,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 7.7 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 7.8 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -1384,7 +1384,7 @@ public class MainActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        chatSubtitle = text("● متصل · X AI 7.7", 12, GREEN, true);
+        chatSubtitle = text("● متصل · X AI 7.8", 12, GREEN, true);
         chatSubtitle.setSingleLine(true);
         chatSubtitle.setEllipsize(
                 android.text.TextUtils.TruncateAt.END);
@@ -4902,6 +4902,29 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void gamingCompatibility(TextView status) {
+        if (!actionsInFlight.add("gaming-compat")) return;
+        status.setText("⏳ بفحص توافق eFootball والهاتف الافتراضي…");
+        final String session = Store.session(this);
+        io(() -> {
+            try {
+                JSONObject reply = Api.get(server(),
+                        "/api/devices/virtual/android/efootball-compatibility",
+                        "Bearer " + session);
+                String msg = reply.optBoolean("device_ready")
+                        ? "✅ جهاز Android جاهز. eFootball مثبت: "
+                                + reply.optBoolean("efootball_installed")
+                        : "⚠ مفيش Android افتراضي شغال على الاستضافة الحالية "
+                                + "(محتاج KVM). التفاصيل في التقرير.";
+                runOnUiThread(() -> status.setText(msg));
+            } catch (Exception e) {
+                runOnUiThread(() -> status.setText("❌ الفحص فشل: " + e.getMessage()));
+            } finally {
+                actionsInFlight.remove("gaming-compat");
+            }
+        });
+    }
+
     private void gamingRefresh(TextView status) {
         final String session = Store.session(this);
         io(() -> {
@@ -4988,6 +5011,9 @@ public class MainActivity extends Activity {
         Button gamingStop = dangerButton("⛔ إيقاف فوري لوكيل الألعاب");
         gamingStop.setOnClickListener(v -> gamingStop(gamingStatus));
         gaming.addView(gamingStop, match());
+        Button gamingCompat = secondaryButton("🧪 توافق eFootball والهاتف الافتراضي");
+        gamingCompat.setOnClickListener(v -> gamingCompatibility(gamingStatus));
+        gaming.addView(gamingCompat, match());
         Button gamingRefresh = secondaryButton("🔄 حالة الهاتف الافتراضي");
         gamingRefresh.setOnClickListener(v -> gamingRefresh(gamingStatus));
         gaming.addView(gamingRefresh, match());
@@ -5484,7 +5510,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 7.7 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 7.8 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
