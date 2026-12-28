@@ -1607,7 +1607,7 @@ def user_message(exc: Exception) -> str:
 # therefore costs exactly one free request, as before; a slow or hung
 # one no longer sets the latency. Keyed/local providers are never raced:
 # racing a paid key would double its cost for the same reply.
-KEYLESS_HEDGE_SECONDS = 0.8
+KEYLESS_HEDGE_SECONDS = 0.35
 _last_race: dict | None = None
 
 

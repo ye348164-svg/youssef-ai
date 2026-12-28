@@ -81,22 +81,23 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI 5.4 design tokens: clean black theme, blue accent,
-    // open layout with no cards/rectangles or borders around
-    // content. Only inputs, round buttons and the composer keep
-    // their filled shapes. Token names are unchanged from earlier
-    // versions so no behaviour depends on the rename.
-    private static final int BG = Color.rgb(0, 0, 0);
-    private static final int BG2 = Color.rgb(8, 12, 22);
-    private static final int SURFACE = Color.rgb(18, 24, 38);
-    private static final int CARD = Color.rgb(24, 32, 48);
-    private static final int CARD2 = Color.rgb(34, 45, 66);
-    private static final int BORDER = Color.rgb(51, 68, 96);
-    private static final int BORDER_SOFT = Color.rgb(36, 49, 72);
-    private static final int GREEN = Color.rgb(59, 130, 246);
-    private static final int LIME_LIGHT = Color.rgb(96, 165, 250);
-    private static final int GREEN_DARK = Color.rgb(29, 78, 216);
-    private static final int GREEN_SOFT = Color.rgb(16, 32, 64);
+    // X AI 6.0 "2040" design tokens: deep-space black, electric
+    // blue and cyan light, open layout with no cards/rectangles.
+    // Content floats on an aurora field; only circular controls,
+    // pill inputs and the glass composer keep filled shapes.
+    // Token names are unchanged so no behaviour depends on them.
+    private static final int BG = Color.rgb(1, 3, 10);
+    private static final int BG2 = Color.rgb(4, 12, 32);
+    private static final int SURFACE = Color.rgb(8, 20, 44);
+    private static final int CARD = Color.rgb(10, 26, 56);
+    private static final int CARD2 = Color.rgb(16, 38, 78);
+    private static final int BORDER = Color.rgb(56, 150, 248);
+    private static final int BORDER_SOFT = Color.rgb(28, 74, 140);
+    private static final int GREEN = Color.rgb(56, 189, 248);
+    private static final int LIME_LIGHT = Color.rgb(125, 211, 252);
+    private static final int GREEN_DARK = Color.rgb(37, 99, 235);
+    private static final int GREEN_SOFT = Color.rgb(8, 47, 96);
+    private static final int CYAN = Color.rgb(103, 232, 249);
     private static final int WHITE = Color.rgb(248, 250, 252);
     private static final int MUTED = Color.rgb(148, 163, 184);
     private static final int FAINT = Color.rgb(120, 135, 155);
@@ -253,6 +254,15 @@ public class MainActivity extends Activity {
         glow.setBackground(gradient(new int[]{GREEN_SOFT, BG2, BG},
                 GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
         heroIcon.addView(glow, new FrameLayout.LayoutParams(dp(144), dp(144)));
+        View orbit = new View(this);
+        orbit.setBackground(gradient(new int[]{Color.TRANSPARENT,
+                Color.TRANSPARENT}, GradientDrawable.Orientation.TL_BR,
+                dp(999), dp(1), BORDER));
+        FrameLayout.LayoutParams orbitParams =
+                new FrameLayout.LayoutParams(dp(132), dp(132));
+        orbitParams.gravity = Gravity.CENTER;
+        heroIcon.addView(orbit, orbitParams);
+        pulseView(orbit, 1.08f, 2400);
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
         FrameLayout.LayoutParams iconParams =
@@ -267,13 +277,13 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 5.4 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 6.0 · 2040 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
         TextView welcomeLine = text(
-                "مساعدك الشخصي بالعربي المصري. اسأل، اتكلم لايف، "
-                + "واعمل ألعاب وفيديوهات من مكان واحد.",
+                "ذكاء من 2040، بيتكلم مصري. اسأل، اتكلم لايف، "
+                + "واعمل ألعاب وتطبيقات وفيديوهات من مكان واحد.",
                 17, MUTED, false);
         welcomeLine.setGravity(Gravity.CENTER);
         root.addView(welcomeLine, match());
@@ -517,7 +527,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 5.4 · الحفظ تلقائي", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 6.0 · 2040", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -571,9 +581,9 @@ public class MainActivity extends Activity {
         // blue live/send circle (live when empty, send when typing).
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(7), dp(7), dp(7), dp(7));
-        bar.setBackground(gradient(new int[]{CARD, SURFACE},
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(32), dp(1), BORDER));
-        bar.setElevation(dp(14));
+        bar.setBackground(gradient(new int[]{CARD2, SURFACE},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1), BORDER));
+        bar.setElevation(dp(18));
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1215,7 +1225,7 @@ public class MainActivity extends Activity {
 
         LinearLayout head = row(Gravity.CENTER_VERTICAL);
         LinearLayout headText = column();
-        TextView headTitle = text("X AI لايف", 29, WHITE, true);
+        TextView headTitle = text("X AI لايف · 2040", 29, WHITE, true);
         headTitle.setPadding(0, 0, 0, 0);
         headText.addView(headTitle);
         TextView headSub = text("صوت مصري من سيرفر X AI · من غير صوت جوجل",
@@ -1237,7 +1247,10 @@ public class MainActivity extends Activity {
                 GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
         orbWrap.addView(halo, new FrameLayout.LayoutParams(dp(280), dp(280)));
         View ring = new View(this);
-        ring.setBackgroundColor(Color.TRANSPARENT);
+        ring.setBackground(gradient(new int[]{Color.TRANSPARENT,
+                Color.TRANSPARENT}, GradientDrawable.Orientation.TL_BR,
+                dp(999), dp(1), BORDER));
+        pulseView(ring, 1.05f, 2600);
         FrameLayout.LayoutParams ringParams =
                 new FrameLayout.LayoutParams(dp(248), dp(248));
         ringParams.gravity = Gravity.CENTER;
@@ -1372,6 +1385,7 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable orbBg(int accent) {
+        // 2040 orb: cyan heart, electric-blue body, deep edge.
         return gradient(new int[]{LIME_LIGHT, GREEN, GREEN_DARK},
                 GradientDrawable.Orientation.TL_BR, dp(999), dp(2), accent);
     }
@@ -2731,7 +2745,7 @@ public class MainActivity extends Activity {
                 ? gradient(new int[]{LIME_LIGHT, GREEN},
                         GradientDrawable.Orientation.TL_BR, dp(19), 0, 0)
                 : pressable(new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
-                        new int[]{SURFACE, SURFACE}, dp(19), 0));
+                        new int[]{SURFACE, SURFACE}, dp(999), 0));
         button.setElevation(0);
     }
 
@@ -3472,9 +3486,15 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable screenBg() {
-        // Lime-tinted glow corner fading into near-black.
-        return gradient(new int[]{BG2, BG, BG},
-                GradientDrawable.Orientation.TL_BR, 0, 0, 0);
+        // 2040 aurora field: electric-blue core of light dissolving
+        // into deep-space black. No panels, no rectangles.
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{BG2, Color.rgb(2, 8, 24), BG});
+        bg.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        bg.setGradientCenter(0.82f, 0.02f);
+        bg.setGradientRadius(dp(620));
+        return bg;
     }
 
     /** Bottom navigation: شات / لايف / محادثات / إعدادات. The active
@@ -3482,8 +3502,10 @@ public class MainActivity extends Activity {
     private LinearLayout bottomNav(String active) {
         LinearLayout nav = row(Gravity.CENTER);
         nav.setPadding(dp(6), dp(6), dp(6), dp(6));
-        nav.setBackgroundColor(Color.TRANSPARENT);
-        nav.setElevation(0);
+        nav.setBackground(gradient(new int[]{CARD, SURFACE},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
+                BORDER_SOFT));
+        nav.setElevation(dp(16));
         String[][] tabs = {
                 {"chat", "💬 شات"}, {"live", "🎙 لايف"},
                 {"conversations", "☰ محادثات"}, {"settings", "⚙ إعدادات"}};
@@ -3735,11 +3757,11 @@ public class MainActivity extends Activity {
         view.setPadding(dp(17), dp(15), dp(17), dp(15));
         view.setMinHeight(dp(56));
         view.setBackground(gradient(new int[]{SURFACE, SURFACE},
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(18), dp(1), BORDER_SOFT));
+                GradientDrawable.Orientation.TOP_BOTTOM, dp(999), dp(1), BORDER_SOFT));
         view.setOnFocusChangeListener((v, hasFocus) -> view.setBackground(
                 gradient(new int[]{hasFocus ? CARD : SURFACE, SURFACE},
-                        GradientDrawable.Orientation.TOP_BOTTOM, dp(18),
-                        dp(hasFocus ? 2 : 1), hasFocus ? GREEN : BORDER_SOFT)));
+                        GradientDrawable.Orientation.TOP_BOTTOM, dp(999),
+                        dp(hasFocus ? 2 : 1), hasFocus ? CYAN : BORDER_SOFT)));
         return view;
     }
 
@@ -3806,8 +3828,8 @@ public class MainActivity extends Activity {
         view.setAllCaps(false);
         view.setBackground(pressable(
                 new int[]{LIME_LIGHT, GREEN},
-                new int[]{GREEN_DARK, GREEN}, dp(19), 0));
-        view.setElevation(0);
+                new int[]{GREEN_DARK, GREEN}, dp(999), 0));
+        view.setElevation(dp(10));
         addPressFeedback(view);
         return view;
     }
@@ -3824,7 +3846,7 @@ public class MainActivity extends Activity {
         view.setAllCaps(false);
         view.setBackground(pressable(
                 new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
-                new int[]{SURFACE, SURFACE}, dp(19), 0));
+                new int[]{SURFACE, SURFACE}, dp(999), 0));
         addPressFeedback(view);
         return view;
     }

@@ -405,6 +405,46 @@ def utility_answer(message: str) -> str | None:
         if f: return f"{_format_number(v)} {a} = {_format_number(v*f)} {b}."
     return None
 
+def capabilities_answer(message: str) -> str | None:
+    """«تقدر تعمل إيه؟» is a fixed fact: answer instantly, no model."""
+    text = " ".join((message or "").strip().split())
+    if not text or len(text) > 120:
+        return None
+    folded = normalize(text)
+    triggers = ("تقدر تعمل ايه", "تقدر تعمل إيه", "بتعرف تعمل ايه",
+                "ايه اللي تقدر تعمله", "قدراتك ايه", "مميزاتك ايه",
+                "what can you do", "your capabilities")
+    if not any(normalize(t) in folded or t in text.lower() for t in triggers):
+        return None
+    return ("أقدر أعمل كل ده من الشات: أتكلم مصري وأفتكرك، أتكلم لايف "
+            "بصوت مصري، أدور على النت وأقرأ روابط، أكتب كود وأعمل "
+            "تطبيقات وألعاب APK وفيديوهات، أعمل ملفات وجداول وبوسترات، "
+            "أفتح تطبيقات تليفونك بإذنك، وأفتكرك بكلمة التنبيه. "
+            "قولي عايز نبدأ بإيه؟")
+
+
+def multi_calc_answer(message: str) -> str | None:
+    """Several calculations in one message, all answered instantly."""
+    text = " ".join((message or "").strip().split())
+    if not text or len(text) > 300:
+        return None
+    parts = re.split(r"[،,؛;]|\s+و(?=احسب|كام|كم\s)", text)
+    if len(parts) < 2:
+        return None
+    answers = []
+    for part in parts:
+        part = part.strip(" ؟?.")
+        if not part:
+            continue
+        ans = calculator_answer(part if any(
+            w in part for w in ("احسب", "كام", "كم")) else "احسب " + part)
+        if ans:
+            answers.append(ans)
+    if len(answers) >= 2:
+        return " ".join(answers)
+    return None
+
+
 # ------------------------------------------------------------------ entry point
 def fast_answer(message: str) -> dict | None:
     """{answer, tool} for identity / calculator / recall, else None.
@@ -413,8 +453,9 @@ def fast_answer(message: str) -> dict | None:
     a statement is acknowledged and a question is answered from storage.
     """
     parts=[]; tools=[]
-    for fn,tool in ((identity_answer,"identity"),(calculator_answer,"calculator"),(recall_answer,"memory_recall"),(utility_answer,"utility")):
+    for fn,tool in ((identity_answer,"identity"),(capabilities_answer,"capabilities"),(multi_calc_answer,"calculator"),(calculator_answer,"calculator"),(recall_answer,"memory_recall"),(utility_answer,"utility")):
         ans=fn(message)
-        if ans and ans not in parts: parts.append(ans); tools.append(tool)
+        if ans and ans not in parts and not any(ans in part for part in parts):
+            parts.append(ans); tools.append(tool)
     if parts: return {"answer":" ".join(parts),"tool":"+ ".join(tools).replace(" ","")}
     return None
