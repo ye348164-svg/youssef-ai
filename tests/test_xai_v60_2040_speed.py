@@ -30,5 +30,5 @@ def test_2040_ui_present():
     web = (ROOT / "static/index.html").read_text(encoding="utf-8")
     assert "2040" in java and "RADIAL_GRADIENT" in java
     assert "xai-v60-2040" in web
-    assert 'versionName "7.9"' in (
+    assert 'versionName "7.10"' in (
         ROOT / "android-app/app/build.gradle").read_text(encoding="utf-8")

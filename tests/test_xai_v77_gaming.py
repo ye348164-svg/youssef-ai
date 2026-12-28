@@ -69,7 +69,7 @@ def test_android_gaming_ui_and_version():
             "/MainActivity.java").read_text(encoding="utf-8")
     assert "/api/gaming/command" in java
     assert "/api/gaming/stop" in java
-    assert "X AI 7.9" in java
+    assert "X AI 7.10" in java
     manifest = (root / "android-app/app/src/main/AndroidManifest.xml"
                 ).read_text(encoding="utf-8")
-    assert 'versionCode="33"' in manifest and 'versionName="7.9"' in manifest
+    assert 'versionCode="34"' in manifest and 'versionName="7.10"' in manifest
