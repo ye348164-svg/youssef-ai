@@ -770,15 +770,15 @@ public class MainActivity extends Activity {
         String text;
         int color;
         if (!isOnline()) {
-            text = "● من غير نت · X AI 7.6"
+            text = "● من غير نت · X AI 7.7"
                     + (pending > 0 ? " · " + pending + " في الانتظار" : "");
             color = AMBER;
         } else if (isMeteredOrWeak()) {
-            text = "● نت ضعيف/محدود · X AI 7.6"
+            text = "● نت ضعيف/محدود · X AI 7.7"
                     + (pending > 0 ? " · بنبعت المحفوظ…" : "");
             color = AMBER;
         } else {
-            text = "● متصل · X AI 7.6";
+            text = "● متصل · X AI 7.7";
             color = GREEN;
         }
         if (lastModelLabel.isEmpty()) {
@@ -990,7 +990,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 7.6 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 7.7 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -1384,7 +1384,7 @@ public class MainActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        chatSubtitle = text("● متصل · X AI 7.6", 12, GREEN, true);
+        chatSubtitle = text("● متصل · X AI 7.7", 12, GREEN, true);
         chatSubtitle.setSingleLine(true);
         chatSubtitle.setEllipsize(
                 android.text.TextUtils.TruncateAt.END);
@@ -4864,6 +4864,71 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ settings
     // Key card replaces the old single /api/settings/groq-key field.
+    private void gamingCommand(String command, TextView status) {
+        if (!actionsInFlight.add("gaming")) return;
+        status.setText("بننفذ: " + command + " …");
+        final String session = Store.session(this);
+        io(() -> {
+            try {
+                JSONObject reply = Api.post(server(), "/api/gaming/command",
+                        new JSONObject().put("command", command),
+                        "Bearer " + session);
+                runOnUiThread(() -> {
+                    actionsInFlight.remove("gaming");
+                    status.setText("الحالة: " + reply.optString("status")
+                            + "\n" + reply.optString("report"));
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    actionsInFlight.remove("gaming");
+                    status.setText("ما اتنفذش: " + e.getMessage());
+                });
+            }
+        });
+    }
+
+    private void gamingStop(TextView status) {
+        final String session = Store.session(this);
+        io(() -> {
+            try {
+                Api.post(server(), "/api/gaming/stop",
+                        new JSONObject().put("stopped", true),
+                        "Bearer " + session);
+                runOnUiThread(() -> status.setText("⛔ وكيل الألعاب موقوف."));
+            } catch (Exception e) {
+                runOnUiThread(() -> status.setText(
+                        "الإيقاف فشل: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void gamingRefresh(TextView status) {
+        final String session = Store.session(this);
+        io(() -> {
+            try {
+                JSONObject reply = Api.get(server(), "/api/gaming/status",
+                        "Bearer " + session);
+                JSONObject va = reply.optJSONObject("virtual_android");
+                String blockers = va == null ? ""
+                        : va.optJSONArray("blockers") == null ? ""
+                        : va.optJSONArray("blockers").toString();
+                runOnUiThread(() -> status.setText(
+                        "هاتف افتراضي ممكن: "
+                                + (va != null && va.optBoolean("possible"))
+                                + " · شغال: "
+                                + (va != null && va.optBoolean("running"))
+                                + "\nهاتف مقترن: "
+                                + reply.optJSONObject("paired_phone")
+                                        .optInt("devices")
+                                + (blockers.isEmpty() || "[]".equals(blockers)
+                                        ? "" : "\nالعوائق: " + blockers)));
+            } catch (Exception e) {
+                runOnUiThread(() -> status.setText(
+                        "الحالة مش معروفة: " + e.getMessage()));
+            }
+        });
+    }
+
     private void showSettings() {
         enterScreen("settings");
         voiceMode = false;
@@ -4902,6 +4967,31 @@ public class MainActivity extends Activity {
                             this::showSettings));
             root.addView(quickStop, match());
         }
+
+        // Gaming Agent: virtual Android / paired phone, honest status.
+        LinearLayout gaming = card();
+        gaming.addView(sectionHeader("🎮", "وكيل الألعاب والهاتف الافتراضي",
+                "أوامر عربي لـeFootball: فتح، Division، مهام يومية. "
+                        + "من غير أتمتة مباريات أونلاين ولا كلمة سر في الشات."));
+        TextView gamingStatus = text("الحالة لسه ما اتجابتش.", 14, MUTED, false);
+        gaming.addView(gamingStatus);
+        String[][] gamingCmds = {
+                {"🎮 افتح eFootball", "افتح eFootball"},
+                {"🏆 ادخل Division", "افتح eFootball وادخل Division"},
+                {"📋 المهام اليومية", "افحص المهام اليومية في eFootball"},
+                {"📈 اعرض تقدمي", "اعرض تقدمي ونتائج اللعب في eFootball"}};
+        for (String[] cmd : gamingCmds) {
+            Button b = secondaryButton(cmd[0]);
+            b.setOnClickListener(v -> gamingCommand(cmd[1], gamingStatus));
+            gaming.addView(b, match());
+        }
+        Button gamingStop = dangerButton("⛔ إيقاف فوري لوكيل الألعاب");
+        gamingStop.setOnClickListener(v -> gamingStop(gamingStatus));
+        gaming.addView(gamingStop, match());
+        Button gamingRefresh = secondaryButton("🔄 حالة الهاتف الافتراضي");
+        gamingRefresh.setOnClickListener(v -> gamingRefresh(gamingStatus));
+        gaming.addView(gamingRefresh, match());
+        root.addView(gaming, match());
 
         // Appearance: Dark / Light / System, X AI palette either way.
         LinearLayout appearance = card();
@@ -5394,7 +5484,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 7.6 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 7.7 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 

@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.6", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.7", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.6", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.7", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.6", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.7", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -3124,6 +3124,92 @@ async def efootball_analyze_screenshot(file: UploadFile = File(...)):
         raise HTTPException(400, str(exc))
     result["study"] = efootball_vision.study(result["label_analysis"])
     return result
+
+
+# ------------------------------------------- gaming agent (7.7)
+class GamingCommandInput(BaseModel):
+    command: str = Field(max_length=500)
+
+
+class GamingScheduleInput(BaseModel):
+    command: str = Field(max_length=500)
+    time_hhmm: str = Field(max_length=5)
+
+
+def _gaming_call(fn):
+    from . import gaming_agent
+    try:
+        return fn(gaming_agent)
+    except gaming_agent.GamingError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/gaming/status")
+def gaming_status():
+    return _gaming_call(lambda g: g.status(_phone_user()))
+
+
+@app.post("/api/gaming/command")
+def gaming_command(body: GamingCommandInput, request: Request):
+    limited = _public_rate_limit("phone_command", request)
+    if limited is not None:
+        return limited
+    return _gaming_call(lambda g: g.create_task(_phone_user(), body.command))
+
+
+@app.get("/api/gaming/tasks")
+def gaming_tasks(limit: int = 30):
+    return {"tasks": _gaming_call(lambda g: g.list_tasks(_phone_user(), limit))}
+
+
+@app.get("/api/gaming/tasks/{task_id}")
+def gaming_task(task_id: str):
+    return _gaming_call(lambda g: g.get_task(_phone_user(), task_id))
+
+
+@app.post("/api/gaming/stop")
+def gaming_stop(body: dict):
+    return _gaming_call(lambda g: g.set_stopped(
+        _phone_user(), bool(body.get("stopped", True))))
+
+
+@app.post("/api/gaming/login-help")
+def gaming_login_help():
+    return _gaming_call(lambda g: g.login_help(_phone_user()))
+
+
+@app.get("/api/gaming/schedules")
+def gaming_schedules():
+    return {"schedules": _gaming_call(
+        lambda g: g.list_schedules(_phone_user()))}
+
+
+@app.post("/api/gaming/schedules")
+def gaming_schedule_create(body: GamingScheduleInput):
+    return _gaming_call(lambda g: g.create_schedule(
+        _phone_user(), body.command, body.time_hhmm))
+
+
+@app.delete("/api/gaming/schedules/{schedule_id}")
+def gaming_schedule_delete(schedule_id: str):
+    return _gaming_call(lambda g: g.delete_schedule(
+        _phone_user(), schedule_id))
+
+
+@app.post("/api/gaming/schedules/run-due")
+def gaming_schedules_run_due():
+    return _gaming_call(lambda g: g.run_due_schedules())
+
+
+@app.get("/api/gaming/notifications")
+def gaming_notifications(unread_only: bool = False):
+    return {"notifications": _gaming_call(
+        lambda g: g.notifications(_phone_user(), unread_only))}
+
+
+@app.post("/api/gaming/notifications/read")
+def gaming_notifications_read():
+    return _gaming_call(lambda g: g.mark_notifications_read(_phone_user()))
 
 
 @app.get("/api/projects")
