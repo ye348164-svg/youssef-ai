@@ -81,26 +81,26 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI 5.0 design tokens: minimal chat simplicity, blue
+    // X AI 5.3 design tokens: clean light-blue premium, blue
     // accent, calm blue-grey surfaces, one blue accent (the dot
     // in the X. mark) reserved for action/state. 8dp spacing rhythm,
     // 18-28dp radii, bold display type over quiet 13-14sp support text.
-    private static final int BG = Color.rgb(5, 5, 5);
-    private static final int BG2 = Color.rgb(12, 12, 12);
-    private static final int SURFACE = Color.rgb(23, 23, 23);
-    private static final int CARD = Color.rgb(33, 33, 33);
-    private static final int CARD2 = Color.rgb(47, 47, 47);
-    private static final int BORDER = Color.rgb(64, 64, 64);
-    private static final int BORDER_SOFT = Color.rgb(43, 43, 43);
-    private static final int GREEN = Color.rgb(59, 130, 246);
-    private static final int LIME_LIGHT = Color.rgb(147, 197, 253);
-    private static final int GREEN_DARK = Color.rgb(37, 99, 235);
-    private static final int GREEN_SOFT = Color.rgb(30, 41, 59);
-    private static final int WHITE = Color.rgb(250, 251, 252);
-    private static final int MUTED = Color.rgb(166, 175, 188);
-    private static final int FAINT = Color.rgb(116, 125, 139);
-    private static final int DANGER = Color.rgb(248, 113, 113);
-    private static final int AMBER = Color.rgb(251, 191, 36);
+    private static final int BG = Color.rgb(247, 250, 255);
+    private static final int BG2 = Color.rgb(234, 242, 255);
+    private static final int SURFACE = Color.rgb(255, 255, 255);
+    private static final int CARD = Color.rgb(255, 255, 255);
+    private static final int CARD2 = Color.rgb(232, 238, 247);
+    private static final int BORDER = Color.rgb(203, 216, 234);
+    private static final int BORDER_SOFT = Color.rgb(219, 230, 245);
+    private static final int GREEN = Color.rgb(37, 99, 235);
+    private static final int LIME_LIGHT = Color.rgb(96, 165, 250);
+    private static final int GREEN_DARK = Color.rgb(29, 78, 216);
+    private static final int GREEN_SOFT = Color.rgb(219, 234, 254);
+    private static final int WHITE = Color.rgb(15, 31, 61);
+    private static final int MUTED = Color.rgb(71, 85, 105);
+    private static final int FAINT = Color.rgb(100, 116, 139);
+    private static final int DANGER = Color.rgb(220, 38, 38);
+    private static final int AMBER = Color.rgb(180, 83, 9);
 
     private LinearLayout messages;
     private ScrollView chatScroll;
@@ -266,7 +266,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 5.0 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 5.3 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -517,7 +517,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 5.0 · الحفظ تلقائي", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 5.3 · الحفظ تلقائي", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -598,7 +598,7 @@ public class MainActivity extends Activity {
         chatInput.setPadding(dp(6), dp(10), dp(6), dp(10));
         bar.addView(chatInput, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button send = roundButton("≋", WHITE, GREEN, 24);
+        Button send = roundButton("≋", Color.WHITE, GREEN, 24);
         composerSend = send;
         send.setContentDescription("محادثة لايف");
         send.setElevation(dp(6));
@@ -660,7 +660,7 @@ public class MainActivity extends Activity {
     private void showDrawer() {
         voiceMode = false;
         LinearLayout root = column();
-        root.setBackgroundColor(Color.rgb(12, 12, 12));
+        root.setBackgroundColor(BG2);
         root.setPadding(dp(18), dp(22), dp(18), dp(18));
         LinearLayout head = row(Gravity.CENTER_VERTICAL);
         TextView title = text("X AI", 26, WHITE, true);
@@ -1133,7 +1133,7 @@ public class MainActivity extends Activity {
             who.addView(name);
             wrap.addView(who);
         }
-        TextView bubble = text(value, 16, WHITE, mine);
+        TextView bubble = text(value, 16, mine ? Color.WHITE : WHITE, mine);
         bubble.setLineSpacing(dp(3), 1.14f);
         bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.86f));
         bubble.setPadding(dp(17), dp(13), dp(17), dp(13));
@@ -1248,7 +1248,7 @@ public class MainActivity extends Activity {
                 new FrameLayout.LayoutParams(dp(248), dp(248));
         ringParams.gravity = Gravity.CENTER;
         orbWrap.addView(ring, ringParams);
-        voiceCircle = text("X.", 56, WHITE, true);
+        voiceCircle = text("X.", 56, Color.WHITE, true);
         voiceCircle.setGravity(Gravity.CENTER);
         voiceCircle.setContentDescription("دوس عشان تقاطع وتتكلم");
         voiceCircle.setBackground(orbBg(GREEN));
@@ -1405,7 +1405,7 @@ public class MainActivity extends Activity {
         if (voiceState != null) {
             voiceState.setText(state);
             int fg = error ? DANGER : thinking ? LIME_LIGHT : GREEN;
-            int bg = error ? Color.rgb(43, 18, 18) : GREEN_SOFT;
+            int bg = error ? Color.rgb(254, 226, 226) : GREEN_SOFT;
             voiceState.setTextColor(fg);
             voiceState.setBackground(gradient(new int[]{bg, bg},
                     GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
@@ -1413,7 +1413,7 @@ public class MainActivity extends Activity {
         }
         if (voiceCircle != null) {
             voiceCircle.setBackground(orbBg(error ? DANGER : GREEN));
-            voiceCircle.setTextColor(WHITE);
+            voiceCircle.setTextColor(Color.WHITE);
             voiceCircle.setContentDescription("بيتكلم".equals(state)
                     || thinking
                     ? "دوس عشان تقاطع وتتكلم" : "دوس عشان تتكلم");
@@ -2080,7 +2080,7 @@ public class MainActivity extends Activity {
         profileRow.addView(profileText, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         if (Store.isOwner(this)) {
-            profileRow.addView(pill("👑 المالك", BG, GREEN));
+            profileRow.addView(pill("👑 المالك", Color.WHITE, GREEN));
         }
         profile.addView(profileRow);
         root.addView(profile, match());
@@ -2196,7 +2196,7 @@ public class MainActivity extends Activity {
                     } catch (Exception e) {
                         runOnUiThread(() -> {
                             stylePill(statusLine, "ما اتحفظش", DANGER,
-                                    Color.rgb(43, 18, 18));
+                                    Color.rgb(254, 226, 226));
                             save.setEnabled(true);
                             save.setText("حفظ " + field[1]);
                             toast("الحفظ فشل: " + e.getMessage());
@@ -2271,7 +2271,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
                 runOnUiThread(() -> {
                     for (TextView line : keyStatus.values())
-                        stylePill(line, "مش معروفة", AMBER, Color.rgb(43, 34, 12));
+                        stylePill(line, "مش معروفة", AMBER, Color.rgb(254, 243, 199));
                 });
             }
         }).start();
@@ -2445,7 +2445,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 5.0 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 5.3 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -3392,7 +3392,7 @@ public class MainActivity extends Activity {
                         LinearLayout item = card();
                         LinearLayout who = row(Gravity.CENTER_VERTICAL);
                         who.addView(pill(mine ? "المستخدم" : "X AI",
-                                mine ? BG : GREEN, mine ? GREEN : GREEN_SOFT));
+                                mine ? Color.WHITE : GREEN, mine ? GREEN : GREEN_SOFT));
                         item.addView(who, match());
                         item.addView(text(m.optString("content"), 15, WHITE, false));
                         list.addView(item, match());
@@ -3714,16 +3714,16 @@ public class MainActivity extends Activity {
         box.setPadding(dp(22), dp(26), dp(22), dp(26));
         if (error) {
             box.setBackground(gradient(
-                    new int[]{Color.rgb(43, 18, 18), SURFACE},
+                    new int[]{Color.rgb(254, 226, 226), SURFACE},
                     GradientDrawable.Orientation.TL_BR, dp(28), dp(1),
-                    Color.rgb(127, 29, 29)));
+                    Color.rgb(252, 165, 165)));
         }
         TextView iconView = text(icon, 30, error ? DANGER : GREEN, true);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(14), 0, dp(14));
         iconView.setBackground(gradient(
-                new int[]{error ? Color.rgb(69, 26, 26) : GREEN_SOFT,
-                        error ? Color.rgb(69, 26, 26) : GREEN_SOFT},
+                new int[]{error ? Color.rgb(254, 202, 202) : GREEN_SOFT,
+                        error ? Color.rgb(254, 202, 202) : GREEN_SOFT},
                 GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
                 error ? DANGER : GREEN_DARK));
         LinearLayout iconRow = row(Gravity.CENTER);
@@ -3741,7 +3741,7 @@ public class MainActivity extends Activity {
     private TextView avatarCircle(String name, int sizeDp) {
         String initial = name == null || name.trim().isEmpty()
                 ? "X" : name.trim().substring(0, 1).toUpperCase(Locale.US);
-        TextView view = text(initial, sizeDp / 2, BG, true);
+        TextView view = text(initial, sizeDp / 2, Color.WHITE, true);
         view.setGravity(Gravity.CENTER);
         view.setPadding(0, 0, 0, 0);
         view.setBackground(gradient(new int[]{GREEN,
@@ -3825,7 +3825,7 @@ public class MainActivity extends Activity {
     private Button primaryButton(String label) {
         Button view = new Button(this);
         view.setText(label);
-        view.setTextColor(WHITE);
+        view.setTextColor(Color.WHITE);
         view.setTextSize(16);
         view.setTypeface(Typeface.DEFAULT_BOLD);
         view.setPadding(dp(20), dp(15), dp(20), dp(15));
@@ -3859,9 +3859,9 @@ public class MainActivity extends Activity {
         Button view = secondaryButton(label);
         view.setTextColor(DANGER);
         view.setBackground(pressable(
-                new int[]{Color.rgb(43, 18, 18), Color.rgb(32, 14, 14)},
-                new int[]{Color.rgb(69, 26, 26), Color.rgb(43, 18, 18)},
-                dp(19), Color.rgb(127, 29, 29)));
+                new int[]{Color.rgb(254, 226, 226), Color.rgb(255, 241, 242)},
+                new int[]{Color.rgb(254, 202, 202), Color.rgb(254, 226, 226)},
+                dp(19), Color.rgb(252, 165, 165)));
         return view;
     }
 
@@ -3878,7 +3878,7 @@ public class MainActivity extends Activity {
     }
 
     private void styleSegment(Button view, boolean selected) {
-        view.setTextColor(selected ? BG : MUTED);
+        view.setTextColor(selected ? Color.WHITE : MUTED);
         if (selected) view.setElevation(dp(5));
         view.setBackground(selected
                 ? gradient(new int[]{LIME_LIGHT, GREEN},
