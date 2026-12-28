@@ -118,6 +118,7 @@ AGENT_MAX_STEPS = min(_int_env("AGENT_MAX_STEPS", 10), 10)
 MAX_TOOL_OUTPUT_BYTES = _int_env("MAX_TOOL_OUTPUT_BYTES", 200_000)
 # One tool call may not run longer than this, and only this many may run at once.
 TOOL_TIMEOUT_SECONDS = _int_env("TOOL_TIMEOUT_SECONDS", 15)
+TOOL_LONG_TIMEOUT_SECONDS = _int_env("TOOL_LONG_TIMEOUT_SECONDS", 600)
 # How long a worker owns a task before another worker may take it over.
 LEASE_TTL_SECONDS = _int_env("LEASE_TTL_SECONDS", 120)
 # A tool that changes something runs in its own process so it can really be

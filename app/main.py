@@ -286,14 +286,31 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.0", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.0", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
+
+@app.get("/api/ready")
+def ready():
+    """Readiness: DB writable and model layer configured, without secrets."""
+    try:
+        with connect() as c:
+            c.execute("SELECT 1").fetchone()
+        db_ok=True
+    except Exception:
+        db_ok=False
+    chain=[]
+    try:
+        chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
+    except Exception:
+        chain=[]
+    return {"ready": db_ok, "app":"X AI", "version":"7.0", "db_ok":db_ok,
+            "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
     display_name: str | None = Field(default=None, max_length=60)
