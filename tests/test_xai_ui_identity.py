@@ -62,7 +62,8 @@ def test_android_clean_design_system():
     main = _read(JAVA / "MainActivity.java")
     for needle in ("primaryButton", "secondaryButton", "addSuggestionChips",
                    "dp(999), dp(1), BORDER",
-                   "setStatusBarColor(BG)"):
+                   "setStatusBarColor(Color.TRANSPARENT)",
+                   "setOnApplyWindowInsetsListener"):
         assert needle in main
     assert "greenButton" not in main
 

@@ -65,6 +65,16 @@ def register(username: str, password: str, display_name: str = "",
         raise ValueError("اكتب إيميل صحيح أو اسم مستخدم 3-40 حرف")
     if len(password or "") < 8:
         raise ValueError("password must be at least 8 characters")
+    from . import identity
+
+    if "@" in name and identity.is_owner_email(name):
+        # A local account proves nothing about owning this inbox, so
+        # registering the owner's email here must never mint the owner
+        # role. The owner signs in through the verified provider
+        # (Supabase) or an explicit OWNER_USER_IDS entry instead.
+        raise ValueError(
+            "الإيميل ده محجوز لصاحب المشروع ومش بيتسجل محليًا؛ "
+            "سجل دخولك من مزود موثق.")
     if not config.ALLOW_REGISTRATION:
         raise ValueError("registration is closed on this server")
     salt = secrets.token_bytes(16)

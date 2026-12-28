@@ -1,0 +1,7 @@
+# Local development only. Copy to .dev.vars (git-ignored) and replace the
+# placeholder tokens with your own local values. These placeholders are
+# refused outside mock mode, so they can never become production credentials
+# by accident.
+MOCK_AI=1
+API_TOKEN=change-me-local-api-token
+CONTROL_TOKEN=change-me-local-control-token

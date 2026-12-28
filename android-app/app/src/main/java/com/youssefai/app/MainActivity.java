@@ -3,6 +3,7 @@ package com.youssefai.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -20,11 +21,17 @@ import android.graphics.drawable.StateListDrawable;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
@@ -32,8 +39,14 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.TextWatcher;
+import android.text.method.LinkMovementMethod;
+import android.text.style.ClickableSpan;
 import android.view.Gravity;
+import android.view.WindowInsets;
 import android.view.View;
 import android.view.animation.AlphaAnimation;
 import android.view.animation.Animation;
@@ -60,6 +73,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -70,6 +84,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * X AI native Android app (no WebView, no external libraries).
@@ -186,17 +202,230 @@ public class MainActivity extends Activity {
     private Button voiceRecordButton;
     private Button voiceMuteButton;
     private String pendingVoiceAction = "";
+    // Screen/back state, draft and offline queue.
+    private String currentScreen = "welcome";
+    private final List<String> backStack = new ArrayList<>();
+    private boolean navigatingBack;
+    private boolean flushingPending;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private static final int CAPTURE_PHOTO = 43;
+    private File cameraFile;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
+        // Edge-to-edge (required look on Android 15 / target 35, and the
+        // same insets handling keeps target 34 correct): transparent bars,
+        // every screen root pads itself by system-bar + IME insets below.
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        registerConnectivityFlush();
+        if (savedInstanceState != null) {
+            deepThinking = savedInstanceState.getBoolean("deep", false);
+            String cam = savedInstanceState.getString("camera_file", "");
+            if (!cam.isEmpty()) cameraFile = new File(cam);
+        }
         if (Store.session(this).isEmpty() || Store.name(this).isEmpty()) {
             showWelcome();
         } else if (!handleWakeIntent(getIntent())) {
-            showChat();
+            String restored = savedInstanceState == null ? "chat"
+                    : savedInstanceState.getString("screen", "chat");
+            if ("settings".equals(restored)) showSettings();
+            else if ("conversations".equals(restored)) showConversations();
+            else if ("drawer".equals(restored)) showDrawer();
+            else showChat();
         }
+    }
+
+    /** Pad every screen root by status/nav-bar and keyboard insets so
+     *  nothing hides under the bars on Android 15 edge-to-edge, while
+     *  keeping each screen's own padding. */
+    @Override public void setContentView(View view) {
+        super.setContentView(view);
+        if (view == null) return;
+        if (view instanceof ScrollView) {
+            ((ScrollView) view).setClipToPadding(false);
+        }
+        final int baseL = view.getPaddingLeft();
+        final int baseT = view.getPaddingTop();
+        final int baseR = view.getPaddingRight();
+        final int baseB = view.getPaddingBottom();
+        view.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top, bottom, left, right;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                android.graphics.Insets ime = insets.getInsets(
+                        WindowInsets.Type.ime());
+                top = bars.top; left = bars.left; right = bars.right;
+                bottom = Math.max(bars.bottom, ime.bottom);
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+            }
+            v.setPadding(baseL + left, baseT + top,
+                    baseR + right, baseB + bottom);
+            return insets;
+        });
+        view.requestApplyInsets();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("screen", currentScreen);
+        out.putBoolean("deep", deepThinking);
+        if (cameraFile != null) out.putString("camera_file",
+                cameraFile.getAbsolutePath());
+        if (chatInput != null) {
+            Store.saveDraft(this, chatInput.getText().toString());
+        }
+    }
+
+    /** Track screens so Back walks back instead of exiting the app. */
+    private void enterScreen(String screen) {
+        if (!navigatingBack && !screen.equals(currentScreen)
+                && !"welcome".equals(screen)) {
+            backStack.add(currentScreen);
+            if (backStack.size() > 20) backStack.remove(0);
+        }
+        navigatingBack = false;
+        currentScreen = screen;
+    }
+
+    @Override public void onBackPressed() {
+        if ("welcome".equals(currentScreen) || "chat".equals(currentScreen)) {
+            moveTaskToBack(true);
+            return;
+        }
+        if (voiceMode) stopVoice();
+        String previous = backStack.isEmpty() ? "chat"
+                : backStack.remove(backStack.size() - 1);
+        navigatingBack = true;
+        if ("settings".equals(previous)) showSettings();
+        else if ("conversations".equals(previous)) showConversations();
+        else if ("drawer".equals(previous)) showDrawer();
+        else if ("owner".equals(previous) && Store.isOwner(this)) showOwnerPanel();
+        else showChat();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        flushPending();
+    }
+
+    /** When the connection returns, send queued offline messages. */
+    private void registerConnectivityFlush() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    runOnUiThread(() -> flushPending());
+                }
+            };
+            cm.registerNetworkCallback(new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(), networkCallback);
+        } catch (Exception ignored) {}
+    }
+
+    /** Send queued offline text messages in order; stop at first failure. */
+    private void flushPending() {
+        if (flushingPending || Store.session(this).isEmpty()) return;
+        if (OfflineCache.pendingCount(this) == 0) return;
+        flushingPending = true;
+        new Thread(() -> {
+            try {
+                while (true) {
+                    JSONArray queue = OfflineCache.pending(this);
+                    if (queue.length() == 0) break;
+                    JSONObject item = queue.optJSONObject(0);
+                    if (item == null) break;
+                    String text = item.optString("text", "");
+                    long cid = item.optLong("conversation_id", 0);
+                    JSONObject body = new JSONObject().put("message", text);
+                    if (cid > 0) body.put("conversation_id", cid);
+                    JSONObject reply = Api.post(SERVER, "/api/chat", body,
+                            "Bearer " + Store.session(this));
+                    long newCid = reply.optLong("conversation_id", cid);
+                    if (Store.conversationId(this) == 0 && newCid > 0) {
+                        Store.setConversationId(this, newCid);
+                    }
+                    String answer = reply.optString("answer", "");
+                    OfflineCache.appendMessage(this, newCid, "user", text);
+                    if (!answer.isEmpty()) {
+                        OfflineCache.appendMessage(this, newCid,
+                                "assistant", answer);
+                    }
+                    OfflineCache.removePending(this, item.optString("id", ""));
+                    final String shownAnswer = answer;
+                    runOnUiThread(() -> {
+                        if ("chat".equals(currentScreen) && !voiceMode
+                                && messages != null && !shownAnswer.isEmpty()) {
+                            addBubble(shownAnswer, false);
+                        }
+                        if (OfflineCache.pendingCount(this) == 0) {
+                            setTyping("");
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+                // Still offline / server down: keep the queue for next time.
+            } finally {
+                flushingPending = false;
+            }
+        }).start();
+    }
+
+    /** Full logout: server session end + phone-control stop (best
+     *  effort), then local unpair, wake-word stop, voice stop and
+     *  clearing the conversation, draft and offline cache. Local
+     *  logout always happens, even with no connection. */
+    private void logout(Button button) {
+        if (button != null) {
+            button.setEnabled(false);
+            button.setText("بيتسجل الخروج…");
+        }
+        final String session = Store.session(this);
+        new Thread(() -> {
+            boolean serverOk = false;
+            try {
+                try {
+                    Api.post(SERVER, "/api/phone/stop",
+                            new JSONObject().put("stopped", true),
+                            "Bearer " + session);
+                } catch (Exception ignored) {}
+                Api.post(SERVER, "/api/users/logout", new JSONObject(),
+                        "Bearer " + session);
+                serverOk = true;
+            } catch (Exception ignored) {}
+            final boolean ok = serverOk;
+            runOnUiThread(() -> {
+                chatGeneration++;
+                sending = false;
+                stopVoice();
+                stopSpeech();
+                WakeWordService.stop(this);
+                Store.setWakeWordEnabled(this, false);
+                Store.unpair(this);
+                Store.clearSession(this);
+                Store.saveDraft(this, "");
+                OfflineCache.clear(this);
+                clearAttachment();
+                backStack.clear();
+                toast(ok ? "اتسجل خروجك من السيرفر والتليفون."
+                        : "اتسجل خروجك من التليفون. السيرفر ما ردش، "
+                                + "فالجلسة هناك هتنتهي لوحدها.");
+                showWelcome();
+            });
+        }).start();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -243,6 +472,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------- welcome
     private void showWelcome() {
+        enterScreen("welcome");
         LinearLayout root = column();
         root.setBackground(screenBg());
         root.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -501,6 +731,7 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- chat
     private void showChat() {
+        enterScreen("chat");
         voiceMode = false;
         LinearLayout root = column();
         root.setBackground(screenBg());
@@ -527,7 +758,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 6.0 · 2040", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 6.1 · 2040", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -619,11 +850,19 @@ public class MainActivity extends Activity {
                     && attachmentUri == null) showVoice();
             else sendMessage();
         });
+        String draft = Store.draft(this);
+        if (!draft.isEmpty()) {
+            chatInput.setText(draft);
+            chatInput.setSelection(draft.length());
+        }
         chatInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence t, int a,
                     int b, int c) {}
             @Override public void onTextChanged(CharSequence t, int a,
-                    int b, int c) { refreshComposerAction(); }
+                    int b, int c) {
+                refreshComposerAction();
+                Store.saveDraft(MainActivity.this, t.toString());
+            }
             @Override public void afterTextChanged(Editable t) {}
         });
         bar.addView(send, new LinearLayout.LayoutParams(dp(52), dp(52)));
@@ -644,6 +883,12 @@ public class MainActivity extends Activity {
                     + "اسألني أي حاجة، أو اختار بداية سريعة:", false);
             addSuggestionChips();
         }
+        int pendingCount = OfflineCache.pendingCount(this);
+        if (pendingCount > 0) {
+            setTyping("⏳ عندك " + pendingCount
+                    + " رسالة محفوظة من غير نت، هتتبعت أول ما النت يرجع.");
+        }
+        flushPending();
         prewarmVoiceCache();
     }
 
@@ -668,6 +913,7 @@ public class MainActivity extends Activity {
     /** Side drawer: images/library/customize/projects/control/explore,
         conversations, and a blue new-chat button. */
     private void showDrawer() {
+        enterScreen("drawer");
         voiceMode = false;
         LinearLayout root = column();
         root.setBackgroundColor(BG2);
@@ -754,7 +1000,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("ضيف أو فعّل")
                 .setItems(options, (dialog, which) -> {
-                    if (which == 0) pickAttachment("image/*");
+                    if (which == 0) capturePhoto();
                     else if (which == 1) pickAttachment("image/*");
                     else if (which == 2) pickAttachment("*/*");
                     else if (which == 3) showVoice();
@@ -772,6 +1018,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------- saved conversations (auto)
     private void showConversations() {
+        enterScreen("conversations");
         voiceMode = false;
         LinearLayout root = column();
         root.setBackground(screenBg());
@@ -797,10 +1044,15 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        JSONArray cachedRows = OfflineCache.conversations(this);
+        if (cachedRows != null && cachedRows.length() > 0) {
+            renderConversationRows(list, cachedRows, true);
+        }
         new Thread(() -> {
             try {
                 JSONArray rows = Api.getArray(SERVER, "/api/conversations",
                         "Bearer " + Store.session(this));
+                OfflineCache.saveConversations(this, rows);
                 runOnUiThread(() -> {
                     list.removeAllViews();
                     if (rows.length() == 0) {
@@ -827,6 +1079,10 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (cachedRows != null && cachedRows.length() > 0) {
+                        toast("مفيش نت — دي محادثاتك المحفوظة على التليفون.");
+                        return;
+                    }
                     list.removeAllViews();
                     list.addView(stateCard("⚠️", "معرفناش نجيب المحادثات",
                             e.getMessage() + "\nاتأكد من النت وارجع حاول تاني."));
@@ -835,14 +1091,63 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void renderConversationRows(LinearLayout list, JSONArray rows,
+                                        boolean fromCache) {
+        list.removeAllViews();
+        if (fromCache) {
+            list.addView(stateCard("📴", "نسخة محفوظة على التليفون",
+                    "بنحدّثها من السيرفر لو النت شغال."));
+        }
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            long id = row.optLong("id", 0);
+            String title = row.optString("title", "محادثة");
+            if (title.trim().isEmpty()) title = "محادثة";
+            String when = row.optString("last_at", "");
+            LinearLayout item = listCard("💬", title,
+                    when.isEmpty() ? "محادثة محفوظة" : when);
+            item.setOnClickListener(v -> {
+                Store.setConversationId(this, id);
+                showChat();
+            });
+            list.addView(item, match());
+        }
+    }
+
     private void loadConversationMessages(long conversationId) {
-        setTyping("بفتح محادثتك المحفوظة…");
+        JSONArray cached = OfflineCache.messages(this, conversationId);
+        boolean[] renderedCache = {false};
+        if (cached != null && cached.length() > 0) {
+            renderedCache[0] = true;
+            for (int i = 0; i < cached.length(); i++) {
+                JSONObject row = cached.optJSONObject(i);
+                if (row == null) continue;
+                String content = row.optString("content", "");
+                if (!content.isEmpty()) {
+                    addBubble(content, "user".equals(row.optString("role", "")));
+                }
+            }
+            setTyping("دي نسخة محفوظة على التليفون، بنحدّثها…");
+        } else {
+            setTyping("بفتح محادثتك المحفوظة…");
+        }
         new Thread(() -> {
             try {
                 JSONArray rows = Api.getArray(SERVER,
                         "/api/conversations/" + conversationId,
                         "Bearer " + Store.session(this));
+                OfflineCache.saveMessages(this, conversationId, rows);
                 runOnUiThread(() -> {
+                    if (renderedCache[0]) {
+                        // Fresh copy arrived: re-render only if it grew.
+                        if (rows.length() > cached.length()) {
+                            messages.removeAllViews();
+                        } else {
+                            setTyping("");
+                            return;
+                        }
+                    }
                     setTyping("المحادثة بتتحفظ تلقائيًا، مفيش زر حفظ.");
                     if (rows.length() == 0) {
                         addBubble("أهلًا " + Store.name(this) + "! كمّل من هنا.", false);
@@ -859,8 +1164,13 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    setTyping("");
-                    addBubble("معرفناش نفتح المحادثة المحفوظة: " + e.getMessage(), false);
+                    if (renderedCache[0]) {
+                        setTyping("📴 مفيش نت — دي المحادثة المحفوظة على التليفون.");
+                    } else {
+                        setTyping("");
+                        addBubble("معرفناش نفتح المحادثة المحفوظة: "
+                                + e.getMessage(), false);
+                    }
                 });
             }
         }).start();
@@ -870,6 +1180,7 @@ public class MainActivity extends Activity {
         String message = chatInput.getText().toString().trim();
         if ((message.isEmpty() && attachmentUri == null) || sending) return;
         chatInput.setText("");
+        Store.saveDraft(this, "");
         if (attachmentUri == null) {
             sendChatMessage(deepThinking
                     ? "فكّر بعمق خطوة خطوة قبل ما ترد: " + message
@@ -907,7 +1218,15 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     setTyping("");
                     sending = false;
-                    addBubble("معرفناش نرفع المرفق: " + e.getMessage(), false);
+                    // Keep the attachment ready so one tap resends it
+                    // when the connection is back.
+                    attachmentUri = uri;
+                    attachmentName = name;
+                    attachmentType = type;
+                    refreshAttachmentPreview();
+                    addBubble("معرفناش نرفع المرفق: " + e.getMessage()
+                            + "\nالمرفق لسه جاهز تحت، دوس إرسال لما النت يرجع.",
+                            false);
                 });
             } finally {
                 if (copy != null) copy.delete();
@@ -920,6 +1239,8 @@ public class MainActivity extends Activity {
     private void pickAttachment(String mime) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         intent.setType(mime);
         if ("*/*".equals(mime)) {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
@@ -933,10 +1254,52 @@ public class MainActivity extends Activity {
         startActivityForResult(intent, PICK_ATTACHMENT);
     }
 
+    /** Real camera: system camera app writes a full photo into our
+     *  cache through CameraFileProvider; no CAMERA permission needed. */
+    private void capturePhoto() {
+        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        if (intent.resolveActivity(getPackageManager()) == null) {
+            toast("مفيش تطبيق كاميرا على التليفون، اختار صورة من الصور.");
+            pickAttachment("image/*");
+            return;
+        }
+        try {
+            File dir = new File(getCacheDir(), "camera");
+            if (!dir.exists()) dir.mkdirs();
+            cameraFile = new File(dir,
+                    "photo-" + System.currentTimeMillis() + ".jpg");
+            Uri output = CameraFileProvider.uriFor(cameraFile);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, output);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, CAPTURE_PHOTO);
+        } catch (Exception e) {
+            toast("معرفناش نفتح الكاميرا: " + e.getMessage());
+        }
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CAPTURE_PHOTO) {
+            if (resultCode != RESULT_OK || cameraFile == null
+                    || !cameraFile.isFile() || cameraFile.length() == 0) {
+                if (resultCode == RESULT_OK) toast("الصورة ما اتسجلتش، جرب تاني.");
+                return;
+            }
+            attachmentUri = CameraFileProvider.uriFor(cameraFile);
+            attachmentType = "image/jpeg";
+            attachmentName = cameraFile.getName();
+            attachmentSize = cameraFile.length();
+            refreshAttachmentPreview();
+            toast("اتصورت 📷 دوس إرسال عشان تبعتها.");
+            return;
+        }
         if (requestCode != PICK_ATTACHMENT || resultCode != RESULT_OK
                 || data == null || data.getData() == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(data.getData(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
         attachmentUri = data.getData();
         attachmentType = getContentResolver().getType(attachmentUri);
         if (attachmentType == null) attachmentType = "";
@@ -1083,8 +1446,14 @@ public class MainActivity extends Activity {
                 if (cid > 0) body.put("conversation_id", cid);
                 JSONObject reply = Api.post(SERVER, "/api/chat", body,
                         "Bearer " + Store.session(this));
-                Store.setConversationId(this, reply.optLong("conversation_id", cid));
+                long newCid = reply.optLong("conversation_id", cid);
+                Store.setConversationId(this, newCid);
                 String answer = reply.optString("answer", "");
+                OfflineCache.appendMessage(this, newCid, "user", message);
+                if (!answer.isEmpty()) {
+                    OfflineCache.appendMessage(this, newCid,
+                            "assistant", answer);
+                }
                 String notice = reply.optString("notice", "");
                 runOnUiThread(() -> {
                     if (generation != chatGeneration) return; // barged in
@@ -1100,15 +1469,30 @@ public class MainActivity extends Activity {
                     sending = false;
                 });
             } catch (Exception e) {
-                // Honest server message (e.g. intelligence not enabled yet).
+                // No connection: queue the text message locally and send
+                // it automatically when the network returns. Real server
+                // errors are shown honestly, never queued.
+                boolean offline = e instanceof IOException;
+                boolean queued = offline && OfflineCache.queuePending(
+                        this, message, Store.conversationId(this));
+                if (queued) {
+                    OfflineCache.appendMessage(this,
+                            Store.conversationId(this), "user", message);
+                }
                 runOnUiThread(() -> {
                     if (generation != chatGeneration) return; // barged in
+                    String shown = queued
+                            ? "📴 مفيش نت دلوقتي. رسالتك اتحفظت على التليفون "
+                                    + "وهتتبعت لوحدها أول ما النت يرجع."
+                            : (e.getMessage() == null
+                                    ? "حصلت مشكلة، جرب تاني." : e.getMessage());
                     if (voiceMode) {
-                        setVoiceStatus(e.getMessage());
-                        if (speakReply) speak(e.getMessage(), false);
+                        setVoiceStatus(shown);
+                        if (speakReply && !queued) speak(shown, false);
                     } else {
-                        setTyping("");
-                        addBubble(e.getMessage(), false);
+                        setTyping(queued
+                                ? "⏳ رسالة محفوظة هتتبعت لما النت يرجع" : "");
+                        addBubble(shown, false);
                     }
                     sending = false;
                 });
@@ -1144,6 +1528,7 @@ public class MainActivity extends Activity {
             wrap.addView(who);
         }
         TextView bubble = text(value, 16, mine ? LIME_LIGHT : WHITE, mine);
+        linkify(bubble, value);
         bubble.setLineSpacing(dp(3), 1.14f);
         bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.92f));
         bubble.setPadding(dp(4), dp(6), dp(4), dp(6));
@@ -1167,6 +1552,77 @@ public class MainActivity extends Activity {
         messages.addView(wrap, params);
         animateIn(wrap, 0);
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private static final Pattern LINK_PATTERN = Pattern.compile(
+            "(https?://[^\\s<>\"']+|www\\.[^\\s<>\"']+)",
+            Pattern.CASE_INSENSITIVE);
+
+    /** Make URLs in a message tappable. Download-looking links (apk,
+     *  zip, pdf, media, /download/) go through DownloadManager into
+     *  the Downloads folder with a progress notification; other links
+     *  open in the browser. */
+    private void linkify(TextView view, String value) {
+        if (value == null) return;
+        Matcher matcher = LINK_PATTERN.matcher(value);
+        SpannableString spannable = null;
+        while (matcher.find()) {
+            String raw = matcher.group();
+            String trimmed = raw.replaceAll("[).,،؛!?]+$", "");
+            if (trimmed.isEmpty()) continue;
+            if (spannable == null) spannable = new SpannableString(value);
+            final String url = trimmed.toLowerCase(Locale.US).startsWith("www.")
+                    ? "https://" + trimmed : trimmed;
+            spannable.setSpan(new ClickableSpan() {
+                @Override public void onClick(View widget) {
+                    openLink(url);
+                }
+                @Override public void updateDrawState(TextPaint ds) {
+                    ds.setColor(CYAN);
+                    ds.setUnderlineText(true);
+                }
+            }, matcher.start(), matcher.start() + trimmed.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (spannable != null) {
+            view.setText(spannable);
+            view.setMovementMethod(LinkMovementMethod.getInstance());
+            view.setHighlightColor(Color.TRANSPARENT);
+        }
+    }
+
+    private void openLink(String url) {
+        String lower = url.toLowerCase(Locale.US);
+        boolean download = lower.contains("/download")
+                || lower.matches(".*\\.(apk|zip|rar|7z|pdf|mp4|mp3|wav|png|jpg|jpeg|gif|webp|docx?|xlsx?|pptx?)(\\?.*)?$");
+        if (download) {
+            try {
+                String name = Uri.parse(url).getLastPathSegment();
+                if (name == null || name.isEmpty() || !name.contains(".")) {
+                    name = "x-ai-download-" + System.currentTimeMillis();
+                }
+                DownloadManager manager = (DownloadManager)
+                        getSystemService(Context.DOWNLOAD_SERVICE);
+                DownloadManager.Request request =
+                        new DownloadManager.Request(Uri.parse(url));
+                request.setTitle(name);
+                request.setDescription("بينزل من X AI");
+                request.setNotificationVisibility(
+                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                request.setDestinationInExternalPublicDir(
+                        Environment.DIRECTORY_DOWNLOADS, name);
+                manager.enqueue(request);
+                toast("بدأ التنزيل ⬇ هتلاقيه في التنزيلات: " + name);
+                return;
+            } catch (Exception ignored) {
+                // Fall through to the browser.
+            }
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("معرفناش نفتح الرابط ده.");
+        }
     }
 
     /** Quick starters under the greeting; tapping one sends it. */
@@ -1216,6 +1672,7 @@ public class MainActivity extends Activity {
     private void showVoice() { showVoice(true); }
 
     private void showVoice(boolean autoListen) {
+        enterScreen("voice");
         WakeWordService.pause(this);
         voiceMode = true;
         LinearLayout root = column();
@@ -2045,6 +2502,14 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (networkCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager)
+                        getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {}
+            networkCallback = null;
+        }
         if (recognizer != null) recognizer.destroy();
         stopSpeech();
         if (profileRecording && profileRecorder != null) {
@@ -2060,6 +2525,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ settings
     // Key card replaces the old single /api/settings/groq-key field.
     private void showSettings() {
+        enterScreen("settings");
         voiceMode = false;
         LinearLayout root = column();
         root.setBackground(screenBg());
@@ -2446,10 +2912,10 @@ public class MainActivity extends Activity {
         back.setOnClickListener(v -> showChat());
         root.addView(back, match());
         Button logout = dangerButton("تسجيل خروج");
-        logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
+        logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 5.4 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 6.1 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -3251,6 +3717,7 @@ public class MainActivity extends Activity {
     /** Owner panel: all users -> their conversations -> messages.
      *  The server enforces owner-only (403 for everyone else). */
     private void showOwnerPanel() {
+        enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
         root.setPadding(dp(20), dp(24), dp(20), dp(20));
@@ -3310,6 +3777,7 @@ public class MainActivity extends Activity {
     }
 
     private void showOwnerConversations(String userId, String username) {
+        enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
         root.setPadding(dp(20), dp(24), dp(20), dp(20));
@@ -3360,6 +3828,7 @@ public class MainActivity extends Activity {
     }
 
     private void showOwnerMessages(String conversationId, String title) {
+        enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
         root.setPadding(dp(20), dp(24), dp(20), dp(20));

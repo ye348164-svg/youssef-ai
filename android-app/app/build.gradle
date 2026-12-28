@@ -1,14 +1,43 @@
 plugins { id "com.android.application" }
+
+// Target Android 15 (35) when that SDK is installed, else 34; the app
+// handles edge-to-edge window insets either way. Override with
+// XAI_TARGET_SDK=35 ./gradlew assembleRelease
+def target = (System.getenv("XAI_TARGET_SDK") ?: "34") as int
+
+// Release signing comes only from the environment — never commit a
+// keystore or password. Set all four to sign a release build:
+//   XAI_KEYSTORE_PATH, XAI_KEYSTORE_PASSWORD,
+//   XAI_KEY_ALIAS, XAI_KEY_PASSWORD
+def ksPath = System.getenv("XAI_KEYSTORE_PATH")
+def hasReleaseKey = ksPath && System.getenv("XAI_KEYSTORE_PASSWORD") &&
+        System.getenv("XAI_KEY_ALIAS") && System.getenv("XAI_KEY_PASSWORD")
+
 android {
     namespace "com.youssefai.app"
-    compileSdk 34
+    compileSdk target
     defaultConfig {
         applicationId "com.youssefai.app"
         minSdk 26
-        targetSdk 34
-        versionCode 21
-        versionName "6.0"
+        targetSdk target
+        versionCode 22
+        versionName "6.1"
     }
-    buildTypes { release { minifyEnabled false } }
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                storeFile file(ksPath)
+                storePassword System.getenv("XAI_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("XAI_KEY_ALIAS")
+                keyPassword System.getenv("XAI_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (hasReleaseKey) signingConfig signingConfigs.release
+        }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }

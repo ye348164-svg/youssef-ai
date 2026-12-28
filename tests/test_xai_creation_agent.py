@@ -94,7 +94,7 @@ def test_repair_loop_restores_broken_file_and_reverifies(monkeypatch):
     real_verify = creation._verify_folder
     calls = {"n": 0}
 
-    def flaky(folder):
+    def flaky(folder, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             # Simulate a broken generated file: the repair pass must restore

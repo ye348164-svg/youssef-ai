@@ -1,0 +1,1 @@
+{"description":"Control Worker in front of Workers AI: OpenAI-compatible chat, model allowlist, separate API/control tokens, local mock mode.","engines":{"node":">=18"},"name":"x-ai-control-worker","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev","test":"node --test test/*.test.mjs"},"type":"module","version":"0.1.0"}

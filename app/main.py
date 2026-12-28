@@ -119,10 +119,15 @@ def _supabase_shadow_user(request: Request) -> dict | None:
                         (username,)).fetchone()
         if row is None:
             cur = c.execute(
-                "INSERT INTO users(username, password_hash, salt) VALUES (?, ?, ?)",
-                (username, "supabase-external", ""))
+                "INSERT INTO users(username, password_hash, salt, email) "
+                "VALUES (?, ?, ?, ?)",
+                (username, "supabase-external", "",
+                 (remote.get("email") or "").strip().lower()))
             return {"id": cur.lastrowid, "username": remote.get("email") or username,
                     "email": remote.get("email", ""), "supabase_id": remote["id"]}
+        # Keep the IdP-verified email current for background owner checks.
+        c.execute("UPDATE users SET email=? WHERE id=?",
+                  ((remote.get("email") or "").strip().lower(), row["id"]))
     return {"id": row["id"], "username": remote.get("email") or username,
             "email": remote.get("email", ""), "supabase_id": remote["id"]}
 
@@ -169,6 +174,57 @@ def _current_user_id():
     from .users import current_user_id
 
     return current_user_id()
+
+
+def _rate_limited(retry_after: int):
+    return JSONResponse(
+        {"detail": "محاولات كتير، استنى شوية وحاول تاني",
+         "retry_after_seconds": int(retry_after)},
+        status_code=429,
+        headers={"retry-after": str(int(retry_after))},
+    )
+
+
+def _client_key(request: Request) -> str:
+    from . import auth
+
+    return auth.client_identity(request)
+
+
+def _owner_only_public() -> None:
+    """Audit/prompt internals: owner-only on the public server.
+
+    Local single-owner mode (no account, not public) keeps working as
+    before; a regular/guest public account gets 403 instead of other
+    people's tool arguments, audit detail or the exact system prompt.
+    """
+    if config.AUTH_MODE != "public":
+        return
+    from . import identity as _identity
+
+    if not _identity.current_is_owner():
+        raise HTTPException(403, "owner only")
+
+
+async def _read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
+    """Read an upload with the cap enforced while streaming.
+
+    ``await file.read()`` first and checking the size afterwards lets
+    one request allocate unbounded memory; here the read stops as
+    soon as the cap is crossed.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                413, f"الملف أكبر من الحد المسموح ({max_bytes // (1024 * 1024)}MB)")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _looks_like_correction(text: str) -> bool:
@@ -264,9 +320,12 @@ def _supabase_auth(action: str, body: UserInput):
 
 
 @app.post("/api/users/register")
-def users_register(body: UserInput):
-    from . import users as users_store
+def users_register(body: UserInput, request: Request):
+    from . import rate_limit, users as users_store
 
+    retry = rate_limit.check_and_record("register", _client_key(request))
+    if retry:
+        return _rate_limited(retry)
     supa = _supabase_auth("register", body)
     if supa is not None:
         return supa
@@ -283,9 +342,13 @@ class GuestInput(BaseModel):
 
 
 @app.post("/api/users/guest")
-def users_guest(body: GuestInput):
+def users_guest(body: GuestInput, request: Request):
     """Android first launch: name + age -> guest account + session token."""
-    from . import users as users_store
+    from . import rate_limit, users as users_store
+
+    retry = rate_limit.check_and_record("guest", _client_key(request))
+    if retry:
+        return _rate_limited(retry)
 
     try:
         return users_store.guest(body.name, body.age)
@@ -294,15 +357,33 @@ def users_guest(body: GuestInput):
 
 
 @app.post("/api/users/login")
-def users_login(body: UserInput):
-    from . import users as users_store
+def users_login(body: UserInput, request: Request):
+    from . import rate_limit, users as users_store
 
-    supa = _supabase_auth("login", body)
+    client = _client_key(request)
+    account = f"{client}\0{(body.username or '').strip().lower()}"
+    retry = max(rate_limit.retry_after("login_failure_account", account),
+                rate_limit.retry_after("login_failure_client", client))
+    if retry:
+        return _rate_limited(retry)
+
+    def _failed():
+        rate_limit.record("login_failure_account", account)
+        rate_limit.record("login_failure_client", client)
+
+    try:
+        supa = _supabase_auth("login", body)
+    except HTTPException:
+        _failed()
+        raise
     if supa is not None:
+        rate_limit.clear("login_failure_account", account)
         return supa
     result = users_store.login(body.username, body.password)
     if result is None:
+        _failed()
         raise HTTPException(401, "اسم المستخدم أو كلمة المرور غلط")
+    rate_limit.clear("login_failure_account", account)
     return result
 
 
@@ -471,9 +552,7 @@ def supabase_search_memories(request: Request, q: str = ""):
 @app.post("/api/supabase/files")
 async def supabase_upload_file(request: Request, file: UploadFile = File(...)):
     token = _supa_token(request)
-    data = await file.read()
-    if len(data) > 50 * 1024 * 1024:
-        raise HTTPException(413, "file is larger than the 50 MB free-plan limit")
+    data = await _read_upload_limited(file, 50 * 1024 * 1024)
     return _supa_call(lambda c: c.upload_file(
         c.user(token)["id"], file.filename or "file", data, token,
         content_type=file.content_type or "application/octet-stream"))
@@ -1293,13 +1372,47 @@ def put_provider_keys(body: ProviderKeysInput):
     return result
 
 
+def _delete_scoped_key(provider: str) -> dict:
+    """Delete a key in the caller's scope only.
+
+    Verified owner (or local single-owner mode) deletes the global
+    server key; a regular public account deletes only its own private
+    key and can never remove the global one everyone spends.
+    """
+    uid = _current_user_id()
+    if uid is None and config.AUTH_MODE == "public":
+        raise HTTPException(401, "سجل دخول الأول.")
+    from . import identity as _identity
+
+    try:
+        if uid is None or _identity.current_is_owner():
+            described = keys.clear_key(provider)
+            scope = "global"
+        else:
+            described = keys.clear_user_key(uid, provider)
+            scope = "private"
+    except keys.KeyError_ as exc:
+        raise HTTPException(400, str(exc))
+    providers.clear_health_cache()
+    return {"deleted": True, "scope": scope, **described}
+
+
 @app.delete("/api/settings/keys/{provider}")
 def delete_provider_key(provider: str):
-    if _current_user_id() is not None:
-        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
-    described = keys.clear_key(provider)
-    providers.clear_health_cache()
-    return {"deleted": True, **described}
+    return _delete_scoped_key(provider)
+
+
+@app.delete("/api/settings/keys-card/{provider}")
+def delete_keys_card_key(provider: str):
+    name = (provider or "").strip().lower()
+    if name not in {field for field, _, _ in keys.CARD_FIELDS}:
+        raise HTTPException(400, "الخانة دي مش متاحة.")
+    return _delete_scoped_key(name)
+
+
+@app.delete("/api/settings/groq-key")
+def delete_groq_key():
+    return _delete_scoped_key("groq")
 
 
 @app.post("/api/settings/providers/test")
@@ -1389,6 +1502,8 @@ def replay_chat_stream(conversation_id: int, request: Request, after: int = 0):
     header is honoured too, so a client that resumes the way the SSE standard
     describes does not need a query parameter.
     """
+    if not streams.conversation_owned(conversation_id):
+        raise HTTPException(404, "المحادثة غير موجودة")
     cursor = max(0, int(after or 0))
     header_cursor = request.headers.get("last-event-id", "").strip()
     if header_cursor.isdigit():
@@ -1400,6 +1515,8 @@ def replay_chat_stream(conversation_id: int, request: Request, after: int = 0):
 @app.get("/api/chat/stream/{conversation_id}/replies")
 def chat_stream_replies(conversation_id: int):
     """How each streamed reply of a conversation ended: complete, partial or error."""
+    if not streams.conversation_owned(conversation_id):
+        raise HTTPException(404, "المحادثة غير موجودة")
     rows = streams.replies_for(conversation_id)
     return {"count": len(rows), "last_seq": streams.last_seq(conversation_id), "replies": rows}
 
@@ -1525,7 +1642,11 @@ def dry_run_tool(tool_name: str, body: ToolRunInput):
     anything: it is the same preview the approval gate shows, produced by the
     same code path.
     """
-    result = TOOL_EXECUTOR.preview(ExecutionRequest(tool=tool_name, args=body.args, actor="api:dry-run", user_id=_current_user_id()))
+    from . import identity as _identity
+
+    result = TOOL_EXECUTOR.preview(ExecutionRequest(
+        tool=tool_name, args=body.args, actor="api:dry-run",
+        user_id=_current_user_id(), is_owner=_identity.current_is_owner()))
     if not result.get("ok"):
         status = 404 if str(result.get("error") or "").startswith("unknown tool") else 400
         raise HTTPException(status, result.get("error") or "فشل معاينة الأداة")
@@ -1544,6 +1665,7 @@ def tool_audit(
     `day` is a UTC date (YYYY-MM-DD). The chain verdict says whether any row was
     deleted or edited after it was written.
     """
+    _owner_only_public()
     entries = tool_audit_log.entries(day=day, tool=tool, decision=decision, limit=limit)
     ok, message = tool_audit_log.verify_chain()
     return {
@@ -1557,7 +1679,11 @@ def tool_audit(
 
 @app.post("/api/tools/{tool_name}/run")
 def run_tool(tool_name: str, body: ToolRunInput):
-    result = TOOL_EXECUTOR.execute(ExecutionRequest(tool=tool_name, args=body.args, actor="api", user_id=_current_user_id()))
+    from . import identity as _identity
+
+    result = TOOL_EXECUTOR.execute(ExecutionRequest(
+        tool=tool_name, args=body.args, actor="api",
+        user_id=_current_user_id(), is_owner=_identity.current_is_owner()))
     if result.decision == REQUIRE_APPROVAL and result.approval is not None:
         return JSONResponse(
             status_code=409,
@@ -1630,7 +1756,7 @@ def list_tool_jobs(status: str | None = None, limit: int = 50):
 def get_tool_job(job_id: int):
     """One approved tool call: queued, running, or finished with its result."""
     job = jobs_store.get(job_id)
-    if job is None:
+    if job is None or job.get("user_id") != _current_user_id():
         raise HTTPException(404, "المهمة مش موجودة")
     return job
 
@@ -1739,7 +1865,7 @@ async def upload_attachment(file: UploadFile = File(...)):
     import uuid
 
     from .tools.dev_media import media_info
-    from .tools.sandbox import workspace_root
+    from .tools.sandbox import workspace_quota_bytes, workspace_root, workspace_usage_bytes
 
     original = (file.filename or "file").strip() or "file"
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", original)[-80:].strip("._") or "file"
@@ -1747,6 +1873,8 @@ async def upload_attachment(file: UploadFile = File(...)):
     root = workspace_root()
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True)
+    quota = workspace_quota_bytes()
+    usage_before = workspace_usage_bytes(root)
     size = 0
     try:
         with target.open("xb") as out:
@@ -1757,6 +1885,9 @@ async def upload_attachment(file: UploadFile = File(...)):
                 size += len(chunk)
                 if size > MAX_ATTACHMENT_BYTES:
                     raise HTTPException(413, "الملف أكبر من الحد المسموح (25MB)")
+                if usage_before + size > quota:
+                    raise HTTPException(
+                        413, "مساحة العمل مليانة؛ احذف ملفات قبل ما ترفع تاني")
                 out.write(chunk)
     except BaseException:
         target.unlink(missing_ok=True)
@@ -1797,7 +1928,7 @@ def voice_status():
 async def voice_transcribe(file: UploadFile = File(...), language: str = "ar"):
     from . import voice
 
-    audio = await file.read()
+    audio = await _read_upload_limited(file, voice.MAX_AUDIO_BYTES)
     try:
         return voice.transcribe(audio, file.filename or "voice.webm",
                                 file.content_type or "audio/webm", language)
@@ -1983,7 +2114,7 @@ async def voice_sample_upload(request: Request,
     from . import voice
 
     agreed = consent.strip().lower() in {"true", "1", "yes", "موافق", "اوافق"}
-    audio = await file.read()
+    audio = await _read_upload_limited(file, voice.MAX_SAMPLE_BYTES)
     try:
         profile = voice.save_owner_sample(
             audio, file.filename or "sample.wav", consent=agreed)
@@ -2070,18 +2201,32 @@ def _phone_user() -> str:
 
 
 @app.post("/api/phone/pairing")
-def phone_pairing():
-    from . import phone_control
+def phone_pairing(request: Request):
+    from . import phone_control, rate_limit
+
+    retry = rate_limit.check_and_record(
+        "phone_pairing_create", f"{_client_key(request)}\0{_phone_user()}")
+    if retry:
+        return _rate_limited(retry)
     return phone_control.create_pairing(_phone_user())
 
 
 @app.post("/api/phone/pair")
-def phone_pair(body: dict):
-    from . import phone_control
+def phone_pair(body: dict, request: Request):
+    from . import phone_control, rate_limit
+
+    client = _client_key(request)
+    retry = rate_limit.retry_after("phone_pair_failure", client)
+    if retry:
+        return _rate_limited(retry)
     try:
-        return phone_control.pair_device(str(body.get("code") or ""), str(body.get("name") or ""))
+        result = phone_control.pair_device(
+            str(body.get("code") or ""), str(body.get("name") or ""))
     except phone_control.PhoneControlError as exc:
+        rate_limit.record("phone_pair_failure", client)
         raise HTTPException(400, str(exc))
+    rate_limit.clear("phone_pair_failure", client)
+    return result
 
 
 @app.get("/api/phone/devices")
@@ -2304,6 +2449,7 @@ def agent_retry(task_id: int):
 
 @app.get("/api/audit")
 def list_audit(limit: int = 50, tool: str | None = None, decision: str | None = None):
+    _owner_only_public()
     entries = audit.list_entries(limit=limit, tool=tool, decision=decision)
     return {"count": len(entries), "entries": entries}
 
@@ -2403,6 +2549,7 @@ def lessons_retire(lesson_id: int, body: LessonRetire | None = None):
 @app.get("/api/prompt/base")
 def prompt_base():
     """The versioned base layer: what it is, which version, and its digest."""
+    _owner_only_public()
     value = base_layer.load()
     return {
         "version": value["version"],
@@ -2416,8 +2563,11 @@ def prompt_base():
 @app.get("/api/prompt/preview")
 def prompt_preview(message: str = "", conversation_id: int | None = None):
     """The exact prompt for one message, with the size of every section and its cap."""
+    _owner_only_public()
     history_messages: list[dict] = []
     if conversation_id is not None:
+        if not streams.conversation_owned(conversation_id):
+            raise HTTPException(404, "المحادثة غير موجودة")
         with connect() as c:
             rows = c.execute(
                 "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 12",

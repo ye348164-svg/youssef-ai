@@ -29,3 +29,23 @@ Build a debug APK without Gradle:
 ```bash
 bash android-app/build-apk.sh   # needs ~/workspace/tools JDK17 + Android SDK 34
 ```
+
+- Android 15: builds with targetSdk 35 when that SDK is installed
+  (`XAI_TARGET_SDK` overrides), otherwise targetSdk 34; every screen
+  pads by system-bar + keyboard insets (edge-to-edge safe either way).
+- Logout ends the server session (`/api/users/logout`), stops phone
+  control, unpairs, stops the wake word and clears the conversation,
+  draft and offline cache. Local logout always works offline.
+- Back walks back through screens; the composer draft, current screen
+  and deep-thinking toggle survive rotation/process death.
+- Offline: conversation list + messages are cached on the phone and
+  shown with no connection; text messages written offline are queued
+  and sent automatically when the network returns.
+- Links in chat are tappable; download links (apk/zip/pdf/media/…)
+  download via DownloadManager into Downloads, others open a browser.
+- Camera menu item opens the real system camera (full photo via a
+  private file provider, no CAMERA permission) and attaches the shot.
+- Release signing is environment-only, never in the repo:
+  `XAI_KEYSTORE_PATH`, `XAI_KEYSTORE_PASSWORD`, `XAI_KEY_ALIAS`,
+  `XAI_KEY_PASSWORD`. Without them `build-apk.sh` signs with the local
+  debug key and prints a warning. `OUT_APK=/path/app.apk` picks output.

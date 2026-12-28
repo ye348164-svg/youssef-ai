@@ -153,7 +153,7 @@ def test_repair_loop_restores_broken_web_file(monkeypatch):
     real_verify = creation._verify_folder
     calls = {"n": 0}
 
-    def flaky(folder):
+    def flaky(folder, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             (folder / "app.js").write_text("broken {{{", encoding="utf-8")

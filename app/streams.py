@@ -170,13 +170,33 @@ def format_event(event: dict) -> str:
     return f"id: {event['seq']}\nevent: {event['type']}\ndata: {body}\n\n"
 
 
+def conversation_owned(conversation_id: int) -> bool:
+    """True when the current account owns this conversation.
+
+    Local single-owner rows carry user_id NULL and the local caller is
+    None, so they match exactly as before; another account's id never
+    matches, which is what stops stream replay IDOR.
+    """
+    from .users import current_user_id
+
+    with connect() as c:
+        row = c.execute(
+            "SELECT user_id FROM conversations WHERE id=?", (conversation_id,)
+        ).fetchone()
+    return row is not None and row["user_id"] == current_user_id()
+
+
 def replay(conversation_id: int, after: int = 0):
     """The frames a reconnecting client missed, ready to be sent as they are."""
+    if not conversation_owned(conversation_id):
+        return []
     return [format_event(event) for event in events_after(conversation_id, after)]
 
 
 def replies_for(conversation_id: int) -> list[dict]:
     """Every reply of a conversation and how it ended."""
+    if not conversation_owned(conversation_id):
+        return []
     with connect() as c:
         rows = c.execute(
             "SELECT reply_id, status, content, reason, last_seq, created_at, updated_at "
@@ -187,6 +207,8 @@ def replies_for(conversation_id: int) -> list[dict]:
 
 
 def last_seq(conversation_id: int) -> int:
+    if not conversation_owned(conversation_id):
+        return 0
     with connect() as c:
         row = c.execute(
             "SELECT COALESCE(MAX(seq), 0) AS last FROM stream_events WHERE conversation_id=?",

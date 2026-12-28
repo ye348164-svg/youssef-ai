@@ -40,16 +40,74 @@ def owner_user_ids() -> set[str]:
     return _env_set("OWNER_USER_IDS")
 
 
+def _email_is_verified(user: dict) -> bool:
+    """An email counts only when an external IdP verified it.
+
+    A local account's username is whatever the registrant typed: anyone
+    could register the owner's email locally and claim the role, so a
+    local email match is never owner proof. Supabase shadow accounts
+    (``supabase_id`` set after JWT verification) and a live Supabase
+    session payload are the verified shapes.
+    """
+    if user.get("supabase_id"):
+        return True
+    return bool(
+        user.get("provider") == "supabase"
+        and user.get("token")
+        and not user.get("needs_email_confirmation")
+    )
+
+
 def is_owner(user: dict | None) -> bool:
     """True only for an authenticated account the server config names."""
     if not user:
         return False
     email = str(user.get("email") or user.get("username") or "").strip().lower()
-    if email and email in owner_emails():
+    if email and email in owner_emails() and _email_is_verified(user):
         return True
     ids = {str(user.get("id") or "").strip().lower(),
            str(user.get("supabase_id") or "").strip().lower()}
     return bool(ids & owner_user_ids())
+
+
+def is_owner_email(email: str) -> bool:
+    """Whether this address is configured as an owner email."""
+    return (email or "").strip().lower() in owner_emails()
+
+
+def owner_by_user_id(user_id) -> bool:
+    """Owner check for background work that only carries a user id.
+
+    A Supabase shadow row (username ``sb:<uuid>``) was created only
+    after Supabase verified the JWT, so its stored email is verified
+    identity; a plain local row's username is unverified and only an
+    explicit OWNER_USER_IDS entry can make it the owner.
+    """
+    if user_id is None:
+        return False
+    try:
+        from .db import connect
+
+        with connect() as c:
+            columns = {row["name"] for row in
+                       c.execute("PRAGMA table_info(users)")}
+            email_expr = "email" if "email" in columns else "'' AS email"
+            row = c.execute(
+                f"SELECT id, username, {email_expr} FROM users WHERE id=?",
+                (user_id,),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - unknown identity is not the owner
+        return False
+    if row is None:
+        return False
+    username = str(row["username"] or "")
+    if username.startswith("sb:"):
+        return is_owner({
+            "id": row["id"],
+            "supabase_id": username[3:],
+            "email": row["email"] or "",
+        })
+    return is_owner({"id": row["id"], "username": username})
 
 
 def set_current_owner(value: bool):
