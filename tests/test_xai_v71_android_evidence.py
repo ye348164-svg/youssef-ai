@@ -39,5 +39,5 @@ def test_android_71_no_trial_host_or_database_secret_in_source():
     gradle = (ROOT / "android-app/app/build.gradle").read_text(encoding="utf-8")
     manifest = (ROOT / "android-app/app/src/main/AndroidManifest.xml").read_text(
         encoding="utf-8")
-    assert 'versionName "7.8"' in gradle
-    assert 'android:versionName="7.8"' in manifest
+    assert 'versionName "7.9"' in gradle
+    assert 'android:versionName="7.9"' in manifest

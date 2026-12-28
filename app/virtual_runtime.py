@@ -966,11 +966,36 @@ _ANDROID_PROC = {"proc": None, "avd": None}
 
 
 def _adb(*args, timeout=20, binary=False):
+    """Run adb against an explicitly selected or unambiguous device.
+
+    ANDROID_SERIAL can pin a persistent emulator/device. Without it, a
+    single online device is selected automatically; multiple online devices
+    are rejected instead of sending input to an arbitrary phone.
+    """
     adb = shutil.which("adb")
     if not adb:
         raise Blocked("adb not installed",
                       probe()["virtual_phone_android"]["blockers"])
-    result = subprocess.run([adb, *args], capture_output=True,
+    serial = os.getenv("ANDROID_SERIAL", "").strip()
+    command = [adb]
+    if serial:
+        command.extend(["-s", serial])
+    else:
+        listing = subprocess.run([adb, "devices"], capture_output=True,
+                                 timeout=min(timeout, 10))
+        online = []
+        for line in listing.stdout.decode("utf-8", "replace").splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                online.append(parts[0])
+        if len(online) > 1:
+            raise Blocked(
+                "multiple Android devices are connected; set ANDROID_SERIAL",
+                ["online devices: " + ", ".join(online[:8]),
+                 "set ANDROID_SERIAL to the intended emulator serial"])
+        if len(online) == 1:
+            command.extend(["-s", online[0]])
+    result = subprocess.run([*command, *args], capture_output=True,
                             timeout=timeout)
     if binary:
         return result
@@ -1151,27 +1176,58 @@ def android_install_apk(apk_path: str) -> dict:
 
 
 def efootball_compatibility() -> dict:
-    """Honest eFootball-on-emulator assessment; never claims it runs."""
+    """Inspect a ready device; do not infer compatibility from an AVD name."""
     info = probe()["virtual_phone_android"]
     status = android_status()
     ready = [d for d in status["devices"] if d["state"] == "device"]
     installed = None
+    abi_list = None
+    play_services = None
+    play_store = None
+    model = None
     if ready:
         out = _adb("shell", "pm", "list", "packages",
                    "jp.konami.pesam", timeout=20)
-        installed = "jp.konami.pesam" in out["stdout"]
+        installed = any(line.strip() == "package:jp.konami.pesam"
+                        for line in out["stdout"].splitlines())
+        abi_list = _adb("shell", "getprop", "ro.product.cpu.abilist",
+                        timeout=10)["stdout"].strip() or None
+        model = _adb("shell", "getprop", "ro.product.model",
+                     timeout=10)["stdout"].strip() or None
+        packages = _adb("shell", "pm", "list", "packages", timeout=20)["stdout"]
+        play_services = "package:com.google.android.gms" in packages
+        play_store = "package:com.android.vending" in packages
+    arm64_supported = ("arm64-v8a" in abi_list.split(",")) if abi_list else None
+    blockers = list(info["blockers"])
+    if ready and not arm64_supported:
+        blockers.append("device does not report arm64-v8a; eFootball native ABI compatibility is unconfirmed")
+    if ready and not play_services:
+        blockers.append("Google Play services package not detected")
+    if ready and not play_store:
+        blockers.append("Google Play Store package not detected")
+    if ready and installed is False:
+        blockers.append("eFootball package jp.konami.pesam is not installed")
     return {
         "emulator_possible_here": info["possible"],
         "device_ready": bool(ready),
+        "device_model": model,
+        "device_abis": abi_list,
+        "arm64_supported": arm64_supported,
+        "google_play_services_detected": play_services,
+        "google_play_store_detected": play_store,
         "efootball_installed": installed,
-        "blockers": info["blockers"],
+        "compatibility_confirmed": bool(ready and arm64_supported
+                                         and play_services and play_store
+                                         and installed),
+        "blockers": blockers,
         "requirements": [
-            "ARM translation or arm64 system image (game ships ARM native libs)",
-            "Google Play services image for account login",
+            "ARM64 ABI support or a verified compatible translation layer",
+            "Google Play services and Play Store for supported account login",
             "4GB+ RAM and GPU acceleration for playable frame rates",
             "user signs in personally; no password handling, no 2FA bypass",
         ],
         "independent_online_play": False,
-        "note": "menu navigation/coaching only; automating online "
-                "matches risks a ban and is not implemented",
+        "note": "Compatibility checks do not guarantee game launch. "
+                "Menu navigation/coaching only; automating online matches "
+                "or bypassing anti-cheat is not implemented.",
     }
