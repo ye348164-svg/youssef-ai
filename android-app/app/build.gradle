@@ -20,8 +20,8 @@ android {
         applicationId "com.youssefai.app"
         minSdk 26
         targetSdk target
-        versionCode 22
-        versionName "6.1"
+        versionCode 23
+        versionName "6.2"
     }
     signingConfigs {
         if (hasReleaseKey) {

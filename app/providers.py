@@ -506,17 +506,12 @@ def cloudflare_mode() -> bool:
 def keyless_enabled() -> bool:
     """May the keyless free providers be tried at all?
 
-    Outside Cloudflare mode the old default stands: on unless turned off.
-    In Cloudflare mode they are OFF by default — a deployment that went to
-    the trouble of standing up its own control Worker does not silently fall
-    through to third-party keyless endpoints — and only an explicit
-    KEYLESS_FALLBACK_ENABLED=1 in the environment turns them back on.
+    OFF by default everywhere: default routing is Cloudflare/Workers AI
+    and local Ollama only. Only an explicit KEYLESS_FALLBACK_ENABLED=1
+    in the environment opts in to third-party keyless endpoints.
     """
-    if not config.KEYLESS_FALLBACK_ENABLED:
-        return False
-    if cloudflare_mode() and not getattr(config, "KEYLESS_FALLBACK_EXPLICIT", False):
-        return False
-    return True
+    return bool(config.KEYLESS_FALLBACK_ENABLED
+                and getattr(config, "KEYLESS_FALLBACK_EXPLICIT", False))
 
 
 def is_configured(name: str) -> bool:

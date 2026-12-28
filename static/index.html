@@ -884,10 +884,16 @@ table.audit th{position:sticky;top:0;z-index:1;background:var(--panel-2);
           <div class="note" id="account-note">أنا X AI، واللي عملني هو يوسف، صاحب المشروع. لو Supabase مفعّل على السيرفر، الدخول بالإيميل بيتم عن طريقه وجلستك بتتجدد لوحدها. غير كده الحساب المحلي بيشتغل زي ما هو.</div>
         </div>
         <div class="card pad" id="owner-panel" hidden>
-          <strong>👑 لوحة المالك — كل المستخدمين والمحادثات</strong>
-          <div class="note">لصاحب المشروع الموثّق بس. كل دخول وعرض محادثة بيتسجل.</div>
-          <div class="field" style="margin-top:10px"><label for="owner-q">بحث في المستخدمين</label><input id="owner-q" placeholder="اسم المستخدم"></div>
-          <div class="row"><button class="btn primary" id="owner-load" type="button">عرض المستخدمين</button></div>
+          <strong>👑 لوحة المالك — Owner Admin Dashboard</strong>
+          <div class="note" id="owner-role-note">لصاحب المشروع الموثّق والمشرفين اللي بيعينهم بس، والتحقق في السيرفر. كل اطلاع بيتسجل في Audit Log، وعرض محتوى محادثة محتاج سبب معلن.</div>
+          <div id="owner-stats" style="margin-top:10px"></div>
+          <div class="field" style="margin-top:10px"><label for="owner-q">بحث أي مستخدم (اسم زي محمد، إيميل، أو معرف)</label><input id="owner-q" placeholder="محمد"></div>
+          <div class="row">
+            <select id="owner-role-filter" aria-label="الدور"><option value="">كل الأدوار</option><option value="admin">مشرفون</option><option value="user">مستخدمون</option></select>
+            <select id="owner-status-filter" aria-label="الحالة"><option value="">كل الحالات</option><option value="active">نشط</option><option value="disabled">موقوف</option></select>
+            <button class="btn primary" id="owner-load" type="button">بحث وعرض</button>
+            <button class="btn" id="owner-audit-load" type="button">سجل التدقيق والتنبيهات</button>
+          </div>
           <div class="list" id="owner-users" style="margin-top:10px"></div>
           <div id="owner-detail" style="margin-top:10px"></div>
         </div>
@@ -1645,7 +1651,7 @@ async function loadAccount(){
     if (me.ok){
       const u = await me.json();
       const panel = $('owner-panel');
-      if (panel) panel.hidden = !u.is_owner;
+      if (panel) panel.hidden = !['owner','admin'].includes(u.effective_role || (u.is_owner ? 'owner' : 'user'));
       pill.className = 'pill ok';
       pill.innerHTML = `<span class="led"></span><span>${esc(u.username)}${u.is_owner ? ' · صاحب المشروع' : ''}</span>`;
     }else{
@@ -1684,7 +1690,9 @@ document.addEventListener('DOMContentLoaded', () => {
     accountAuth('/api/users/register', {display_name: $('register-name').value.trim(),
       age: Number($('register-age').value) || null}); };
   const ownerLoad = $('owner-load');
-  if (ownerLoad) ownerLoad.onclick = loadOwnerUsers;
+  if (ownerLoad) ownerLoad.onclick = () => { loadOwnerOverview(); loadOwnerUsers(); };
+  const ownerAudit = $('owner-audit-load');
+  if (ownerAudit) ownerAudit.onclick = loadOwnerAudit;
   $('account-logout').onclick = async () => {
     try{ await fetch('/api/users/logout', {method:'POST'}); }catch{}
     localStorage.removeItem('youssef.token');
@@ -1693,40 +1701,114 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 });
 
+let ownerMyRole = 'user';
+async function loadOwnerOverview(){
+  const box = $('owner-stats'); if (!box) return;
+  const r = await fetch('/api/admin/overview'); const d = await r.json();
+  if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
+  ownerMyRole = d.your_role || 'user';
+  const st = d.stats || {};
+  const cell = (label, v) => `<div class="item" style="cursor:default"><div class="t"><span>${label}</span><span class="tag">${v ?? 0}</span></div></div>`;
+  box.innerHTML = `<div class="note">دورك: ${ownerMyRole === 'owner' ? '👑 المالك' : 'مشرف'} · صلاحياتك: ${esc((d.permissions || []).join('، '))}</div>`
+    + cell('إجمالي المستخدمين', st.total_users) + cell('نشطين 24 ساعة', st.active_24h)
+    + cell('نشطين 7 أيام', st.active_7d) + cell('جدد النهاردة', st.new_today)
+    + cell('مشرفون', st.admins) + cell('موقوفون', st.disabled_users)
+    + cell('محادثات / رسائل', `${st.conversations ?? 0} / ${st.messages ?? 0}`)
+    + cell('طلبات النهاردة / إجمالي', `${st.requests_today ?? 0} / ${st.requests_total ?? 0}`)
+    + cell('مهام ووظائف', st.tasks_total) + cell('جلسات نشطة', st.active_sessions)
+    + cell('محاولات دخول فاشلة 24 ساعة', st.failed_logins_24h)
+    + `<div class="note">طلبات 7 أيام حسب النوع: ${esc((d.requests_by_kind_7d || []).map(k => k.kind + ' ' + k.n).join(' · ') || 'لا يوجد')}</div>`;
+}
 async function loadOwnerUsers(){
   const box = $('owner-users');
   const q = encodeURIComponent($('owner-q').value.trim());
-  const r = await fetch('/api/admin/users?q=' + q);
+  const role = encodeURIComponent($('owner-role-filter').value);
+  const status = encodeURIComponent($('owner-status-filter').value);
+  const r = await fetch(`/api/admin/users?q=${q}&role=${role}&status=${status}&per_page=100`);
   const d = await r.json();
   if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
+  ownerMyRole = d.your_role || ownerMyRole;
   box.innerHTML = (d.users || []).map(u => `<div class="item" data-owner-user="${u.id}">
-    <div class="t"><span>${esc(u.username)}</span><span class="tag">${u.conversations} محادثة · ${u.messages} رسالة</span></div>
-    <div class="m">اتعمل ${esc(u.created_at || '')}</div></div>`).join('')
-    || '<div class="empty">لا يوجد مستخدمون</div>';
+    <div class="t"><span>${esc(u.display_name || u.username)} ${u.effective_role === 'owner' ? '👑' : u.effective_role === 'admin' ? '🛡️' : ''}</span><span class="tag">${esc(u.effective_role)} · ${esc(u.status)}</span></div>
+    <div class="m">${esc(u.email || u.username)} · معرف ${u.id} · ${u.conversations} محادثة · ${u.messages} رسالة · ${u.requests} طلب</div>
+    <div class="m">اتعمل ${esc(u.created_at || '')} · آخر نشاط ${esc(u.last_seen_at || '—')} · آخر دخول ${esc(u.last_login_at || '—')}</div></div>`).join('')
+    || '<div class="empty">لا يوجد مستخدمون مطابقون</div>';
   box.querySelectorAll('[data-owner-user]').forEach(el =>
-    el.onclick = () => loadOwnerConversations(el.dataset.ownerUser));
+    el.onclick = () => loadOwnerUserDetail(el.dataset.ownerUser));
+}
+async function ownerAction(path, body){
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body || {})});
+  const d = await r.json();
+  if (!r.ok) alert(d.detail || 'ممنوع');
+  return d;
+}
+async function loadOwnerUserDetail(userId){
+  const box = $('owner-detail');
+  const r = await fetch(`/api/admin/users/${userId}`); const d = await r.json();
+  if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
+  const u = d.user;
+  const canManage = u.effective_role !== 'owner' && (ownerMyRole === 'owner' || u.effective_role === 'user');
+  box.innerHTML = `<strong>${esc(u.display_name || u.username)}</strong>
+    <div class="m">${esc(u.email || 'بدون إيميل')} · معرف ${u.id} · ${esc(u.effective_role)} · ${esc(u.status)}</div>
+    <div class="m">اتعمل ${esc(u.created_at || '')} · آخر دخول ${esc(u.last_login_at || '—')} · آخر نشاط ${esc(u.last_seen_at || '—')} · جلسات نشطة ${u.active_sessions}</div>
+    <div class="m">استخدام: ${esc((d.usage_by_kind || []).map(k => k.kind + ' ' + k.n).join(' · ') || 'لا يوجد')} · مهام ${u.tasks}</div>
+    <div class="m">آخر استخدام: ${esc((d.recent_usage || []).slice(0,5).map(x => x.path + ' ' + x.created_at).join(' | ') || '—')}</div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn" id="owner-convs-btn" type="button">محادثاته</button>
+      ${canManage ? `<button class="btn" id="owner-status-btn" type="button">${u.status === 'active' ? 'إيقاف الحساب' : 'تفعيل الحساب'}</button>
+      <button class="btn" id="owner-revoke-btn" type="button">إنهاء جلساته</button>` : ''}
+      ${ownerMyRole === 'owner' && u.effective_role !== 'owner' ? `<button class="btn" id="owner-role-btn" type="button">${u.effective_role === 'admin' ? 'إلغاء الإشراف' : 'تعيين مشرف'}</button>` : ''}
+    </div><div id="owner-convs" style="margin-top:10px"></div>`;
+  $('owner-convs-btn').onclick = () => loadOwnerConversations(userId);
+  const sb = $('owner-status-btn');
+  if (sb) sb.onclick = async () => { await ownerAction(`/api/admin/users/${userId}/status`,
+    {status: u.status === 'active' ? 'disabled' : 'active'}); loadOwnerUsers(); loadOwnerUserDetail(userId); };
+  const rb = $('owner-revoke-btn');
+  if (rb) rb.onclick = async () => { await ownerAction(`/api/admin/users/${userId}/revoke-sessions`); loadOwnerUserDetail(userId); };
+  const gb = $('owner-role-btn');
+  if (gb) gb.onclick = async () => { await ownerAction(`/api/admin/users/${userId}/role`,
+    {role: u.effective_role === 'admin' ? 'user' : 'admin'}); loadOwnerUsers(); loadOwnerUserDetail(userId); };
 }
 async function loadOwnerConversations(userId){
-  const box = $('owner-detail');
-  const r = await fetch(`/api/admin/users/${userId}/conversations`);
+  const box = $('owner-convs') || $('owner-detail');
+  const r = await fetch(`/api/admin/users/${userId}/conversations?per_page=100`);
   const d = await r.json();
   if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
-  box.innerHTML = `<strong>محادثات ${esc(d.user.username)}</strong>` +
-    (d.conversations || []).map(cv => `<div class="item" data-owner-conv="${cv.id}">
+  box.innerHTML = `<strong>محادثات ${esc(d.user.display_name || d.user.username)} (${esc(d.user.email || d.user.id)})</strong>` +
+    ((d.conversations || []).map(cv => `<div class="item" data-owner-conv="${cv.id}">
       <div class="t"><span>${esc(cv.title)}</span><span class="tag">${cv.messages} رسالة</span></div>
-      <div class="m">${esc(cv.created_at || '')}</div></div>`).join('');
+      <div class="m">بدأت ${esc(cv.created_at || '')} · آخر رسالة ${esc(cv.last_message_at || '—')}</div></div>`).join('')
+    || '<div class="empty">لا محادثات</div>');
   box.querySelectorAll('[data-owner-conv]').forEach(el =>
     el.onclick = () => loadOwnerMessages(el.dataset.ownerConv));
 }
 async function loadOwnerMessages(convId){
-  const box = $('owner-detail');
-  const r = await fetch(`/api/admin/conversations/${convId}/messages`);
+  const reason = prompt('سبب الاطلاع على المحادثة (هيتسجل في Audit Log):', 'دعم فني');
+  if (!reason) return;
+  const box = $('owner-convs') || $('owner-detail');
+  const r = await fetch(`/api/admin/conversations/${convId}/messages?reason=${encodeURIComponent(reason)}&per_page=100`);
   const d = await r.json();
   if (!r.ok){ box.innerHTML = `<div class="note">${esc(d.detail || 'ممنوع')}</div>`; return; }
-  box.innerHTML = `<strong>${esc(d.conversation.title)}</strong>` +
+  box.innerHTML = `<strong>${esc(d.conversation.title)}</strong>
+    <div class="note">اطلاع مسجل بسبب: ${esc(d.access_reason)} · ${esc(d.privacy_notice_ar || '')}</div>` +
     (d.messages || []).map(m => `<div class="item" style="cursor:default">
       <div class="t"><span>${esc(m.role)}</span><span class="tag">${esc(m.created_at || '')}</span></div>
       <div class="m">${esc(m.content)}</div></div>`).join('');
+}
+async function loadOwnerAudit(){
+  const box = $('owner-detail');
+  const [ra, rl] = await Promise.all([fetch('/api/admin/audit?per_page=50'),
+                                      fetch('/api/admin/alerts?limit=50')]);
+  const da = await ra.json(); const dl = await rl.json();
+  if (!ra.ok){ box.innerHTML = `<div class="note">${esc(da.detail || 'سجل التدقيق للمالك بس')}</div>`; return; }
+  box.innerHTML = `<strong>تنبيهات أمنية</strong>
+    <div class="note">محاولات وصول مرفوضة 24 ساعة: ${dl.refused_admin_access_24h ?? 0} · دخول فاشل آخر ساعة: ${dl.failed_logins_1h ?? 0}</div>`
+    + (dl.alerts || []).map(a => `<div class="item" style="cursor:default"><div class="t"><span>${esc(a.action)}</span><span class="tag">${esc(a.severity)}</span></div>
+      <div class="m">${esc(a.ts || '')} · ${esc(a.actor || '')} · ${esc(a.detail || '')}</div></div>`).join('')
+    + `<strong style="display:block;margin-top:12px">Audit Log</strong>`
+    + (da.entries || []).map(e => `<div class="item" style="cursor:default"><div class="t"><span>${esc(e.action)}</span><span class="tag">${esc(e.outcome || '')}</span></div>
+      <div class="m">${esc(e.ts || '')} · ${esc(e.actor || '')} · ${esc(e.detail || '')}</div></div>`).join('');
 }
 
 

@@ -101,7 +101,7 @@ final class Store {
     }
     static void clearSession(Context c) {
         prefs(c).edit().remove("session").remove("name").remove("age")
-                .remove("email").remove("is_owner")
+                .remove("email").remove("is_owner").remove("role")
                 .remove("conversation_id").remove("draft").apply();
     }
     static void saveAccount(Context c, String email, boolean isOwner) {
@@ -110,6 +110,15 @@ final class Store {
     }
     static String email(Context c) { return prefs(c).getString("email", ""); }
     static boolean isOwner(Context c) { return prefs(c).getBoolean("is_owner", false); }
+    // Effective role from the server (owner|admin|user); UI hint only —
+    // the server re-checks every /api/admin call.
+    static void saveRole(Context c, String role) {
+        prefs(c).edit().putString("role", role == null ? "user" : role).apply();
+    }
+    static String role(Context c) { return prefs(c).getString("role", "user"); }
+    static boolean isAdminOrOwner(Context c) {
+        return isOwner(c) || "admin".equals(role(c)) || "owner".equals(role(c));
+    }
     // Unsent composer draft, kept across rotation/process death.
     static void saveDraft(Context c, String v) {
         prefs(c).edit().putString("draft", v == null ? "" : v).apply();

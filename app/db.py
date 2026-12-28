@@ -349,6 +349,25 @@ def init_db():
         # sb:<uuid>); local registrations never write this column, so
         # it can be trusted as IdP-verified identity for owner checks.
         _ensure_column(c, "users", "email", "email TEXT NOT NULL DEFAULT ''")
+        # Owner Admin Dashboard: stored role is only user|admin. The OWNER
+        # is never a stored role: it comes from server config (identity.py)
+        # so no database edit or API call can mint/demote the owner.
+        _ensure_column(c, "users", "role", "role TEXT NOT NULL DEFAULT 'user'")
+        _ensure_column(c, "users", "status", "status TEXT NOT NULL DEFAULT 'active'")
+        _ensure_column(c, "users", "last_login_at", "last_login_at TEXT")
+        _ensure_column(c, "users", "last_seen_at", "last_seen_at TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS users_last_seen ON users(last_seen_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS users_role_status ON users(role, status)")
+        # Per-user usage ledger for the Owner Admin Dashboard: request
+        # kind + path only, never message content or secrets.
+        c.execute("""CREATE TABLE IF NOT EXISTS usage_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            kind TEXT NOT NULL,
+            path TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        c.execute("CREATE INDEX IF NOT EXISTS usage_user_time ON usage_events(user_id, created_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS usage_kind_time ON usage_events(kind, created_at)")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")

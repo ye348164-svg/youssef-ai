@@ -76,7 +76,7 @@ def test_owner_sees_all_non_owner_and_guest_do_not(client, monkeypatch):
     convs = client.get(f"/api/admin/users/{regular['id']}/conversations",
                        headers=owner_h)
     assert any(cv["id"] == conv_id for cv in convs.json()["conversations"])
-    msgs = client.get(f"/api/admin/conversations/{conv_id}/messages",
+    msgs = client.get(f"/api/admin/conversations/{conv_id}/messages?reason=support",
                       headers=owner_h)
     assert msgs.json()["messages"][0]["content"] == "رسالة خاصة"
 
