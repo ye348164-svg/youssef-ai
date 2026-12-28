@@ -12,5 +12,5 @@ def test_long_tool_not_capped_at_15():
 
 def test_ready_and_health_version(client):
     r=client.get('/api/ready'); assert r.status_code==200
-    d=r.json(); assert d['version']=='7.0' and 'model_chain' in d
-    h=client.get('/api/health').json(); assert h['version']=='7.0'
+    d=r.json(); assert d['version']=='7.1' and 'model_chain' in d
+    h=client.get('/api/health').json(); assert h['version']=='7.1'

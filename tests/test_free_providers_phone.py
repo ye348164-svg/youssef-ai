@@ -11,6 +11,10 @@ from app import keys, phone_control, provider_settings, providers
 
 @pytest.fixture()
 def free_keys(monkeypatch):
+    # External providers are off by default; this suite explicitly
+    # activates them (docs/external-activations.md).
+    from app import config
+    monkeypatch.setattr(config, "EXTERNAL_PROVIDERS_ENABLED", True)
     keys.set_key("groq", "gsk-test-key-123456")
     keys.set_key("openrouter", "sk-or-test-key-123456")
     provider_settings.update(choice_name="auto")
@@ -34,7 +38,9 @@ def test_groq_and_openrouter_are_configured_from_env_keys(free_keys):
     assert providers.base_url("groq") == "https://api.groq.com/openai/v1"
     assert providers.model_for("openrouter") == "openrouter/free"
     chain = providers.chain()
-    assert chain[:2] == ["groq", "openrouter"]
+    # Default order: Cloudflare (unconfigured here), Ollama, then the
+    # explicitly activated external providers.
+    assert chain == ["ollama", "groq", "openrouter"]
 
 
 def test_groq_rate_limit_falls_back_to_openrouter(free_keys):
@@ -93,7 +99,8 @@ def test_open_app_known_package_and_poll_signature():
     command = polled["commands"][0]
     assert command["payload"]["package"] == "com.zhiliaoapp.musically"
     assert phone_control.verify_signature(
-        command["id"], command["payload"], command["expires_at"], command["signature"])
+        command["id"], command["payload"], command["expires_at"],
+        command["signature"], device_token=device["device_token"])
     phone_control.ack(device["device_token"], command["id"], True, "opened")
 
 

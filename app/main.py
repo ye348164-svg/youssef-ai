@@ -1,9 +1,9 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 from . import streams
 from .db import init_db, connect
@@ -98,45 +98,10 @@ async def _set_user_context(request: Request):
 
 
 def _supabase_shadow_user(request: Request) -> dict | None:
-    """Resolve a Supabase JWT to a local shadow user, or None.
+    """Cached Supabase JWT -> shadow user (see app.users)."""
+    from .users import supabase_shadow_user
 
-    Only runs when Supabase is configured and a Bearer token is present.
-    The shadow row (username ``sb:<uuid>``) can never log in locally: its
-    stored hash is a marker, not a password hash.
-    """
-    from . import supabase_client
-    from .users import token_from_request
-
-    if not supabase_client.load_config().configured:
-        return None
-    token = token_from_request(request)
-    if not token or token.count(".") != 2:
-        return None
-    try:
-        remote = supabase_client.client().user(token)
-    except supabase_client.SupabaseError:
-        return None
-    username = f"sb:{remote['id']}"
-    with connect() as c:
-        row = c.execute("SELECT id, username, role, status FROM users"
-                        " WHERE username=?", (username,)).fetchone()
-        if row is not None and str(row["status"] or "active") != "active":
-            return None  # disabled by owner/admin: no session at all
-        if row is None:
-            cur = c.execute(
-                "INSERT INTO users(username, password_hash, salt, email) "
-                "VALUES (?, ?, ?, ?)",
-                (username, "supabase-external", "",
-                 (remote.get("email") or "").strip().lower()))
-            return {"id": cur.lastrowid, "username": remote.get("email") or username,
-                    "email": remote.get("email", ""), "supabase_id": remote["id"]}
-        # Keep the IdP-verified email current for background owner checks.
-        c.execute("UPDATE users SET email=?,"
-                  " last_seen_at=CURRENT_TIMESTAMP WHERE id=?",
-                  ((remote.get("email") or "").strip().lower(), row["id"]))
-    return {"id": row["id"], "username": remote.get("email") or username,
-            "email": remote.get("email", ""), "supabase_id": remote["id"]}
-
+    return supabase_shadow_user(request)
 
 app = FastAPI(title="X AI", version="0.2.0", lifespan=lifespan,
               dependencies=[Depends(_set_user_context)])
@@ -195,6 +160,44 @@ def _client_key(request: Request) -> str:
     from . import auth
 
     return auth.client_identity(request)
+
+
+def _public_rate_limit(kind: str, request: Request):
+    """Bound expensive endpoints per account on the public server.
+
+    Local single-owner mode is the owner on their own machine and is
+    not limited. Returns a 429 response, or None to proceed.
+    """
+    if config.AUTH_MODE != "public":
+        return None
+    from . import rate_limit
+
+    identity = str(_current_user_id() or _client_key(request))
+    retry = rate_limit.check_and_record(kind, identity)
+    return _rate_limited(retry) if retry else None
+
+
+def _owner_or_local(request: Request | None = None) -> None:
+    """Server-wide settings: verified owner, or local single-owner mode.
+
+    The old check (any signed-in uid -> 403) also locked the verified
+    owner out of provider settings on the public server.
+    """
+    from . import identity as _identity
+
+    if _current_user_id() is None:
+        if config.AUTH_MODE == "public":
+            raise HTTPException(401, "سجل دخول الأول.")
+        return
+    if _identity.current_is_owner():
+        return
+    raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
+
+
+def _decided_by() -> str:
+    """Approval actor from the authenticated session, never the client."""
+    uid = _current_user_id()
+    return f"user:{uid}" if uid is not None else "local-owner"
 
 
 def _owner_only_public() -> None:
@@ -286,11 +289,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.0", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.1", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.0", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.1", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -309,7 +312,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.0", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.1", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -488,7 +491,7 @@ def admin_overview(request: Request):
 
 
 @app.get("/api/admin/users")
-def admin_users(request: Request, q: str = "", page: int = 1,
+def admin_users(request: Request, q: str = Query("", max_length=200), page: int = 1,
                 per_page: int = 50, sort: str = "created_at",
                 role: str = "", status: str = "", source: str = "local"):
     from . import admin as admin_store
@@ -555,7 +558,8 @@ def admin_revoke_sessions(user_id: str, request: Request):
 
 
 @app.get("/api/admin/users/{user_id}/conversations")
-def admin_user_conversations(user_id: str, request: Request, q: str = "",
+def admin_user_conversations(user_id: str, request: Request,
+                             q: str = Query("", max_length=200),
                              page: int = 1, per_page: int = 50,
                              source: str = "local"):
     from . import admin as admin_store
@@ -590,7 +594,7 @@ def admin_conversation_messages(conversation_id: str, request: Request,
 
 @app.get("/api/admin/audit")
 def admin_audit(request: Request, page: int = 1, per_page: int = 50,
-                q: str = ""):
+                q: str = Query("", max_length=200)):
     """Owner only: the audit log itself (admins cannot read it)."""
     from . import admin as admin_store
 
@@ -680,13 +684,17 @@ def supabase_save_memory(body: MemoryInput, request: Request):
 
 
 @app.get("/api/supabase/memories")
-def supabase_search_memories(request: Request, q: str = ""):
+def supabase_search_memories(request: Request,
+                             q: str = Query("", max_length=200)):
     token = _supa_token(request)
     return {"memories": _supa_call(lambda c: c.search_memories(q, token))}
 
 
 @app.post("/api/supabase/files")
 async def supabase_upload_file(request: Request, file: UploadFile = File(...)):
+    limited = _public_rate_limit("file_upload", request)
+    if limited is not None:
+        return limited
     token = _supa_token(request)
     data = await _read_upload_limited(file, 50 * 1024 * 1024)
     return _supa_call(lambda c: c.upload_file(
@@ -695,10 +703,19 @@ async def supabase_upload_file(request: Request, file: UploadFile = File(...)):
 
 
 @app.get("/api/supabase/files/signed-url")
-def supabase_signed_url(request: Request, path: str):
+def supabase_signed_url(request: Request,
+                        path: str = Query(..., max_length=512)):
     token = _supa_token(request)
-    # RLS/storage policies scope this to the caller's folder server-side.
-    return _supa_call(lambda c: c.signed_url(path, token))
+
+    def _own_signed_url(client):
+        # Defense in depth: never sign another user's folder, even if
+        # storage policies were misconfigured. RLS is the second layer.
+        owner_id = str(client.user(token)["id"])
+        if not path.startswith(owner_id + "/"):
+            raise HTTPException(403, "الملف ده مش في مساحتك")
+        return client.signed_url(path, token)
+
+    return _supa_call(_own_signed_url)
 
 
 @app.get("/pair")
@@ -1365,8 +1382,9 @@ def get_provider_settings():
         "notice": snapshot["notice"],
         "providers": snapshot["providers"],
         "choices": [
-            {"name": provider_settings.AUTO, "label": "تلقائي: السحابي لو فيه مفتاح، وإلا المحلي"},
+            {"name": provider_settings.AUTO, "label": "تلقائي: Cloudflare ثم المحلي ثم الخارجي المفعّل صراحة"},
             {"name": provider_settings.LOCAL, "label": "المحلي الأول"},
+            {"name": providers.CLOUDFLARE, "label": providers.SPECS[providers.CLOUDFLARE].label},
             {"name": providers.GROQ, "label": providers.SPECS[providers.GROQ].label},
             {"name": providers.OPENROUTER, "label": providers.SPECS[providers.OPENROUTER].label},
             {"name": providers.OPENAI, "label": providers.SPECS[providers.OPENAI].label},
@@ -1378,8 +1396,7 @@ def get_provider_settings():
 
 @app.put("/api/settings/providers")
 def put_provider_settings(body: ProviderChoiceInput):
-    if _current_user_id() is not None:
-        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
+    _owner_or_local()
     """Remember the choice and the model names. Neither is a secret."""
     try:
         state = provider_settings.update(choice_name=body.choice, models=body.models)
@@ -1393,8 +1410,7 @@ def put_provider_settings(body: ProviderChoiceInput):
 
 @app.post("/api/settings/keys")
 def put_provider_key(body: ProviderKeyInput):
-    if _current_user_id() is not None:
-        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
+    _owner_or_local()
     """Keep one key. The response says it was stored; it never repeats it."""
     try:
         described = keys.set_key(body.provider, body.key)
@@ -1500,8 +1516,7 @@ def put_keys_card(body: KeyCardInput):
 
 @app.post("/api/settings/keys/bulk")
 def put_provider_keys(body: ProviderKeysInput):
-    if _current_user_id() is not None:
-        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
+    _owner_or_local()
     """Keep several keys at once. One bad paste does not discard the others."""
     result = keys.set_many(body.keys)
     providers.clear_health_cache()
@@ -1553,8 +1568,7 @@ def delete_groq_key():
 
 @app.post("/api/settings/providers/test")
 def test_provider(body: ProviderTestInput):
-    if _current_user_id() is not None:
-        raise HTTPException(403, "إعدادات المزود لصاحب السيرفر بس")
+    _owner_or_local()
     """Try a key without saving it, and say in Arabic what happened.
 
     This is what the "اختبر" button calls: the user pastes a key, the app asks
@@ -1576,7 +1590,7 @@ def test_provider(body: ProviderTestInput):
     if body.model:
         provider_settings.update(models={name: body.model})
     try:
-        state = providers.health(name, use_cache=False)
+        state = providers.health(name, use_cache=False, explicit_probe=True)
     finally:
         if temporary:
             if previous:
@@ -1759,6 +1773,15 @@ class AgentRunInput(BaseModel):
 class ToolRunInput(BaseModel):
     args: dict = Field(default_factory=dict)
 
+    @field_validator("args")
+    @classmethod
+    def _args_bounded(cls, value):
+        import json as _json
+
+        if len(_json.dumps(value, ensure_ascii=False).encode()) > 65536:
+            raise ValueError("args أكبر من الحد المسموح (64KB)")
+        return value
+
 
 class ApprovalDecision(BaseModel):
     note: str = Field(default="", max_length=1000)
@@ -1814,7 +1837,10 @@ def tool_audit(
 
 
 @app.post("/api/tools/{tool_name}/run")
-def run_tool(tool_name: str, body: ToolRunInput):
+def run_tool(tool_name: str, body: ToolRunInput, request: Request):
+    limited = _public_rate_limit("tool_run", request)
+    if limited is not None:
+        return limited
     from . import identity as _identity
 
     result = TOOL_EXECUTOR.execute(ExecutionRequest(
@@ -1860,7 +1886,7 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
     # Exactly one caller consumes the decision. A second approval of the same
     # approval finds it decided and does nothing: it must not hand the task to
     # the worker a second time.
-    updated, won = approvals_store.decide_once(approval_id, "approved", body.decided_by, body.note)
+    updated, won = approvals_store.decide_once(approval_id, "approved", _decided_by(), body.note)
     if not won:
         raise HTTPException(409, f"حالة الموافقة {(updated or {}).get('status')} ومش pending")
     job = None
@@ -1870,7 +1896,7 @@ def approve(approval_id: int, body: ApprovalDecision | None = None):
         # queued for the worker, exactly as a step is, so this request returns
         # without running anything. The approval is still `approved` here: the
         # executor is what spends it, under the same atomic guard as always.
-        job = jobs_store.enqueue(updated, actor=f"api:{body.decided_by}")
+        job = jobs_store.enqueue(updated, actor=f"api:{_decided_by()}")
         updated = approvals_store.get(approval_id) or updated
     else:
         # The rest of the plan runs in the worker, not in this request: a slow
@@ -1905,7 +1931,7 @@ def reject(approval_id: int, body: ApprovalDecision | None = None):
         raise HTTPException(404, "الموافقة غير موجودة")
     if approval["status"] != "pending":
         raise HTTPException(409, f"حالة الموافقة {approval['status']} ومش pending")
-    updated, won = approvals_store.decide_once(approval_id, "rejected", body.decided_by, body.note)
+    updated, won = approvals_store.decide_once(approval_id, "rejected", _decided_by(), body.note)
     if not won:
         raise HTTPException(409, f"حالة الموافقة {(updated or {}).get('status')} ومش pending")
     task = None
@@ -1920,13 +1946,16 @@ def reject(approval_id: int, body: ApprovalDecision | None = None):
 
 
 @app.post("/api/agent/run")
-def agent_run(body: AgentRunInput):
+def agent_run(body: AgentRunInput, request: Request):
     """Queue the task and answer at once. The worker is what runs it.
 
     The response is the task as it is now: queued, with an id to follow. Nothing
     about the plan or the tools is decided here, and no tool runs inside this
     request, so the request cannot time out on work it does not own.
     """
+    limited = _public_rate_limit("agent_run", request)
+    if limited is not None:
+        return limited
     try:
         return _with_state(ORCHESTRATOR.enqueue(body.goal, body.max_steps, project_id=body.project_id))
     except ValueError as exc:
@@ -1934,13 +1963,16 @@ def agent_run(body: AgentRunInput):
 
 
 @app.post("/api/agent/multi-run")
-def agent_multi_run(body: AgentRunInput):
+def agent_multi_run(body: AgentRunInput, request: Request):
     """Queue a multi-agent goal: sub-goals separated by newlines/semicolons.
 
     Each sub-goal becomes a child task run by its own agent through the same
     planner, tools and approval gate; the parent task reports every child.
     Nothing runs inside this request.
     """
+    limited = _public_rate_limit("agent_run", request)
+    if limited is not None:
+        return limited
     from .agent.multi import enqueue_multi
 
     try:
@@ -1974,21 +2006,55 @@ MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
 @app.get("/api/files/download")
-def download_workspace_file(path: str):
-    """Download one file from the caller's isolated workspace."""
-    from fastapi.responses import FileResponse
-    from .tools.sandbox import resolve_path
+def download_workspace_file(path: str = Query(..., max_length=512)):
+    """Download one file from the caller's isolated workspace.
+
+    The file is opened through the sandbox descriptor walk (no symlink
+    at any component, checked at open time — not just at resolve time)
+    and streamed from that descriptor.
+    """
+    import os as _os
+
+    from .tools.sandbox import open_file, resolve_path, workspace_root
+
     try:
         target = resolve_path(path)
+        root = workspace_root()
+        relative = target.relative_to(root).as_posix()
+        fd = open_file(root, relative, _os.O_RDONLY)
     except Exception:
-        raise HTTPException(400, "مسار الملف مش مسموح")
-    if not target.is_file() or target.is_symlink():
         raise HTTPException(404, "الملف مش موجود")
-    return FileResponse(target, filename=target.name)
+    import stat as _stat
+
+    stat = _os.fstat(fd)
+    if not _stat.S_ISREG(stat.st_mode):
+        _os.close(fd)
+        raise HTTPException(404, "الملف مش موجود")
+
+    def _chunks():
+        try:
+            while True:
+                chunk = _os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            _os.close(fd)
+
+    return StreamingResponse(
+        _chunks(), media_type="application/octet-stream",
+        headers={
+            "content-length": str(stat.st_size),
+            "content-disposition":
+                f'attachment; filename="{target.name}"',
+        })
+
+
+_UPLOAD_LOCKS: dict[str, object] = {}
 
 
 @app.post("/api/files/upload")
-async def upload_attachment(file: UploadFile = File(...)):
+async def upload_attachment(request: Request, file: UploadFile = File(...)):
     """Store one chat attachment in the caller's isolated workspace.
 
     Public mode already requires a logged-in account in middleware; local
@@ -1997,40 +2063,64 @@ async def upload_attachment(file: UploadFile = File(...)):
     and basic media metadata is returned. Visual/video content analysis is
     not claimed: the response says so plainly.
     """
+    limited = _public_rate_limit("file_upload", request)
+    if limited is not None:
+        return limited
+    import asyncio
+    import os as _os
     import re
     import uuid
 
     from .tools.dev_media import media_info
-    from .tools.sandbox import workspace_quota_bytes, workspace_root, workspace_usage_bytes
+    from .tools.sandbox import (
+        open_file, workspace_quota_bytes, workspace_root,
+        workspace_usage_bytes)
 
     original = (file.filename or "file").strip() or "file"
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", original)[-80:].strip("._") or "file"
     relative = f"uploads/{uuid.uuid4().hex[:12]}-{safe}"
     root = workspace_root()
+    uploads = root / "uploads"
+    if uploads.is_symlink():
+        raise HTTPException(400, "مسار الرفع مش مسموح")
+    uploads.mkdir(parents=True, exist_ok=True)
+    if uploads.is_symlink():
+        raise HTTPException(400, "مسار الرفع مش مسموح")
     target = root / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    quota = workspace_quota_bytes()
-    usage_before = workspace_usage_bytes(root)
-    size = 0
-    try:
-        with target.open("xb") as out:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > MAX_ATTACHMENT_BYTES:
-                    raise HTTPException(413, "الملف أكبر من الحد المسموح (25MB)")
-                if usage_before + size > quota:
-                    raise HTTPException(
-                        413, "مساحة العمل مليانة؛ احذف ملفات قبل ما ترفع تاني")
-                out.write(chunk)
-    except BaseException:
-        target.unlink(missing_ok=True)
-        raise
-    if size == 0:
-        target.unlink(missing_ok=True)
-        raise HTTPException(400, "الملف فاضي")
+    # Serialize uploads per workspace: quota is checked against usage
+    # measured before writing, so parallel uploads must not each pass
+    # against the same stale usage and overshoot the quota together.
+    lock = _UPLOAD_LOCKS.setdefault(str(root), asyncio.Lock())
+    async with lock:
+        quota = workspace_quota_bytes()
+        usage_before = workspace_usage_bytes(root)
+        size = 0
+        try:
+            fd = open_file(root, relative,
+                           _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL, 0o600)
+        except Exception:
+            raise HTTPException(400, "مسار الرفع مش مسموح")
+        try:
+            with _os.fdopen(fd, "wb") as out:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_ATTACHMENT_BYTES:
+                        raise HTTPException(
+                            413, "الملف أكبر من الحد المسموح (25MB)")
+                    if usage_before + size > quota:
+                        raise HTTPException(
+                            413,
+                            "مساحة العمل مليانة؛ احذف ملفات قبل ما ترفع تاني")
+                    out.write(chunk)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        if size == 0:
+            target.unlink(missing_ok=True)
+            raise HTTPException(400, "الملف فاضي")
     info = {}
     try:
         info = media_info(relative)
@@ -2052,7 +2142,6 @@ async def upload_attachment(file: UploadFile = File(...)):
                    "بصريًا لسه مش مفعّل، فأنا شايف اسم الملف ونوعه وحجمه وبياناته الأساسية بس.",
     }
 
-
 @app.get("/api/voice/status")
 def voice_status():
     from . import voice
@@ -2061,8 +2150,12 @@ def voice_status():
 
 
 @app.post("/api/voice/transcribe")
-async def voice_transcribe(file: UploadFile = File(...), language: str = "ar"):
+async def voice_transcribe(request: Request, file: UploadFile = File(...),
+                           language: str = Query("ar", max_length=10)):
     from . import voice
+    limited = _public_rate_limit("voice_transcribe", request)
+    if limited is not None:
+        return limited
 
     audio = await _read_upload_limited(file, voice.MAX_AUDIO_BYTES)
     try:
@@ -2173,9 +2266,12 @@ class VoicePreviewInput(BaseModel):
 
 
 @app.post("/api/voice/preview")
-def voice_preview(body: VoicePreviewInput):
+def voice_preview(body: VoicePreviewInput, request: Request):
     """Hear a candidate voice/settings exactly as chosen, saving nothing."""
     from . import voice
+    limited = _public_rate_limit("voice_preview", request)
+    if limited is not None:
+        return limited
 
     try:
         info = voice.preview_voice(
@@ -2190,7 +2286,7 @@ def voice_preview(body: VoicePreviewInput):
 
 
 @app.post("/api/voice/speak")
-def voice_speak(body: SpeakInput):
+def voice_speak(body: SpeakInput, request: Request):
     """Arabic server TTS (edge-tts, no key, no Google) as MP3.
 
     Explicit voice/settings win, then the caller's saved choice, then
@@ -2198,6 +2294,9 @@ def voice_speak(body: SpeakInput):
     headers name the provider/voice/settings that actually answered.
     """
     from . import voice
+    limited = _public_rate_limit("voice_speak", request)
+    if limited is not None:
+        return limited
 
     try:
         info = voice.speak_with_info(
@@ -2385,8 +2484,11 @@ def phone_stop(body: dict):
 
 
 @app.post("/api/phone/commands")
-def phone_enqueue(body: PhoneCommandInput):
+def phone_enqueue(body: PhoneCommandInput, request: Request):
     from . import phone_control
+    limited = _public_rate_limit("phone_command", request)
+    if limited is not None:
+        return limited
     try:
         return phone_control.enqueue(_phone_user(), body.device_id, body.type, body.payload)
     except phone_control.PhoneControlError as exc:

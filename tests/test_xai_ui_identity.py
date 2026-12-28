@@ -42,7 +42,9 @@ def test_android_compatibility_package_session_pairing_server():
     assert 'namespace "com.youssefai.app"' in gradle
     assert 'PREFS = "youssefai"' in store
     assert 'KEY_ALIAS = "youssef-companion-token"' in store
-    assert "https://youssef-ai-production.up.railway.app" in main
+    assert "railway.app" not in main
+    assert "BuildConfig.DEFAULT_SERVER_URL" in store
+    assert "supabase" not in main.lower()
     for endpoint in ("/api/users/guest", "/api/users/login",
                      "/api/users/register", "/api/phone/pairing",
                      "/api/phone/pair", "/api/chat"):

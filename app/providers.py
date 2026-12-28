@@ -340,10 +340,11 @@ CLOUD = "cloud"
 
 # The providers that need a key before they may be called at all.
 KEYED = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, GROQ, OPENROUTER, CLOUDFLARE)
-# The order an automatic choice prefers them in. Local is not in this list: the
-# on-device model is the fallback, not the first pick, when a key exists.
-# Cloudflare is here, so auto always tries the control Worker before Ollama.
-AUTO_ORDER = (GROQ, OPENROUTER, GEMINI, OPENAI, ANTHROPIC, OPENAI_COMPATIBLE, CLOUDFLARE)
+# Default order: Cloudflare Workers AI first, then local Ollama (inserted
+# by chain()), then third-party providers — and those only when explicitly
+# activated (see external_enabled). A saved key alone never activates one.
+AUTO_ORDER = (CLOUDFLARE, GROQ, OPENROUTER, GEMINI, OPENAI, ANTHROPIC, OPENAI_COMPATIBLE)
+EXTERNAL = (GROQ, OPENROUTER, GEMINI, OPENAI, ANTHROPIC, OPENAI_COMPATIBLE)
 # The names that mean "the model on this machine".
 LOCAL_NAMES = (OLLAMA,)
 
@@ -514,12 +515,37 @@ def keyless_enabled() -> bool:
                 and getattr(config, "KEYLESS_FALLBACK_EXPLICIT", False))
 
 
+def external_enabled(name: str) -> bool:
+    """Was this third-party provider explicitly activated?
+
+    Activation is one of, documented in docs/external-activations.md:
+    EXTERNAL_PROVIDERS_ENABLED=1, the name in EXTERNAL_PROVIDERS, naming
+    the provider as the Settings/AI_PROVIDER choice, or naming it in
+    AI_FALLBACK_CHAIN. Cloudflare (our Worker) needs no extra flag beyond
+    its own address+token+model configuration.
+    """
+    name = (name or "").strip().lower()
+    if name == CLOUDFLARE:
+        return True
+    if name not in EXTERNAL:
+        return False
+    if config.external_service_enabled(name):
+        return True
+    if provider_settings.choice() == name:
+        return True
+    fallback = {
+        item.strip().lower()
+        for item in (config.AI_FALLBACK_CHAIN or "").split(",") if item.strip()
+    }
+    return name in fallback
+
+
 def is_configured(name: str) -> bool:
     """Did the user configure this provider? Nothing else may be sent to it.
 
     A cloud provider counts as configured when it has a key *and* a model *and*
-    an address. Any one of the three missing means a request would fail for a
-    reason the user already knows, so it is not attempted at all.
+    an address — and, for third-party providers, explicit activation.
+    Any piece missing means it is not attempted at all.
     """
     name = (name or "").strip().lower()
     if name == MOCK:
@@ -529,7 +555,8 @@ def is_configured(name: str) -> bool:
     if name in KEYLESS:
         return bool(keyless_enabled() and base_url(name) and model_for(name))
     if name in KEYED:
-        return bool(keys.get_key(name) and model_for(name) and base_url(name))
+        return bool(external_enabled(name) and keys.get_key(name)
+                    and model_for(name) and base_url(name))
     return False
 
 
@@ -551,13 +578,13 @@ def chain() -> list[str]:
 
     The user's choice decides the head of the list:
 
-    * ``auto`` - every cloud provider that has a key, then the on-device model.
-      This is what "if there is a key use it, if there is none go back to the
-      local one" means, and it is why a key that exists is never ignored.
-    * ``local`` - the on-device model first; a cloud provider only when it
-      cannot answer.
-    * a provider's name - that provider first, then the on-device model, so a
-      dead network still answers instead of failing.
+    * ``auto`` (the default) - Cloudflare Workers AI, then local Ollama,
+      then explicitly-activated third-party providers, then the explicitly
+      enabled keyless tail. A saved third-party key alone changes nothing.
+    * ``local`` - the on-device model first, then Cloudflare, then
+      explicitly-activated third-party providers.
+    * a provider's name - that provider first (naming it is its explicit
+      activation), then Cloudflare, Ollama, and other activated providers.
 
     An explicit AI_FALLBACK_CHAIN still replaces the tail, and an unconfigured
     name is dropped instead of being tried: a fallback can never reach a service
@@ -574,17 +601,12 @@ def chain() -> list[str]:
     elif chosen == MOCK:
         names = [MOCK]
     elif chosen == provider_settings.LOCAL:
-        # Local first, and a cloud provider only if the on-device model cannot
-        # answer at all. "Local" is an order, not a promise that nothing else
-        # will ever be used: a phone with no model installed still has to reply.
-        names = [OLLAMA] + [name for name in AUTO_ORDER if is_configured(name)]
+        names = [OLLAMA, CLOUDFLARE] + [n for n in EXTERNAL if is_configured(n)]
     elif chosen == provider_settings.AUTO:
-        names = [name for name in AUTO_ORDER if is_configured(name)] + [OLLAMA]
+        names = [CLOUDFLARE, OLLAMA] + [n for n in EXTERNAL if is_configured(n)]
     else:
-        # Chosen first, then every other configured cloud provider (so a
-        # free provider that hit its daily cap falls back to the next free
-        # one), then the on-device model.
-        names = [chosen] + [n for n in AUTO_ORDER if n != chosen and is_configured(n)] + [OLLAMA]
+        names = ([chosen, CLOUDFLARE, OLLAMA]
+                 + [n for n in EXTERNAL if n != chosen and is_configured(n)])
     ordered: list[str] = []
     for name in names:
         if name in SPECS and name not in ordered and is_configured(name):
@@ -611,7 +633,7 @@ def notice_for_chain() -> str:
         # Do not blame a keyless provider that Cloudflare mode deliberately
         # keeps off; name the two things that were actually in the chain.
         return "مفيش مزوّد متاح دلوقتي: Cloudflare مش بيرد أو مش متظبط، والموديل اللي على الجهاز مش شغال."
-    return "مفيش مزوّد متاح دلوقتي: المزوّد المجاني من غير مفتاح مش بيرد، ومفيش مفتاح لمزوّد سحابي، والموديل اللي على الجهاز مش شغال."
+    return "مفيش مزوّد متاح دلوقتي: Cloudflare مش متظبط أو مش بيرد، والموديل اللي على الجهاز مش شغال، وأي مزوّد خارجي محتاج تفعيل صريح من إعدادات السيرفر."
 
 
 def _transport(name: str):
@@ -741,7 +763,8 @@ def _models_from(name: str, data) -> list[str]:
     return [item.get("id") for item in (data.get("data") or []) if isinstance(item, dict) and item.get("id")]
 
 
-def _probe(name: str, timeout: float | None = None) -> dict:
+def _probe(name: str, timeout: float | None = None,
+           explicit_probe: bool = False) -> dict:
     """Ask the provider, once, whether it is there. Short timeout, no retries."""
     started = time.monotonic()
     if name == MOCK:
@@ -754,7 +777,13 @@ def _probe(name: str, timeout: float | None = None) -> dict:
             "models": [],
             "checked_at": _now(),
         }
-    if not is_configured(name):
+    # explicit_probe is the owner pressing "test this key": that one probe
+    # is itself the explicit activation, for that probe only. It still
+    # needs key+model+address, and it never enters the routing chain.
+    probeable = is_configured(name) or (
+        explicit_probe and name in KEYED and keys.get_key(name)
+        and model_for(name) and base_url(name))
+    if not probeable:
         reason, reason_ar = _not_configured_reason(name)
         return {
             "ok": False,
@@ -801,6 +830,10 @@ def _not_configured_reason(name: str) -> tuple[str, str]:
     # The stable word is "not configured": it is what the status contract and
     # the tests already say. Which piece is missing is what the Arabic sentence
     # tells the user, because "not configured" is not something to act on.
+    if name in EXTERNAL and not external_enabled(name):
+        return "not configured", (
+            f"{label_for(name)} مش مفعّل: المزودين الخارجيين مقفولين "
+            "افتراضيًا ومحتاجين تفعيل صريح من إعدادات السيرفر.")
     if name in KEYED and not keys.get_key(name):
         return "not configured", f"مفيش مفتاح لـ {label_for(name)}. ضيفه من الإعدادات."
     if name in KEYED and not base_url(name):
@@ -818,7 +851,8 @@ def _down(name: str, started: float, reason: str, reason_ar: str = "") -> dict:
         "models": [],
         "checked_at": _now(),
     }
-def health(name: str, *, timeout: float | None = None, use_cache: bool = True) -> dict:
+def health(name: str, *, timeout: float | None = None, use_cache: bool = True,
+           explicit_probe: bool = False) -> dict:
     """The provider's state now, or the state remembered from moments ago.
 
     The remembered state is shared through the database, so a second process
@@ -831,8 +865,9 @@ def health(name: str, *, timeout: float | None = None, use_cache: bool = True) -
         if remembered is not None:
             value, age_ms = remembered
             return {**value, "cached": True, "cache_age_ms": round(age_ms, 1)}
-    value = _probe(name, timeout)
-    _cache_write(name, value)
+    value = _probe(name, timeout, explicit_probe=explicit_probe)
+    if not explicit_probe:
+        _cache_write(name, value)
     return {**value, "cached": False, "cache_age_ms": 0.0}
 
 
@@ -885,7 +920,8 @@ def _constraint(mechanism: str, enforced: bool | None, reason: str, **extra) -> 
 def _probe_chat(body: dict, timeout: float) -> str:
     """One short non-streaming chat call, used only by the capability probes."""
     with httpx.Client(
-        timeout=httpx.Timeout(timeout, connect=min(timeout, 2.0)), transport=TRANSPORT
+        timeout=httpx.Timeout(timeout, connect=min(timeout, 2.0)), transport=TRANSPORT,
+        trust_env=False
     ) as client:
         response = client.post(f"{config.OLLAMA_BASE_URL}/api/chat", json=body)
         response.raise_for_status()
@@ -1112,6 +1148,8 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
                 "label": spec.label,
                 "kind": spec.kind,
                 "configured": is_configured(name),
+                "external_enabled": (external_enabled(name)
+                                     if name in EXTERNAL else None),
                 "key_present": bool(described["present"]),
                 "key_source": described["source"],
                 "key_hint": described["hint"],

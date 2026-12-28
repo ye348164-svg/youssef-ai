@@ -7,12 +7,13 @@ restart; a key is not written at all on the phone.
 
 The choice is one of:
 
-* ``auto`` - a cloud provider that has a key, then the on-device model. This is
-  what "لو فيه مفتاح استخدمه، لو مفيش ارجع للمحلي" means in practice, and the
-  fallback is always reported, never silent.
-* ``local`` - the on-device model only. A cloud key that exists is not used.
-* one provider's name - that provider first, then the on-device model, so a
-  dead network still answers instead of failing.
+* ``auto`` (default) - Cloudflare Workers AI, then local Ollama, then
+  third-party providers only when explicitly activated on the server
+  (docs/external-activations.md). A saved key alone activates nothing.
+* ``local`` - the on-device model first, then Cloudflare, then activated
+  third-party providers.
+* one provider's name - that provider first; naming it is its explicit
+  activation. Then Cloudflare, Ollama, and other activated providers.
 
 Nothing here decides *whether* a provider may be called. That is ``providers``
 and ``keys``: a provider with no key is never called, whatever the choice says.

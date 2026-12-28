@@ -340,9 +340,10 @@ def test_a_provider_without_a_key_is_never_contacted(monkeypatch):
 
 def test_auto_prefers_a_keyed_cloud_provider_then_the_local_one(monkeypatch):
     _routing(monkeypatch, choice="auto")
+    monkeypatch.setattr(config, "EXTERNAL_PROVIDERS_ENABLED", True)
     keys.set_key("openai", "sk-abcdefghijklmnop")
-    assert providers.chain()[0] == "openai"
-    assert providers.chain()[-1] == "ollama", "the local model is the last resort, not the first"
+    # Default: Cloudflare, then Ollama, then activated external providers.
+    assert providers.chain() == ["ollama", "openai"]
 
 
 # ---------------------------------------------------------------------- keys

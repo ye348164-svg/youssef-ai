@@ -301,9 +301,14 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
                            "/api/phone/pair", "/api/phone/poll", "/api/phone/ack")
             if any(path == p or path.startswith(p + "/") for p in open_public):
                 return await call_next(request)
-            from .users import user_from_request
+            from .users import supabase_shadow_user, user_from_request
 
             if user_from_request(request) is not None:
+                return await call_next(request)
+            # A verified Supabase session is a real login too (owner
+            # included); verification is cached in app.users so this
+            # does not add an outbound call per endpoint.
+            if supabase_shadow_user(request) is not None:
                 return await call_next(request)
             return JSONResponse({"detail": "login required"}, status_code=401)
 

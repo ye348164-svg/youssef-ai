@@ -85,9 +85,11 @@ def test_android_and_web_have_password_key_card():
             "MainActivity.java").read_text(encoding="utf-8")
     assert "/api/settings/keys-card" in java
     assert "TYPE_TEXT_VARIATION_PASSWORD" in java
-    for name in ("groq", "openrouter", "gemini", "agnes", "magic_hour",
-                 "supabase_url", "supabase_publishable", "supabase_secret"):
+    for name in ("groq", "openrouter", "gemini", "agnes", "magic_hour"):
         assert name in java
+    # Database credentials are server-environment only since 7.1; the
+    # phone must not collect a database secret.
+    assert "supabase" not in java.lower()
     assert "استنى شوية" in java
     html = (ROOT / "static/index.html").read_text(encoding="utf-8")
     assert "keys-card" in html and 'type="password" id="card-' in html

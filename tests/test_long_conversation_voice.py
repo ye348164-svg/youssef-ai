@@ -93,6 +93,15 @@ def test_voice_with_test_provider(client, monkeypatch):
         def json(self):
             return self._json
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def iter_bytes(self):
+            yield self.content
+
     class FakeClient:
         def __init__(self, *a, **k):
             pass
@@ -108,6 +117,9 @@ def test_voice_with_test_provider(client, monkeypatch):
             if url.endswith("/audio/transcriptions"):
                 return FakeResponse({"text": "سلام يا يوسف"})
             return FakeResponse(content=b"ID3-fake-mp3")
+
+        def stream(self, method, url, **kwargs):
+            return self.post(url, **kwargs)
 
     monkeypatch.setattr(voice.httpx, "Client", FakeClient)
     # The configured provider is the fallback: it answers when the free

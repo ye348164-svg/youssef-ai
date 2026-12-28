@@ -203,15 +203,26 @@ def _configured_provider() -> bool:
 
 
 def _groq_key() -> str:
+    """Groq STT only when Groq is explicitly activated (same rule as chat).
+
+    A saved key alone does not send voice notes to a third party.
+    """
     try:
-        from . import keys
+        from . import keys, providers
+
+        if not providers.external_enabled("groq"):
+            return ""
         return keys.get_key("groq")
     except Exception:
         return ""
 
 
 def _edge_enabled() -> bool:
-    if os.getenv("EDGE_TTS_ENABLED", "1").strip() in {"0", "false", "no"}:
+    # Keyless third-party TTS: OFF unless EDGE_TTS_ENABLED=1 (or the
+    # global external opt-in) is set on the server. No boot prewarm,
+    # no synthesis, nothing leaves the machine before that.
+    if not (config.EDGE_TTS_ENABLED
+            or config.external_service_enabled("edge_tts")):
         return False
     try:
         import edge_tts  # noqa: F401
@@ -474,7 +485,9 @@ def status() -> dict:
                      "واختيارك بيتحفظ على حسابك. لو صوت فشل، بيجرب "
                      "المصري البديل وبعده أي مزود مهيأ."
                      if edge else
-                     "edge-tts مش متاح على السيرفر ده دلوقتي."),
+                     "edge-tts مش مفعّل على السيرفر ده: هو خدمة خارجية "
+                     "من غير مفتاح ومقفولة افتراضيًا، وتفعيلها بـ"
+                     "EDGE_TTS_ENABLED=1 في إعدادات السيرفر."),
         },
         "stt": {
             "available": stt_available,
@@ -788,18 +801,23 @@ def _edge_synthesize_uncached(text: str, voice: str, rate: str, pitch: str,
 
 
 def _configured_speak(text: str, voice: str) -> bytes:
-    with httpx.Client(timeout=60, trust_env=False) as client:
-        response = client.post(
-            f"{_base_url()}/audio/speech",
-            headers={"Authorization": f"Bearer {config.VOICE_API_KEY}"},
-            json={"model": config.TTS_MODEL,
-                  "voice": voice or config.TTS_VOICE,
-                  "input": text, "response_format": "mp3"},
-        )
-    if response.status_code != 200 or not response.content:
-        raise VoiceUnavailable(
-            f"مزود الصوت رفض التوليد ({response.status_code})")
-    return response.content
+    audio = b""
+    with httpx.Client(timeout=60, trust_env=False,
+                      follow_redirects=False) as client:
+        with client.stream(
+                "POST", f"{_base_url()}/audio/speech",
+                headers={"Authorization": f"Bearer {config.VOICE_API_KEY}"},
+                json={"model": config.TTS_MODEL,
+                      "voice": voice or config.TTS_VOICE,
+                      "input": text, "response_format": "mp3"}) as response:
+            status = response.status_code
+            for chunk in response.iter_bytes():
+                audio += chunk
+                if len(audio) > 20 * 1024 * 1024:
+                    raise VoiceUnavailable("مزود الصوت رجع ملف أكبر من الحد")
+    if status != 200 or not audio:
+        raise VoiceUnavailable(f"مزود الصوت رفض التوليد ({status})")
+    return audio
 
 
 def _format_rate(percent: float) -> str:

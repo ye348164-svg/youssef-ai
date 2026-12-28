@@ -60,6 +60,16 @@ def enqueue_multi(orchestrator, goal: str, max_steps: int | None = None,
 
         if not project_exists(project_id):
             raise ValueError(f"project {project_id} does not exist")
+    user_id = _current_user()
+    if user_id is not None:
+        # A multi goal is 1 parent + N child tasks; it must not bypass
+        # the daily task ceiling the single-task path enforces.
+        from .. import config
+        from ..users import tasks_today
+
+        if tasks_today(user_id) + 1 + len(subgoals) > config.USER_DAILY_TASK_LIMIT:
+            raise ValueError(
+                f"daily task limit reached ({config.USER_DAILY_TASK_LIMIT}); try tomorrow")
     plan = [
         {"index": index, "goal": subgoal, "child_id": None, "status": "pending"}
         for index, subgoal in enumerate(subgoals, start=1)

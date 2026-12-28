@@ -266,7 +266,19 @@ def _readable_text(body: bytes, content_type: str, charset: str | None):
 
 
 def fetch_url(url: str) -> dict:
-    """Fetch one approved public URL and return its readable text."""
+    """Fetch one approved public URL and return its readable text.
+
+    Egress is off unless the operator explicitly set
+    WEB_ACCESS_ENABLED=1 (docs/external-activations.md); user approval
+    of one URL does not by itself enable server egress.
+    """
+    from .. import config
+
+    if not (config.WEB_ACCESS_ENABLED
+            or config.external_service_enabled("web")):
+        raise ToolError(
+            "فتح الروابط من السيرفر مش مفعّل "
+            "(WEB_ACCESS_ENABLED=1 في إعدادات السيرفر)")
     if _operator_proxy():
         return _fetch_via_proxy(url)
     current = (url or "").strip()

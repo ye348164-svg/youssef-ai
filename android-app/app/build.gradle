@@ -5,6 +5,15 @@ plugins { id "com.android.application" }
 // XAI_TARGET_SDK=35 ./gradlew assembleRelease
 def target = (System.getenv("XAI_TARGET_SDK") ?: "34") as int
 
+// Production endpoint is injected at build time, never committed as a
+// source literal:  XAI_SERVER_URL=https://your-host ./gradlew assembleRelease
+// Without it the app uses the endpoint already saved on the device
+// (upgrades keep working) or asks the user for an HTTPS endpoint.
+def serverUrl = (System.getenv("XAI_SERVER_URL") ?: "").trim()
+if (serverUrl && !serverUrl.startsWith("https://")) {
+    throw new GradleException("XAI_SERVER_URL must start with https://")
+}
+
 // Release signing comes only from the environment — never commit a
 // keystore or password. Set all four to sign a release build:
 //   XAI_KEYSTORE_PATH, XAI_KEYSTORE_PASSWORD,
@@ -20,9 +29,12 @@ android {
         applicationId "com.youssefai.app"
         minSdk 26
         targetSdk target
-        versionCode 24
-        versionName "7.0"
+        versionCode 25
+        versionName "7.1"
+        buildConfigField "String", "DEFAULT_SERVER_URL",
+                "\"" + serverUrl.replace("\\", "").replace("\"", "") + "\""
     }
+    buildFeatures { buildConfig true }
     signingConfigs {
         if (hasReleaseKey) {
             release {

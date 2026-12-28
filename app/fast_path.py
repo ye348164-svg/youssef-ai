@@ -125,6 +125,12 @@ def calculator_answer(message: str) -> str | None:
     raw = " ".join((message or "").strip().split())
     if not raw or len(raw) > 200:
         return None
+    # Creation/control requests may contain arithmetic-looking project
+    # names («لعبة stars4-abc: اجمع النجوم»); never hijack them unless
+    # the user explicitly asked to calculate.
+    if re.search(r"(?:^|\s)(?:اعمل|اصنع|انشئ|أنشئ|افتح|شغل)(?:\s|$)", raw) \
+            and not re.search(r"(?:احسب|calculate|calc\b)", raw.lower()):
+        return None
     text = _calc_text(raw)
     percent = _PERCENT_OF_RE.search(text)
     if percent:

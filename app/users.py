@@ -205,6 +205,77 @@ def user_from_request(request) -> dict | None:
     return resolve_token(token_from_request(request))
 
 
+# Supabase JWT verification is an outbound call; doing it in the auth
+# middleware, the request dependency AND the endpoint (the old shape)
+# tripled that cost and let unauthenticated fake JWTs amplify into
+# outbound requests. Verified results are cached briefly by token hash;
+# failures are cached shorter. The local shadow row's status is still
+# checked on every cache hit, so disabling an account bites at once.
+_SUPABASE_CACHE: dict[str, tuple[float, dict | None]] = {}
+_SUPABASE_CACHE_LOCK = __import__("threading").Lock()
+_SUPABASE_OK_TTL = 60.0
+_SUPABASE_FAIL_TTL = 10.0
+
+
+def _shadow_row(remote: dict) -> dict | None:
+    username = f"sb:{remote['id']}"
+    with connect() as c:
+        row = c.execute(
+            "SELECT id, username, role, status FROM users WHERE username=?",
+            (username,)).fetchone()
+        if row is not None and str(row["status"] or "active") != "active":
+            return None
+        if row is None:
+            cur = c.execute(
+                "INSERT INTO users(username, password_hash, salt, email) "
+                "VALUES (?, ?, ?, ?)",
+                (username, "supabase-external", "",
+                 (remote.get("email") or "").strip().lower()))
+            return {"id": cur.lastrowid,
+                    "username": remote.get("email") or username,
+                    "email": remote.get("email", ""),
+                    "supabase_id": remote["id"]}
+        c.execute("UPDATE users SET email=?,"
+                  " last_seen_at=CURRENT_TIMESTAMP WHERE id=?",
+                  ((remote.get("email") or "").strip().lower(), row["id"]))
+    return {"id": row["id"], "username": remote.get("email") or username,
+            "email": remote.get("email", ""), "supabase_id": remote["id"],
+            "role": row["role"], "status": row["status"]}
+
+
+def supabase_shadow_user(request) -> dict | None:
+    """Resolve a Supabase JWT to a local shadow user, or None.
+
+    Only when Supabase is explicitly enabled+configured and a Bearer
+    JWT is present. The shadow row (``sb:<uuid>``) can never log in
+    locally: its stored hash is a marker, not a password hash.
+    """
+    from . import supabase_client
+
+    if not supabase_client.load_config().configured:
+        return None
+    token = token_from_request(request)
+    if not token or token.count(".") != 2 or len(token) > 4096:
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    now = time.monotonic()
+    with _SUPABASE_CACHE_LOCK:
+        cached = _SUPABASE_CACHE.get(digest)
+    if cached is not None and cached[0] > now:
+        remote = cached[1]
+        return _shadow_row(remote) if remote else None
+    try:
+        remote = supabase_client.client().user(token)
+    except supabase_client.SupabaseError:
+        remote = None
+    ttl = _SUPABASE_OK_TTL if remote else _SUPABASE_FAIL_TTL
+    with _SUPABASE_CACHE_LOCK:
+        if len(_SUPABASE_CACHE) > 512:
+            _SUPABASE_CACHE.clear()
+        _SUPABASE_CACHE[digest] = (now + ttl, remote)
+    return _shadow_row(remote) if remote else None
+
+
 def tasks_today(user_id: int) -> int:
     with connect() as c:
         row = c.execute(

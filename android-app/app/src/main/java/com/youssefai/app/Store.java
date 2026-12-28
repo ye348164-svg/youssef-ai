@@ -28,10 +28,44 @@ final class Store {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    static String server(Context c) { return prefs(c).getString("server", ""); }
-    static void setServer(Context c, String v) { prefs(c).edit().putString("server", v.trim()).apply(); }
+    /**
+     * Effective endpoint: the user's saved HTTPS endpoint wins, then the
+     * production endpoint injected at build time (XAI_SERVER_URL ->
+     * BuildConfig). An upgraded install therefore keeps reaching the
+     * server it already paired/logged in with, even when a later build
+     * injects a different default; a fresh install uses the injected
+     * default; with neither, the user enters one in the app.
+     */
+    static String server(Context c) {
+        String saved = savedServer(c);
+        if (Api.isValidServer(saved)) return Api.validateServer(saved);
+        String injected = BuildConfig.DEFAULT_SERVER_URL;
+        return Api.isValidServer(injected) ? Api.validateServer(injected) : "";
+    }
+    static String savedServer(Context c) {
+        return prefs(c).getString("server", "");
+    }
+    static String injectedServer() {
+        String injected = BuildConfig.DEFAULT_SERVER_URL;
+        return Api.isValidServer(injected) ? Api.validateServer(injected) : "";
+    }
+    /** Save a user-chosen endpoint; only validated HTTPS is stored. */
+    static void setServer(Context c, String v) {
+        prefs(c).edit().putString("server", Api.validateServer(v)).commit();
+    }
+    /** Forget the custom endpoint and fall back to the build default. */
+    static void clearServer(Context c) {
+        prefs(c).edit().remove("server").commit();
+    }
     static boolean stopped(Context c) { return prefs(c).getBoolean("stopped", false); }
-    static void setStopped(Context c, boolean v) { prefs(c).edit().putBoolean("stopped", v).apply(); }
+    static void setStopped(Context c, boolean v) {
+        // commit(), not apply(): the kill switch must survive the
+        // process dying in the same instant the user taps stop.
+        prefs(c).edit().putBoolean("stopped", v)
+                .putLong("stopped_at", v ? System.currentTimeMillis() : 0L)
+                .commit();
+    }
+    static long stoppedAt(Context c) { return prefs(c).getLong("stopped_at", 0L); }
     static boolean wakeWordEnabled(Context c) {
         return prefs(c).getBoolean("wake_word_enabled", false);
     }
@@ -131,7 +165,8 @@ final class Store {
     }
 
     static void unpair(Context c) {
-        prefs(c).edit().remove("token").putBoolean("stopped", true).apply();
+        prefs(c).edit().remove("token").putBoolean("stopped", true)
+                .putLong("stopped_at", System.currentTimeMillis()).commit();
         log(c, "تم إلغاء الإقران من التليفون");
     }
 

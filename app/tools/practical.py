@@ -98,7 +98,18 @@ def _clean_result_link(href: str) -> str | None:
 
 
 def web_search(query: str, limit: int = 5) -> dict:
-    """Search the open web through fixed public search hosts only."""
+    """Search the open web through fixed public search hosts only.
+
+    Keyless third-party egress: off unless the operator explicitly set
+    WEB_ACCESS_ENABLED=1 (docs/external-activations.md).
+    """
+    from .. import config
+
+    if not (config.WEB_ACCESS_ENABLED
+            or config.external_service_enabled("web")):
+        raise ToolError(
+            "البحث على النت مش مفعّل على السيرفر ده "
+            "(WEB_ACCESS_ENABLED=1 في إعدادات السيرفر)")
     q = (query or "").strip()
     if not q:
         raise ToolError("اكتب كلمة البحث")
