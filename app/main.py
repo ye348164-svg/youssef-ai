@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.8", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.9", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.8", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.9", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.8", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.9", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):

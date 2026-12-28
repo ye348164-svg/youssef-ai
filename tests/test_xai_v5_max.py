@@ -24,4 +24,4 @@ def test_speech_egyptian_clean():
 
 def test_version_5():
     from pathlib import Path
-    assert 'versionName "7.8"' in Path("android-app/app/build.gradle").read_text()
+    assert 'versionName "7.9"' in Path("android-app/app/build.gradle").read_text()

@@ -40,8 +40,40 @@ def test_efootball_compatibility_honest():
 
 def test_android_version_78():
     from pathlib import Path
-    assert 'versionName "7.8"' in Path(
+    assert 'versionName "7.9"' in Path(
         "android-app/app/build.gradle").read_text()
     java = Path("android-app/app/src/main/java/com/youssefai/app/"
                 "MainActivity.java").read_text()
-    assert "efootball-compatibility" in java and "X AI 7.8" in java
+    assert "efootball-compatibility" in java and "X AI 7.9" in java
+
+
+def test_adb_rejects_ambiguous_multiple_devices(monkeypatch):
+    import subprocess
+
+    class Result:
+        stdout = b"List of devices attached\nemulator-5554\tdevice\n127.0.0.1:5555\tdevice\n"
+
+    monkeypatch.delenv("ANDROID_SERIAL", raising=False)
+    monkeypatch.setattr(vr.shutil, "which", lambda name: "/usr/bin/adb")
+    monkeypatch.setattr(vr.subprocess, "run", lambda *a, **k: Result())
+    try:
+        vr._adb("devices")
+        assert False, "ambiguous devices must be rejected"
+    except vr.Blocked as exc:
+        assert "multiple Android devices" in str(exc)
+
+
+def test_adb_honors_explicit_serial(monkeypatch):
+    class Result:
+        returncode = 0
+        stdout = b"ok"
+        stderr = b""
+
+    calls = []
+    monkeypatch.setenv("ANDROID_SERIAL", "emulator-5556")
+    monkeypatch.setattr(vr.shutil, "which", lambda name: "/usr/bin/adb")
+    monkeypatch.setattr(vr.subprocess, "run",
+                        lambda command, **kw: calls.append(command) or Result())
+    result = vr._adb("devices")
+    assert result["returncode"] == 0
+    assert calls[0][:3] == ["/usr/bin/adb", "-s", "emulator-5556"]
