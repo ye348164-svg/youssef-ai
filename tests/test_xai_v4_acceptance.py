@@ -58,8 +58,9 @@ def test_video_from_chat_immediately(client, monkeypatch):
     monkeypatch.setattr("app.video_provider.provider_status",
                         lambda: {"configured": False})
     body, _ = chat(client, h, "اعمل فيديو أنمي قصير عن مدينة مستقبلية")
-    assert body["task_status"] == "completed", body
-    assert ".mp4" in body["answer"] and "تنزيل" in body["answer"]
+    # No adult key: explicit refusal, never motion graphics as anime.
+    assert ".mp4" not in body["answer"], body
+    assert "Agnes" in body["answer"] and "الإعدادات" in body["answer"]
 
 
 def test_voice_options_and_owner_key_isolation(client, monkeypatch):

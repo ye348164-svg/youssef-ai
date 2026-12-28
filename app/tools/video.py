@@ -1,19 +1,19 @@
 """Video tools for every kind the owner asked for.
 
-Local, always free: video_create (motion graphics + music + SRT + poster,
-rendered and self-verified here) and video_slideshow (in dev_media).
-Generated, optional provider: video_generate with kinds cinematic, anime,
-cartoon, animation, explainer, social, avatar, image_to_video, translate.
-Generation spends the server owner's capped free credits, so it is
-approval-gated and refuses plainly when no key is configured; the preview
-states the kind, duration and that free credits are capped and watermarked.
+Local, always free: video_create (motion graphics + music + SRT + poster)
+and video_slideshow — only when the user asks for a local video by name.
+Real generation: video_generate (cinematic, anime, cartoon, animation,
+explainer, social, avatar, image_to_video, translate) via Agnes first
+($0 promotion, 720p) then Magic Hour (capped free credits, watermark).
+Approval-gated; without an adult-account key it refuses explicitly in
+Arabic instead of passing motion graphics off as cinematic/anime.
 """
 
 import re
 from pathlib import Path
 
 from ..video_provider import (
-    VIDEO_KINDS, MagicHourClient, VideoProviderError, provider_status,
+    VIDEO_KINDS, VideoProviderError, generate_video, provider_status,
 )
 from .base import (
     Tool, ToolError, SANDBOX_PROCESS, TIER_DESTRUCTIVE, TIER_READ_ONLY,
@@ -68,13 +68,16 @@ def preview_video_generate(kind: str = "cinematic", prompt: str = "",
                             image, audio, video, target_language)
     status = provider_status()
     return {
-        "action": f"generate a {kind} video with Magic Hour",
+        "action": f"generate a real {kind} video (Agnes, then Magic Hour)",
         "kind": kind, "prompt": prompt, "output": output,
         "seconds": capped, "aspect_ratio": aspect_ratio,
         "provider_configured": status["configured"],
-        "cost_note": ("بيصرف من كريديت مجاني محدود (مش بلا حدود)، "
-                      "والناتج المجاني عليه علامة مائية وللاستخدام الشخصي"),
-        "fallback": "video_slideshow محليًا لو المزود مش مفعّل أو الكريديت خلص",
+        "providers": status["providers"],
+        "cost_note": ("توليد حقيقي: Agnes مجاني حاليًا 720p بحد حوالي "
+                      "طلب كل دقيقة، ولو وقع يروح Magic Hour بكريديت "
+                      "مجاني محدود وعلامة مائية محتملة"),
+        "fallback": ("من غير مفتاح بالغ في الإعدادات > المفاتيح هيرفض "
+                     "برسالة صريحة، ومش هيعمل موشن جرافيك بداله"),
     }
 
 
@@ -88,23 +91,18 @@ def video_generate(kind: str = "cinematic", prompt: str = "",
                                      aspect_ratio, image, audio, video,
                                      target_language)
     try:
-        client = MagicHourClient()
-        created = client.create(
-            kind, prompt.strip(), capped, aspect_ratio,
+        done = generate_video(
+            kind, prompt.strip(), capped, aspect_ratio, target,
             image_path=paths.get("image"), audio_path=paths.get("audio"),
             video_path=paths.get("video"), target_language=target_language)
-        project_id = created.get("id")
-        if not project_id:
-            raise VideoProviderError("Magic Hour returned no project id")
-        done = client.wait_and_download(str(project_id), target)
     except VideoProviderError as exc:
         raise ToolError(str(exc)) from None
     return {
         "output": output, "kind": kind, "seconds": capped,
-        "provider": "magic_hour", "project_id": done["project_id"],
-        "credits_charged": created.get("credits_charged"),
-        "bytes": done["bytes"],
-        "note": "ناتج الخطة المجانية: علامة مائية محتملة واستخدام شخصي",
+        "provider": done["provider"], "model": done.get("model"),
+        "project_id": done["project_id"],
+        "credits_charged": done.get("credits_charged"),
+        "bytes": done["bytes"], "note": done["note"],
     }
 
 

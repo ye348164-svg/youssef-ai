@@ -45,12 +45,11 @@ def test_planner_builds_then_zips_and_routes_video_by_key(monkeypatch):
     assert steps[0].args["kind"] == "python-app"
     game = BasicPlanner().plan("اعمل لعبة star-game: اجمع النجوم واهرب")
     assert game[0].tool == "project_build" and game[0].args["kind"] == "game"
-    # No provider key: anime request becomes an honest local animated video.
+    # No provider key: anime refuses explicitly, no motion-graphics swap.
     monkeypatch.setattr("app.video_provider.provider_status",
                         lambda: {"configured": False})
     local = BasicPlanner().plan("اعمل فيديو أنمي عن بطل بيطير فوق المدينة")
-    assert local[0].tool == "video_create" and local[0].args["style"] == "anime"
-    assert "مفيش مفتاح" in local[0].description
+    assert local[0].action == "answer" and "Agnes" in local[0].description
     # With a key configured the same request uses the real generator.
     monkeypatch.setattr("app.video_provider.provider_status",
                         lambda: {"configured": True})
@@ -141,26 +140,14 @@ def test_chat_big_project_and_game_deliver_zip(client, monkeypatch):
     assert page.status_code == 200 and 'id="board"' in page.text
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg unavailable")
-def test_chat_video_local_fallback_is_real_mp4_with_captions(client, monkeypatch):
+def test_chat_anime_without_key_refuses_explicitly(client, monkeypatch):
     headers = guest_headers(client, monkeypatch)
     monkeypatch.setattr("app.video_provider.provider_status",
                         lambda: {"configured": False})
-    first = client.post("/api/chat", headers=headers, json={
-        "message": "اعمل فيديو أنمي 6 ثواني: بطل بيطير فوق المدينة؛ وبعدين بينقذ صديقه"})
-    body = first.json()
-    assert body["tool"] == "video_create", body
-    done = approve_until_done(client, headers, body)
-    assert done["task_status"] == "completed", done
-    assert ".mp4" in done["answer"] and ".srt" in done["answer"]
-    assert "محلي" in done["answer"]  # honest: not generated footage
-    import re
-    match = re.search(r"path=([\w\-.]+\.mp4)", done["answer"])
-    assert match, done["answer"]
-    download = client.get("/api/files/download", headers=headers,
-                          params={"path": match.group(1)})
-    assert download.status_code == 200
-    assert download.content[4:8] == b"ftyp" and len(download.content) > 20_000
+    body = client.post("/api/chat", headers=headers, json={
+        "message": "اعمل فيديو أنمي 10 ثواني: بطل بيطير فوق المدينة"}).json()
+    assert ".mp4" not in body["answer"], body
+    assert "Agnes" in body["answer"] and "الإعدادات" in body["answer"]
 
 
 def test_chat_open_app_unpaired_is_honest(client, monkeypatch):

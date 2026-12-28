@@ -1,15 +1,17 @@
-"""Optional Magic Hour video generation, configured only on the server.
+"""Real generated video (cinematic/anime), configured only on the server.
 
-Magic Hour is the best programmable free-start option found on 2026-12-27:
-a free account starts with signup credits and can claim a capped number of
-daily credits without a card, but it is not unlimited, free exports may be
-watermarked and personal/non-commercial, and its terms require an adult
-account holder.  See docs/video-services.md for the checked limits.
+Checked 2026-12-28.  Primary: Agnes AI ``agnes-video-2.5-flash`` — a real
+text-to-video model behind an OpenAI-Videos-compatible API, currently $0 per
+second as a limited-time promotion, no card, 720p, 4-12 second clips, about
+1 request/minute on free keys.  Fallback: Magic Hour — capped signup/daily
+credits without a card, 480p on free, watermarked, personal use.  Both
+providers' API terms require an adult (18+) account holder, so the key must
+come from an adult's account and be entered in Settings > Keys (never chat).
 
-The API key is read from the server environment only.  It is never returned,
-logged, or sent anywhere except Magic Hour's API host.  Without a key every
-entry point raises VideoProviderUnavailable so callers can say so plainly and
-fall back to the local slideshow instead of faking a generated video.
+Keys are never returned, logged, or sent anywhere except the provider's own
+API host.  Without any key every entry point raises
+VideoProviderUnavailable with an explicit Arabic message: motion graphics
+are never passed off as a real cinematic/anime generation.
 """
 
 from __future__ import annotations
@@ -21,6 +23,16 @@ from pathlib import Path
 import httpx
 
 DEFAULT_BASE_URL = "https://api.magichour.ai"
+AGNES_BASE_URL = "https://apihub.agnes-ai.com"
+AGNES_MODEL = "agnes-video-2.5-flash"
+
+NO_KEY_MESSAGE = (
+    "الفيديو الحقيقي (سينمائي/أنمي) مش مفعّل لسه: محتاج مفتاح مزود فيديو "
+    "من حساب بالغ (18+) يتحط في الإعدادات > المفاتيح، ومش في الشات. "
+    "الأفضل Agnes: مجاني حاليًا من غير كارت، 720p، لحد 12 ثانية، حوالي "
+    "طلب كل دقيقة. والاحتياطي Magic Hour بكريديت مجاني محدود. "
+    "من غير مفتاح مش هعمل موشن جرافيك وأسميه سينمائي؛ لو عايز فيديو "
+    "محلي متحرك بالنص قول «فيديو محلي» صراحة.")
 # Tests replace this with an httpx.MockTransport; production leaves it None.
 TRANSPORT: httpx.BaseTransport | None = None
 
@@ -30,10 +42,15 @@ VIDEO_KINDS = (
 )
 
 _PROMPT_PREFIX = {
-    "cinematic": "Photorealistic cinematic live-action scene, realistic actors, "
-                 "dramatic lighting, smooth camera movement: ",
-    "anime": "Japanese anime style, hand-drawn look, expressive characters, "
-             "vibrant colours, smooth animation: ",
+    "cinematic": "Photorealistic cinematic live-action film scene, real human "
+                 "actors with natural skin and realistic faces, detailed real "
+                 "location, dramatic practical lighting, shallow depth of "
+                 "field, smooth slow camera movement, no text, no watermark, "
+                 "not animation, not cartoon: ",
+    "anime": "True Japanese anime film scene, hand-drawn cel animation, "
+             "expressive anime characters with detailed eyes and hair, "
+             "painted backgrounds, vibrant colours, smooth fluid animation, "
+             "no text, no watermark, not photorealistic: ",
     "cartoon": "Colourful cartoon animation, friendly characters, clear shapes: ",
     "animation": "Animated scene with smooth motion: ",
     "explainer": "Clear educational explainer video, simple visuals, one idea "
@@ -46,27 +63,54 @@ _PROMPT_PREFIX = {
 class VideoProviderError(Exception):
     """A reportable provider failure; never contains the API key."""
 
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
 
 class VideoProviderUnavailable(VideoProviderError):
     """No key configured: generation is not enabled, said plainly."""
 
 
-def _api_key() -> str:
+def _key(name: str, env: str) -> str:
     try:
         from . import keys
-        return keys.get_key("magic_hour")
+        return keys.get_key(name)
     except Exception:
-        return os.getenv("MAGIC_HOUR_API_KEY", "").strip()
+        return os.getenv(env, "").strip()
+
+
+def _api_key() -> str:
+    return _key("magic_hour", "MAGIC_HOUR_API_KEY")
+
+
+def _agnes_key() -> str:
+    return _key("agnes", "AGNES_API_KEY")
 
 
 def provider_status() -> dict:
     """Honest status without exposing any secret."""
+    agnes, magic = bool(_agnes_key()), bool(_api_key())
     return {
-        "provider": "magic_hour",
-        "configured": bool(_api_key()),
-        "free_limits": ("300 signup credits + up to 7 daily claims of 100, "
-                        "no card; watermarked, personal use, 18+ account"),
-        "fallback": "video_slideshow (local ffmpeg, always available)",
+        "provider": "agnes" if agnes else "magic_hour" if magic else None,
+        "configured": agnes or magic,
+        "providers": {
+            "agnes": {
+                "configured": agnes, "model": AGNES_MODEL,
+                "free_limits": ("$0/second limited-time promotion, no card, "
+                                "720p, 4-12s clips, ~1 request/minute, "
+                                "18+ account holder")},
+            "magic_hour": {
+                "configured": magic,
+                "free_limits": ("300 signup credits + up to 7 daily claims "
+                                "of 100, no card, 480p free, watermarked, "
+                                "personal use, 18+ account")},
+        },
+        "free_limits": ("Agnes $0 promotion (720p, ~1/min) first, then "
+                        "Magic Hour capped free credits (480p, watermark)"),
+        "fallback": "explicit refusal without a key; local motion graphics "
+                    "only when the user asks for it by name",
+        "no_key_message": NO_KEY_MESSAGE,
         "kinds": list(VIDEO_KINDS),
     }
 
@@ -78,11 +122,7 @@ class MagicHourClient:
                  poll_seconds: float = 5.0, timeout_seconds: float = 600.0):
         self.api_key = (api_key if api_key is not None else _api_key()).strip()
         if not self.api_key:
-            raise VideoProviderUnavailable(
-                "video generation is not enabled: MAGIC_HOUR_API_KEY is not "
-                "set in the server environment (free account, no card, "
-                "adult account holder; see docs/video-services.md). "
-                "Use video_slideshow for a local video instead.")
+            raise VideoProviderUnavailable(NO_KEY_MESSAGE)
         self.base_url = (base_url or os.getenv(
             "MAGIC_HOUR_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.transport = transport if transport is not None else TRANSPORT
@@ -105,12 +145,13 @@ class MagicHourClient:
                 f"Magic Hour request failed ({type(exc).__name__})") from None
         if response.status_code == 402:
             raise VideoProviderError(
-                "Magic Hour credits are exhausted (402): the free credits "
-                "are capped, not unlimited. Wait for a daily claim or use "
-                "video_slideshow locally.")
+                "كريديت Magic Hour المجاني خلص (402): هو محدود مش بلا "
+                "حدود. استنى مطالبة يومية أو فعّل مفتاح Agnes المجاني.",
+                status=402)
         if response.status_code >= 400:
             raise VideoProviderError(
-                f"Magic Hour returned HTTP {response.status_code}")
+                f"Magic Hour returned HTTP {response.status_code}",
+                status=response.status_code)
         try:
             data = response.json()
         except ValueError:
@@ -233,3 +274,162 @@ class MagicHourClient:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(got.content)
         return {"project_id": project_id, "bytes": len(got.content)}
+
+
+# ------------------------------------------------------------------- Agnes
+# Real text-to-video at $0 during the promotion.  API per the official docs
+# (agnes-ai.com/en/docs/agnes-video-25-flash, checked 2026-12-28):
+#   POST {base}/v1/videos {model, prompt, mode:"text", seconds:"4"-"12",
+#                          size:"720P", aspect_ratio, n:1}
+#   GET  {base}/agnesapi?video_id=<id>&model_name=agnes-video-2.5-flash
+#        -> status completed|failed, top-level url of the MP4.
+class AgnesClient:
+    def __init__(self, api_key: str | None = None,
+                 base_url: str | None = None,
+                 transport: httpx.BaseTransport | None = None,
+                 poll_seconds: float = 3.0, timeout_seconds: float = 600.0):
+        self.api_key = (api_key if api_key is not None else _agnes_key()).strip()
+        if not self.api_key:
+            raise VideoProviderUnavailable(NO_KEY_MESSAGE)
+        self.base_url = (base_url or os.getenv(
+            "AGNES_BASE_URL", AGNES_BASE_URL)).rstrip("/")
+        self.transport = transport if transport is not None else TRANSPORT
+        self.poll_seconds = poll_seconds
+        self.timeout_seconds = timeout_seconds
+
+    def _request(self, method: str, path: str, **kwargs) -> dict:
+        try:
+            with httpx.Client(
+                    base_url=self.base_url, transport=self.transport,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    timeout=httpx.Timeout(60.0), trust_env=False,
+                    follow_redirects=False) as client:
+                response = client.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise VideoProviderError(
+                f"Agnes request failed ({type(exc).__name__})") from None
+        if response.status_code == 429:
+            raise VideoProviderError(
+                "Agnes وصل لحد الطلبات المجاني دلوقتي (حوالي طلب كل "
+                "دقيقة). استنى دقيقة وحاول تاني.", status=429)
+        if response.status_code in (401, 403):
+            raise VideoProviderError(
+                "مفتاح Agnes مش مقبول عند المزود. اتأكد إنه من حساب "
+                "بالغ واتنسخ كامل في الإعدادات > المفاتيح.",
+                status=response.status_code)
+        if response.status_code >= 400:
+            raise VideoProviderError(
+                f"Agnes returned HTTP {response.status_code}",
+                status=response.status_code)
+        try:
+            data = response.json()
+        except ValueError:
+            raise VideoProviderError("Agnes returned a non-JSON reply") from None
+        return data if isinstance(data, dict) else {"items": data}
+
+    def create(self, kind: str, prompt: str, seconds: int,
+               aspect_ratio: str) -> dict:
+        """Start one real generation job; returns {id/video_id}."""
+        if kind not in _PROMPT_PREFIX:
+            raise VideoProviderError(
+                f"Agnes text-to-video does not cover kind: {kind}")
+        body = {
+            "model": AGNES_MODEL,
+            "prompt": _PROMPT_PREFIX[kind] + prompt,
+            "mode": "text",
+            "seconds": str(max(4, min(int(seconds), 12))),
+            "size": "720P",
+            "aspect_ratio": "9:16" if kind == "social" else aspect_ratio,
+            "n": 1,
+        }
+        return self._request("POST", "/v1/videos", json=body)
+
+    def wait_and_download(self, video_id: str, output: Path) -> dict:
+        deadline = time.monotonic() + self.timeout_seconds
+        while True:
+            data = self._request(
+                "GET", "/agnesapi",
+                params={"video_id": video_id, "model_name": AGNES_MODEL})
+            status = str(data.get("status", "")).lower()
+            if status == "completed":
+                url = data.get("url") or (data.get("metadata") or {}).get("url")
+                if not url:
+                    raise VideoProviderError(
+                        "Agnes finished but returned no download URL")
+                break
+            if status in ("failed", "error", "canceled", "cancelled"):
+                raise VideoProviderError(
+                    "Agnes فشل في توليد الفيديو ده. جرّب وصف أبسط أو "
+                    "حاول تاني بعد دقيقة.")
+            if time.monotonic() > deadline:
+                raise VideoProviderError(
+                    "Agnes job did not finish in time; check the video "
+                    f"{video_id} later instead of resubmitting")
+            time.sleep(self.poll_seconds)
+        return _download(url, output, video_id)
+
+
+def _download(url: str, output: Path, project_id: str) -> dict:
+    if not str(url).startswith("https://"):
+        raise VideoProviderError("provider returned a non-HTTPS download URL")
+    try:
+        with httpx.Client(transport=TRANSPORT, trust_env=False,
+                          timeout=httpx.Timeout(120.0),
+                          follow_redirects=True) as client:
+            got = client.get(url)
+    except httpx.HTTPError as exc:
+        raise VideoProviderError(
+            f"downloading the video failed ({type(exc).__name__})") from None
+    if got.status_code >= 300 or not got.content:
+        raise VideoProviderError("downloading the video failed")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(got.content)
+    return {"project_id": project_id, "bytes": len(got.content)}
+
+
+def generate_video(kind: str, prompt: str, seconds: int, aspect_ratio: str,
+                   output: Path, image_path: Path | None = None,
+                   audio_path: Path | None = None,
+                   video_path: Path | None = None,
+                   target_language: str = "") -> dict:
+    """Generate one real video: Agnes first, Magic Hour as fallback.
+
+    Text kinds go to Agnes when its key exists (720p, $0 promotion); a
+    rate-limit/credit/server refusal before the job exists falls back to
+    Magic Hour when that key exists.  Avatar/translate/image kinds are
+    Magic Hour only.  No key at all raises the explicit Arabic refusal.
+    """
+    agnes_error = None
+    if kind in _PROMPT_PREFIX and _agnes_key():
+        client = AgnesClient()
+        try:
+            created = client.create(kind, prompt, seconds, aspect_ratio)
+        except VideoProviderError as exc:
+            agnes_error = exc
+            if not _api_key() or exc.status not in (402, 429, 500, 502, 503):
+                raise
+        else:
+            video_id = created.get("video_id") or created.get("id")
+            if not video_id:
+                raise VideoProviderError("Agnes returned no video_id")
+            done = client.wait_and_download(str(video_id), output)
+            return {"provider": "agnes", "model": AGNES_MODEL,
+                    "project_id": done["project_id"], "bytes": done["bytes"],
+                    "credits_charged": 0,
+                    "note": "فيديو حقيقي مولّد بـAgnes ‏720p (مجاني حاليًا "
+                            "بحدود، حوالي طلب كل دقيقة)"}
+    if not _api_key():
+        raise agnes_error or VideoProviderUnavailable(NO_KEY_MESSAGE)
+    client = MagicHourClient()
+    created = client.create(
+        kind, prompt, seconds, aspect_ratio, image_path=image_path,
+        audio_path=audio_path, video_path=video_path,
+        target_language=target_language)
+    project_id = created.get("id")
+    if not project_id:
+        raise VideoProviderError("Magic Hour returned no project id")
+    done = client.wait_and_download(str(project_id), output)
+    return {"provider": "magic_hour", "project_id": done["project_id"],
+            "bytes": done["bytes"],
+            "credits_charged": created.get("credits_charged"),
+            "note": "ناتج الخطة المجانية: علامة مائية محتملة واستخدام شخصي"}

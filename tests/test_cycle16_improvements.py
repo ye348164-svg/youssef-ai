@@ -38,7 +38,7 @@ def test_keys_card_all_fields_encrypted_and_isolated(client, monkeypatch):
     assert client.get("/api/settings/keys-card").status_code == 401
     fields = client.get("/api/settings/keys-card", headers=ah).json()["fields"]
     names = [f["provider"] for f in fields]
-    assert names == ["groq", "openrouter", "gemini", "magic_hour",
+    assert names == ["groq", "openrouter", "gemini", "agnes", "magic_hour",
                      "supabase_url", "supabase_publishable", "supabase_secret"]
     for name in names:
         value = "https://example.supabase.co" if name == "supabase_url" else FAKE
@@ -85,7 +85,7 @@ def test_android_and_web_have_password_key_card():
             "MainActivity.java").read_text(encoding="utf-8")
     assert "/api/settings/keys-card" in java
     assert "TYPE_TEXT_VARIATION_PASSWORD" in java
-    for name in ("groq", "openrouter", "gemini", "magic_hour",
+    for name in ("groq", "openrouter", "gemini", "agnes", "magic_hour",
                  "supabase_url", "supabase_publishable", "supabase_secret"):
         assert name in java
     assert "استنى شوية" in java

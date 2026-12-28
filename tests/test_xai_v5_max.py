@@ -15,7 +15,7 @@ def test_planner_android_app_and_video_create():
     p=BasicPlanner()
     steps=p.plan("اعملي تطبيق أندرويد للمهام")
     assert any(s.tool=="project_build" and s.args.get("kind")=="android-app" for s in steps)
-    steps=p.plan("اعملي فيديو أنمي 6 ثواني عن مدينة")
+    steps=p.plan("اعملي فيديو أنمي محلي 6 ثواني عن مدينة")
     assert any(s.tool in ("video_create","video_generate") for s in steps)
 
 def test_speech_egyptian_clean():
