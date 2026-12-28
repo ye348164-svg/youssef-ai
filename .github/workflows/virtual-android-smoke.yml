@@ -1,0 +1,38 @@
+name: Virtual Android smoke test (temporary CI)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-emulator-smoke:
+    name: Boot Android Emulator and capture evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out X AI
+        uses: actions/checkout@v4
+
+      - name: Start temporary Google Play Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -noaudio
+            -no-boot-anim -camera-back none
+          script: bash scripts/virtual_android_ci_smoke.sh
+
+      - name: Upload emulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x-ai-virtual-android-smoke-evidence
+          path: artifacts/virtual-android-smoke/
+          if-no-files-found: warn
+          retention-days: 7
