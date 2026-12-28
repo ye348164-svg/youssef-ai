@@ -64,4 +64,4 @@ def test_android_settings_has_groq_key_field():
     assert "مفتاح Groq (اختياري)" in java
     assert "/api/settings/groq-key" in java
     assert "TYPE_TEXT_VARIATION_PASSWORD" in java
-    assert "الحالة: محفوظ" in java
+    assert "محفوظ ✓" in java

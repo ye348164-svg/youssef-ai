@@ -3,6 +3,12 @@
 It maps a goal written in Arabic or English to an ordered list of steps using
 keyword rules. It never calls a model and never touches the network, so a plan
 is reproducible and testable. An LLM-backed planner is not implemented yet.
+
+A compound request («ابحث عن كذا وبعدين فكرني بكذا واعمل جدول…») is split
+into its clauses first and each clause is planned on its own, so every part
+becomes its own step in the order the user wrote it instead of the first
+matching rule swallowing the whole request. Approval tiers are untouched:
+splitting only produces more steps, each still gated exactly as before.
 """
 
 import re
@@ -58,6 +64,87 @@ PHONE_WORDS = ("افتح تيك توك", "افتح واتساب", "افتح يو
                "open tiktok", "open whatsapp", "open youtube")
 DEVICE_WORDS = ("عندك تليفون", "عندك كمبيوتر", "الأجهزة المتاحة", "الاجهزة المتاحة",
                 "device status", "what devices")
+
+# Compound requests: a new clause starts at an explicit sequence marker
+# («وبعدين», "and then", «؛») or at «و»/","/"and" followed by a strong tool
+# verb phrase. Generic verbs («واعمل صفحة») are deliberately not clause
+# starters on their own — inside a project/video spec they are content, not
+# a second request — so only phrases that name a tool start a clause.
+_CLAUSE_VERBS = (
+    "افتحلي", "افتح", "شغللي", "شغّل الاختبارات", "شغل الاختبارات",
+    "ابحث على النت", "ابحث في النت", "دور على النت", "ابحثلي", "دورلي",
+    "ابحث عن", "دور على", "ابحث", "دور في الكود", "ابحث في الكود",
+    "دور في الذاكرة", "ابحث في الذاكرة",
+    "فكرني", "ذكّرني", "ذكرني", "اعمل تذكير", "اعرض مهامي", "اعرض المهام",
+    "اعمل جدول", "لخص الجدول", "حلل الجدول",
+    "اعمل بوستر", "اعملي بوستر", "اعمل صورة", "اعملي صورة",
+    "اعمل فيديو", "اعملي فيديو", "أنشئ فيديو", "انشئ فيديو",
+    "اعمل مشروع", "اعملي مشروع", "أنشئ مشروع", "انشئ مشروع",
+    "اعمل لعبة", "اعملي لعبة", "أنشئ لعبة", "انشئ لعبة",
+    "اعمل تطبيق", "اعملي تطبيق", "أنشئ تطبيق", "انشئ تطبيق",
+    "ابني تطبيق", "ابني لعبة", "ابني مشروع", "برمج تطبيق", "برمج لعبة",
+    "اكتب كود", "اكتب في", "اقرا ملف", "اقرأ ملف", "اعرض الملفات",
+    "اعرض ملفات", "احسبلي", "احسب", "اختبر المشروع", "تحقق من المشروع",
+    "افحص المشروع", "افحص الملف", "اضغط المشروع", "اضغط",
+    "افتكر", "احفظ في الذاكرة", "اعمل رسم بياني", "رسم بياني",
+    "open", "search the web", "web search", "search", "google",
+    "remind me", "make a table", "create csv", "summarize csv",
+    "make a poster", "make an image", "make a video", "create a video",
+    "make a game", "create a game", "make an app", "create an app",
+    "build a game", "build an app", "build a project", "create project",
+    "write to", "write in", "read file", "open file", "list files",
+    "calculate", "run tests", "run the tests", "verify project",
+    "check the project", "search code", "remember this", "save to memory",
+    "my reminders", "my tasks", "zip",
+)
+_CLAUSE_VERB_RE = "(?:" + "|".join(
+    re.escape(verb) for verb in sorted(_CLAUSE_VERBS, key=len, reverse=True)
+) + r")(?=[\s:،,؛;]|$)"
+# A boundary is consumed; the clause verb itself is kept (lookahead).
+_CLAUSE_BOUNDARY_RE = re.compile(
+    r"(?:\s*[;؛]\s*)"
+    r"|(?:\s+(?:وبعدين|وبعد كده|وبعد ذلك|بعدين|بعد كده|بعد ذلك|بعدها|ثم)\s+)"
+    r"|(?:\s+(?:and\s+then|then)\s+(?=" + _CLAUSE_VERB_RE + r"))"
+    r"|(?:\s*[،,]\s*(?:و|and\s+)?(?=" + _CLAUSE_VERB_RE + r"))"
+    r"|(?:\s+و(?=" + _CLAUSE_VERB_RE + r"))"
+    r"|(?:\s+and\s+(?=" + _CLAUSE_VERB_RE + r"))"
+    r"|(?:\n\s*(?=" + _CLAUSE_VERB_RE + r"))",
+    re.I,
+)
+
+
+def _inside_quotes(text: str, position: int) -> bool:
+    """True when position sits inside «…», “…” or \"…\" (content, not a clause)."""
+    head = text[:position]
+    if head.count("«") > head.count("»"):
+        return True
+    if head.count("“") > head.count("”"):
+        return True
+    return head.count('"') % 2 == 1
+
+
+def split_compound(goal: str) -> list[str]:
+    """Split a compound request into ordered clauses; one clause if simple.
+
+    Quoted content is never split. A boundary only counts when both sides
+    carry real text, so a leading/trailing conjunction changes nothing.
+    """
+    text = (goal or "").strip()
+    if not text:
+        return []
+    clauses: list[str] = []
+    start = 0
+    for match in _CLAUSE_BOUNDARY_RE.finditer(text):
+        if match.start() <= start or _inside_quotes(text, match.start()):
+            continue
+        clause = text[start:match.start()].strip(" ،,؛;")
+        rest = text[match.end():].strip()
+        if len(clause) < 2 or len(rest) < 2:
+            continue
+        clauses.append(clause)
+        start = match.end()
+    clauses.append(text[start:].strip(" ،,؛;"))
+    return [clause for clause in clauses if clause]
 
 # Opening an app on the paired phone is a direct command, not a question for
 # the model. People write it many ways («افتح التيكتوك», «افتح تيكتوك»,
@@ -118,7 +205,8 @@ _APP_ALIASES = {
 }
 # «افتح الملف/الرابط/المحادثة» is not a phone command.
 _NOT_APPS = {"ملف", "رابط", "لينك", "محادثه", "شات", "كتاب", "صفحه", "موقع",
-             "باب", "نافذه", "file", "link", "chat"}
+             "باب", "نافذه", "اختبارات", "الاختبارات",
+             "file", "link", "chat", "tests", "test"}
 _OPEN_VERB_RE = re.compile(
     r"^(?:لو سمحت\s+|من فضلك\s+|please\s+)?"
     r"(?:(?:ممكن|تقدر|عايزك|عاوزك|ياريت)\s+(?:تفتح|تشغل|تفتحلي|تشغللي)\s+"
@@ -205,10 +293,64 @@ class BasicPlanner:
         return rest or None
 
     def plan(self, goal: str, max_steps: int = 8) -> list[PlanStep]:
+        """Plan a goal; a compound goal becomes ordered steps, one per part."""
+        text = (goal or "").strip()
+        if not text:
+            raise ValueError("goal is empty")
+        clauses = split_compound(text)
+        if len(clauses) <= 1:
+            return self._plan_one(text, max_steps=max_steps)
+        steps: list[PlanStep] = []
+        for clause in clauses:
+            part = self._plan_one(clause, max_steps=50)
+            # Each part ends with its own final-answer step; the compound
+            # plan keeps exactly one, at the very end.
+            if part and part[-1].action == "answer" and \
+                    part[-1].description.startswith("خلصت كل الخطوات"):
+                part = part[:-1]
+            for step in part:
+                # A clause with no matching tool is chatter between real
+                # parts; a clause missing its content is kept, because the
+                # user still has to supply it.
+                if step.action == "answer" and \
+                        step.description.startswith("مفيش أداة مناسبة"):
+                    continue
+                if step.action == "answer" and \
+                        step.description.startswith("النص المطلوب حفظه ناقص") and \
+                        any(s.action == "tool" for s in steps):
+                    # «ابحث عن كذا وبعدين افتكر النتيجة»: save the previous
+                    # step's output instead of asking for the text again.
+                    step = PlanStep(
+                        index=0, action="tool", tool="memory_save",
+                        args={"content": "{{prev}}"},
+                        description="احفظ نتيجة الخطوة اللي فاتت في الذاكرة "
+                                    "طويلة المدى (محتاج موافقة)")
+                # Scaffold already packages a ZIP; an explicit «واضغطه»
+                # clause for the same folder must not run twice in a row.
+                if steps and step.action == "tool" and \
+                        steps[-1].tool == step.tool and \
+                        steps[-1].args == step.args:
+                    continue
+                steps.append(step)
+        if not any(step.action == "tool" for step in steps):
+            return self._plan_one(text, max_steps=max_steps)
+        steps.append(PlanStep(
+            index=0, action="answer",
+            description="خلصت كل الخطوات. النتيجة النهائية: {{prev}}"))
+        limit = max(1, max_steps)
+        if len(steps) > limit:
+            # Keep the final answer: a truncated plan still reports back.
+            steps = steps[:limit - 1] + steps[-1:] if limit > 1 else steps[-1:]
+        for position, step in enumerate(steps, start=1):
+            step.index = position
+        return steps
+
+    def _plan_one(self, goal: str, max_steps: int = 8) -> list[PlanStep]:
         text = (goal or "").strip()
         if not text:
             raise ValueError("goal is empty")
         lowered = text.lower()
+        intent = QUOTED_RE.sub(" ", lowered)
         steps: list[PlanStep] = []
 
         # A URL is a fetch, and it must be lifted out before the file rules
@@ -229,8 +371,12 @@ class BasicPlanner:
             text = (text[: url_match.start()] + " " + text[url_match.end():]).strip()
             lowered = text.lower()
 
+        # Quoted text is content («اكتب في note.txt: "ابحث عن كذا"»), never a
+        # command: intent matching runs on the text outside the quotes.
+        intent = QUOTED_RE.sub(" ", lowered)
+
         # Memory: recall runs at once; saving waits for approval on the text.
-        if any(word in lowered for word in MEMORY_SEARCH_WORDS):
+        if any(word in intent for word in MEMORY_SEARCH_WORDS):
             query = self._quoted(text) or self._after_colon(text) or text
             steps.append(
                 PlanStep(
@@ -241,7 +387,7 @@ class BasicPlanner:
                     description="ابحث في الذاكرة طويلة المدى",
                 )
             )
-        elif any(word in lowered for word in MEMORY_SAVE_WORDS):
+        elif any(word in intent for word in MEMORY_SAVE_WORDS):
             content = self._quoted(text) or self._after_colon(text)
             if content is None and steps:
                 content = "{{prev}}"
@@ -269,43 +415,49 @@ class BasicPlanner:
 
         # Opening an app on the paired phone wins over every other rule:
         # it is a direct command for the phone tool, never a model question.
-        phone_app = None if url else parse_open_app_command(text)
+        phone_app = None if url else (
+            parse_open_app_command(QUOTED_RE.sub(" ", text))
+            or (parse_open_app_command(text)
+                if not any(word in intent for word in WRITE_WORDS + MEMORY_SAVE_WORDS)
+                else None))
         if phone_app:
             steps.append(PlanStep(index=0, action="tool", tool="phone_command",
                                   args={"action": "open", "app": phone_app},
                                   description=f"افتح {phone_app} على تليفونك المقترن"))
         # Practical chat tools: search, reminders, tables, posters, phone.
-        elif not url and any(word in lowered for word in WEB_SEARCH_WORDS):
+        elif not url and any(word in intent for word in WEB_SEARCH_WORDS):
             query = self._after_colon(text) or self._quoted(text) or text
             for word in WEB_SEARCH_WORDS:
                 query = query.replace(word, " ")
-            query = " ".join(query.split()).strip(" :؟?") or text
+            query = " ".join(query.split()).strip(" :؟?")
+            query = re.sub(r"^(?:for|about)\s+", "", query, flags=re.I) or text
             steps.append(PlanStep(index=0, action="tool", tool="web_search",
                                   args={"query": query, "limit": 5},
                                   description="ابحث على النت المفتوح"))
-        elif any(word in lowered for word in REMINDER_LIST_WORDS):
+        elif any(word in intent for word in REMINDER_LIST_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="reminder_list",
                                   args={}, description="اعرض المهام والتذكيرات"))
-        elif any(word in lowered for word in REMINDER_WORDS):
+        elif any(word in intent for word in REMINDER_WORDS):
             title = self._after_colon(text) or text
             for word in REMINDER_WORDS:
                 title = title.replace(word, " ")
-            title = " ".join(title.split()).strip(" :") or text
+            title = " ".join(title.split()).strip(" :")
+            title = re.sub(r"^to\s+", "", title, flags=re.I) or text
             steps.append(PlanStep(index=0, action="tool", tool="reminder_create",
                                   args={"title": title, "due": ""},
                                   description="احفظ التذكير (محتاج موافقة)"))
-        elif any(word in lowered for word in CSV_SUMMARY_WORDS):
+        elif any(word in intent for word in CSV_SUMMARY_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="csv_summary",
                                   args={"path": self._filename(text) or "table.csv"},
                                   description="لخص جدول CSV"))
-        elif any(word in lowered for word in CSV_WORDS):
+        elif any(word in intent for word in CSV_WORDS):
             import time as _time
             data = self._after_colon(text) or "الاسم,القيمة\nمثال,1"
             steps.append(PlanStep(index=0, action="tool", tool="csv_create",
                                   args={"path": self._filename(text) if (self._filename(text) or "").endswith(".csv") else f"table-{int(_time.time()) % 100000}.csv",
                                         "data": data},
                                   description="اعمل جدول CSV (محتاج موافقة)"))
-        elif any(word in lowered for word in POSTER_WORDS):
+        elif any(word in intent for word in POSTER_WORDS):
             import time as _time
             title = self._after_colon(text) or self._quoted(text) or "X AI"
             steps.append(PlanStep(index=0, action="tool", tool="image_poster",
@@ -316,13 +468,13 @@ class BasicPlanner:
         # Development and media: scaffold, tests, code search, media, charts.
         # These run before the generic file rules, whose keywords they share.
         dev_handled = bool(steps and steps[-1].tool in ("web_search","reminder_list","reminder_create","csv_summary","csv_create","image_poster","phone_command"))
-        if not dev_handled and any(word in lowered for word in VERIFY_WORDS):
+        if not dev_handled and any(word in intent for word in VERIFY_WORDS):
             match = re.search(r"(?:مشروع|project)\s+([A-Za-z0-9][A-Za-z0-9_/-]*)", text)
             steps.append(PlanStep(index=0, action="tool", tool="project_verify",
                                   args={"path": match.group(1) if match else ""},
                                   description="اختبر المشروع فعليًا (محتاج موافقة)"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in ZIP_WORDS) \
+        elif not dev_handled and any(word in intent for word in ZIP_WORDS) \
                 and not any(word in lowered for word in SCAFFOLD_WORDS):
             match = re.search(r"([A-Za-z0-9][A-Za-z0-9_-]*)", text.split("zip")[0]
                               if "zip" in lowered else text)
@@ -331,7 +483,7 @@ class BasicPlanner:
                                   args={"path": folder, "output": ""},
                                   description=f"اضغط {folder} في ZIP للتنزيل (محتاج موافقة)"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in SCAFFOLD_WORDS):
+        elif not dev_handled and any(word in intent for word in SCAFFOLD_WORDS):
             # Creation agent: plan -> write multi-file -> test -> fix -> ZIP.
             # Two approval-gated steps so the user sees the build plan first
             # and the packaging second; nothing is a one-file stub any more.
@@ -364,14 +516,14 @@ class BasicPlanner:
                 description=f"اضغط {name} في ZIP للتسليم من الشات (محتاج موافقة)"))
             dev_handled = True
 
-        elif not dev_handled and any(word in lowered for word in DEVICE_WORDS):
+        elif not dev_handled and any(word in intent for word in DEVICE_WORDS):
             need = ("phone" if "تليفون" in lowered or "phone" in lowered
                     else "computer" if "كمبيوتر" in lowered or "computer" in lowered else "")
             steps.append(PlanStep(index=0, action="tool", tool="device_status",
                                   args={"need": need},
                                   description="افحص البيئة والأجهزة المتاحة فعليًا"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in VIDEO_WORDS):
+        elif not dev_handled and any(word in intent for word in VIDEO_WORDS):
             kind = ("anime" if any(w in lowered for w in ("أنمي", "انمي", "anime"))
                     else "cinematic" if any(w in lowered for w in ("سينمائي", "سينماي", "واقعي", "cinematic"))
                     else "cartoon" if any(w in lowered for w in ("كرتون", "cartoon"))
@@ -424,12 +576,12 @@ class BasicPlanner:
                                             "aspect_ratio": aspect},
                                       description=f"اعمل فيديو MP4 {note} (محتاج موافقة)"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in TEST_WORDS):
+        elif not dev_handled and any(word in intent for word in TEST_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="code_test",
                                   args={"path": "", "framework": "pytest"},
                                   description="شغّل اختبارات المشروع (محتاج موافقة)"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in CODE_SEARCH_WORDS):
+        elif not dev_handled and any(word in intent for word in CODE_SEARCH_WORDS):
             query = self._quoted(text) or self._after_colon(text)
             if query:
                 steps.append(PlanStep(index=0, action="tool", tool="code_search",
@@ -439,7 +591,7 @@ class BasicPlanner:
                 steps.append(PlanStep(index=0, action="answer",
                                       description="نص البحث ناقص: مثال: دور في الكود: def main"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in CHART_WORDS):
+        elif not dev_handled and any(word in intent for word in CHART_WORDS):
             data = self._after_colon(text)
             chart_path = self._filename(text) or "chart.svg"
             if not chart_path.endswith(".svg"):
@@ -452,7 +604,7 @@ class BasicPlanner:
                 steps.append(PlanStep(index=0, action="answer",
                                       description="بيانات الرسم ناقصة: مثال: اعمل رسم بياني chart.svg: أ:3,ب:5"))
             dev_handled = True
-        elif not dev_handled and any(word in lowered for word in MEDIA_WORDS):
+        elif not dev_handled and any(word in intent for word in MEDIA_WORDS):
             media_file = self._filename(text)
             if media_file:
                 steps.append(PlanStep(index=0, action="tool", tool="media_info",
@@ -463,7 +615,7 @@ class BasicPlanner:
 
         filename = self._filename(text)
 
-        if not dev_handled and any(word in lowered for word in LIST_WORDS):
+        if not dev_handled and any(word in intent for word in LIST_WORDS):
             steps.append(
                 PlanStep(
                     index=0,
@@ -474,7 +626,7 @@ class BasicPlanner:
                 )
             )
 
-        if not dev_handled and filename and any(word in lowered for word in READ_WORDS):
+        if not dev_handled and filename and any(word in intent for word in READ_WORDS):
             steps.append(
                 PlanStep(
                     index=0,
@@ -485,7 +637,7 @@ class BasicPlanner:
                 )
             )
 
-        if not dev_handled and filename and any(word in lowered for word in WRITE_WORDS):
+        if not dev_handled and filename and any(word in intent for word in WRITE_WORDS):
             # The content comes from the request itself: quoted, then after a
             # colon, then after the file name. A plan with no content never
             # becomes a write step, because an empty write changes the file.
@@ -516,7 +668,7 @@ class BasicPlanner:
                 )
 
         expression = self._expression(text)
-        wants_calc = any(word in lowered for word in CALC_WORDS)
+        wants_calc = any(word in intent for word in CALC_WORDS)
         if expression and (wants_calc or not steps):
             steps.insert(
                 0,

@@ -63,7 +63,7 @@ def test_voice_unconfigured_is_honest(client, monkeypatch):
     monkeypatch.setattr(voice, "_edge_enabled", lambda: True)
     monkeypatch.setattr(
         voice, "_edge_synthesize",
-        lambda text, name, rate, pitch: b"\xff\xf3egyptian-mp3")
+        lambda text, name, rate, pitch, volume="+0%": b"\xff\xf3egyptian-mp3")
     status = client.get("/api/voice/status").json()
     assert status["tts"]["available"] is True
     assert status["tts"]["requires_key"] is False
@@ -114,7 +114,7 @@ def test_voice_with_test_provider(client, monkeypatch):
     # Egyptian edge-tts path is down.
     monkeypatch.setattr(voice, "_edge_enabled", lambda: True)
 
-    def dead_edge(text, name, rate, pitch):
+    def dead_edge(text, name, rate, pitch, volume="+0%"):
         raise RuntimeError("edge down")
 
     monkeypatch.setattr(voice, "_edge_synthesize", dead_edge)

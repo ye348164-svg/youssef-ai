@@ -20,9 +20,9 @@ def test_android_visible_identity_is_x_ai_with_small_ye_owner_mark():
     main = _read(JAVA / "MainActivity.java")
     assert 'android:label="X AI"' in manifest
     assert 'android:label="X AI تحكم بإذنك"' in manifest
-    assert 'text("X AI", 36' in main
-    assert "YE · علامة صاحب المشروع" in main
-    assert "مساعدك الشخصي · YE" in main
+    assert 'text("X AI", 48' in main
+    assert "YE علامة صاحب المشروع" in main
+    assert "X AI 3.0 · YE" in main
     assert "اسأل X AI…" in main
     assert "X AI لايف" in main
     # No old visible name left in the app sources (the TTS cleanup that
@@ -61,7 +61,7 @@ def test_wake_word_new_phrase_and_legacy_phrase_both_work():
 def test_android_clean_design_system():
     main = _read(JAVA / "MainActivity.java")
     for needle in ("primaryButton", "secondaryButton", "addSuggestionChips",
-                   "composerBg.setCornerRadius(dp(28))",
+                   "dp(32), dp(1), BORDER",
                    "setStatusBarColor(BG)"):
         assert needle in main
     assert "greenButton" not in main
