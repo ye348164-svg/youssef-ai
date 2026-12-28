@@ -5,7 +5,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core nodejs xvfb \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core nodejs xvfb chromium xdotool \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv/youssef-ai
@@ -43,8 +43,10 @@ ENV AUTH_MODE=public \
     OLLAMA_ENABLED=0 \
     VIRTUAL_TERMINAL_ENABLED=1 \
     VIRTUAL_X11_ENABLED=1 \
+    VIRTUAL_BROWSER_ENABLED=1 \
     YOUSSEF_RUNTIME=server
-# VIRTUAL_TERMINAL/X11 are still owner-or-local gated in code: a regular
+# Chromium+xdotool give the owner a real GUI browser in Xvfb.
+# VIRTUAL_TERMINAL/X11/BROWSER are still owner-or-local gated: a regular
 # public account gets the software framebuffer/browser state, never a
 # shell. VIRTUAL_ANDROID_ENABLED stays unset: no KVM/SDK on free tiers,
 # the probe reports that honestly instead of faking an Android phone.

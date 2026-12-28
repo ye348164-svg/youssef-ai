@@ -135,8 +135,19 @@ def analyze_observation(labels=None, elements=None, screen=None,
             "target label not observed; capture a fresh screen "
             "observation instead of guessing a tap.")
 
+    confidence = ("high" if scores.get(state, 0) >= 2 else
+                  "medium" if scores.get(state, 0) == 1 else "low")
+    next_human_ar = {
+        "stop": "وقف هنا: الشاشة دي ما ينفعش معاها أتمتة؛ العب/قرر بنفسك.",
+        "tap_target_after_confirmation":
+            "لو متأكد إن ده زرار Division، أكد الدوسة بنفسك مرة واحدة.",
+        "verify": "راجع مرحلة Division ونقطك، وابدأ الماتش بنفسك لما تجهز.",
+        "observe_again": "خد ملاحظة شاشة أوضح؛ مفيش دوسة بالتخمين.",
+    }[action]
     return {
         "screen_state": state,
+        "confidence": confidence,
+        "next_human_step_ar": next_human_ar,
         "state_scores": scores,
         "elements": els,
         "target": ({"label": target_el["label"],
@@ -299,9 +310,18 @@ def study(observation: dict) -> dict:
         "unknown": ["Supply a clearer screenshot/labels; no advice is "
                     "invented from an unread screen."],
     }.get(state, [])
+    advice_ar = {
+        "home": ["راجع حالة اللعيبة والأسهم قبل Division."],
+        "division": ["شوف فاضلك كام نقطة على الصعود، العب وانت مركز، ووقف بعد خسارتين ورا بعض."],
+        "match_lobby": ["الماتش بيبدأ: ايدك انت على التحكم."],
+        "in_match": ["مفيش أتمتة جوه الماتش؛ راجع بعد الماتش وبدل المجهدين حوالين الدقيقة 60-70."],
+        "shop": ["ما تصرفش عشان تلحق Division."],
+        "unknown": ["ابعت ملاحظة أوضح؛ مش هنخترع نصيحة."],
+    }.get(state, [])
     return {
         "screen_state": state,
         "advice_for_human": advice,
+        "advice_for_human_ar": advice_ar,
         "training_plan": [
             "Practice vs AI / training mode for passing patterns and "
             "finishing (manual play, no automation).",

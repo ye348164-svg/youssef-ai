@@ -360,17 +360,33 @@ public class ControlService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) throw new IllegalStateException("الشاشة مش ظاهرة");
         JSONArray labels = new JSONArray();
-        collectLabels(root, labels, new int[]{0}, 0);
+        collectLabels(root, labels, new int[]{0}, 0,
+                new LinkedHashSet<>());
         JSONObject out = new JSONObject();
         out.put("package", root.getPackageName() == null ? ""
                 : root.getPackageName().toString());
+        android.util.DisplayMetrics metrics =
+                getResources().getDisplayMetrics();
+        out.put("screen", new JSONObject()
+                .put("width", metrics.widthPixels)
+                .put("height", metrics.heightPixels));
+        out.put("observed_at_ms", System.currentTimeMillis());
+        // Never truncate mid-JSON (the old code cut the string at
+        // 3500 chars and produced unparseable output): drop whole
+        // trailing labels until it fits, and say so.
+        boolean truncated = false;
         out.put("labels", labels);
-        String value = out.toString();
-        return value.length() > 3500 ? value.substring(0, 3500) : value;
+        while (out.toString().length() > 3500 && labels.length() > 0) {
+            labels.remove(labels.length() - 1);
+            truncated = true;
+        }
+        out.put("truncated", truncated);
+        return out.toString();
     }
 
     private void collectLabels(AccessibilityNodeInfo node,
-                               JSONArray labels, int[] visited, int depth) {
+                               JSONArray labels, int[] visited, int depth,
+                               Set<String> seenLabels) {
         if (++visited[0] > 1500 || depth > 48 || labels.length() >= 120) return;
         if (node.isVisibleToUser()) {
             CharSequence text = node.getText();
@@ -381,18 +397,27 @@ public class ControlService extends AccessibilityService {
             if (!label.isEmpty() && label.length() <= 120) {
                 android.graphics.Rect bounds = new android.graphics.Rect();
                 node.getBoundsInScreen(bounds);
-                try {
-                    labels.put(new JSONObject().put("label", label)
-                            .put("clickable", node.isClickable())
-                            .put("bounds", new JSONArray()
-                                    .put(bounds.left).put(bounds.top)
-                                    .put(bounds.right).put(bounds.bottom)));
-                } catch (Exception ignored) {}
+                // Dedupe identical label+bounds (lists repeat headers);
+                // keep same label at different places (ambiguity info).
+                String key = label + "@" + bounds.left + "," + bounds.top
+                        + "," + bounds.right + "," + bounds.bottom;
+                if (seenLabels.add(key)) {
+                    try {
+                        labels.put(new JSONObject().put("label", label)
+                                .put("clickable", node.isClickable())
+                                .put("enabled", node.isEnabled())
+                                .put("scrollable", node.isScrollable())
+                                .put("editable", node.isEditable())
+                                .put("bounds", new JSONArray()
+                                        .put(bounds.left).put(bounds.top)
+                                        .put(bounds.right).put(bounds.bottom)));
+                    } catch (Exception ignored) {}
+                }
             }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) collectLabels(child, labels, visited, depth + 1);
+            if (child != null) collectLabels(child, labels, visited, depth + 1, seenLabels);
         }
     }
 
@@ -451,12 +476,20 @@ public class ControlService extends AccessibilityService {
         // Exact visible match first: findAccessibilityNodeInfosByText
         // also returns substring hits, and tapping the wrong contact
         // ("محمد" vs "محمد علي") is the failure that matters here.
+        java.util.List<AccessibilityNodeInfo> exact =
+                new java.util.ArrayList<>();
         for (AccessibilityNodeInfo node : nodes) {
             CharSequence label = node.getText();
             if (label != null && wanted.equalsIgnoreCase(
-                    label.toString().trim()) && node.isVisibleToUser()
-                    && click(node)) return true;
+                    label.toString().trim()) && node.isVisibleToUser()) {
+                exact.add(node);
+            }
         }
+        // Ambiguous exact matches (two "محمد" rows): tapping either
+        // could hit the wrong target, so refuse and let the owner
+        // disambiguate instead of guessing.
+        if (exact.size() > 1) return false;
+        if (exact.size() == 1 && click(exact.get(0))) return true;
         for (AccessibilityNodeInfo node : nodes) {
             if (node.isVisibleToUser() && click(node)) return true;
         }

@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.5", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.6", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.5", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.6", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.5", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.6", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -2949,7 +2949,8 @@ def virtual_runtime_start(body: RuntimeStartInput, request: Request):
     owner = _owner_or_local_bool()
     return _vr_call(lambda vr: vr.start_session(
         _phone_user(), width=body.width, height=body.height,
-        terminal_allowed=owner, x11_allowed=owner))
+        terminal_allowed=owner, x11_allowed=owner,
+        browser_allowed=owner))
 
 
 @app.get("/api/devices/virtual/computer/runtime/{session_id}")
@@ -3016,6 +3017,28 @@ def virtual_runtime_navigate(session_id: str, body: NavigateInput):
 
     return _vr_call(_nav)
 
+
+
+class BrowserStartInput(BaseModel):
+    url: str = Field(default="about:blank", max_length=2048)
+
+
+@app.post("/api/devices/virtual/computer/runtime/{session_id}/browser/start")
+def virtual_runtime_browser_start(session_id: str, body: BrowserStartInput):
+    """Start the real Chromium GUI (owner-or-local + opt-ins)."""
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "Chromium GUI is owner-or-local only")
+    return _vr_call(lambda vr: vr.get_session(
+        _phone_user(), session_id).start_browser_gui(body.url))
+
+
+@app.post("/api/devices/virtual/computer/runtime/{session_id}/browser/input")
+def virtual_runtime_browser_input(session_id: str, body: RuntimeInput):
+    """Inject mouse/keyboard into the Chromium GUI via xdotool."""
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "Chromium GUI is owner-or-local only")
+    return _vr_call(lambda vr: vr.get_session(
+        _phone_user(), session_id).gui_input(body.model_dump()))
 
 @app.get("/api/devices/virtual/phone/android/probe")
 def virtual_android_probe():
