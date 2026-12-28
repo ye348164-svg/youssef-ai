@@ -1,6 +1,10 @@
 """Creation agent tools: build a real multi-file project, test it, fix it, zip it.
 
-``project_build`` is the creation pipeline in one approval-gated tool:
+``project_build`` is the creation pipeline in one direct-execution tool:
+it only creates new files inside the caller's isolated workspace and
+refuses to overwrite anything, so it is TIER_WRITE and runs without an
+approval stop (approval is reserved for sending/phone writes, shell,
+paid/key video generation, deletion and overwriting):
 
 1. plan    — the file list and stages are decided before anything is written
              (the dry run shows exactly this plan for approval);
@@ -35,6 +39,7 @@ from pathlib import Path
 
 from .base import (
     Tool, ToolError, SANDBOX_PROCESS, SANDBOX_WORKSPACE, TIER_DESTRUCTIVE,
+    TIER_WRITE,
 )
 from .sandbox import resolve_path, scrub_environment, workspace_root
 
@@ -181,6 +186,22 @@ class TaskService:
         needle = (query or "").strip().lower()
         return [t for t in self.tasks if needle in t.title.lower()]
 
+    def export_json(self) -> str:
+        import json
+        return json.dumps([t.to_dict() for t in self.tasks],
+                          ensure_ascii=False, indent=2)
+
+    def import_json(self, text: str) -> int:
+        import json
+        data = json.loads(text)
+        if not isinstance(data, list):
+            raise ValueError("import data must be a JSON list")
+        imported = [Task.from_dict(item) for item in data
+                    if isinstance(item, dict) and item.get("title")]
+        self.tasks = imported
+        self.store.save(self.tasks)
+        return len(imported)
+
     def stats(self) -> dict:
         done = sum(1 for t in self.tasks if t.done)
         return {"total": len(self.tasks), "done": done,
@@ -263,6 +284,12 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual([t.title for t in reloaded.search("لبن")],
                          ["اشتري لبن"])
 
+    def test_export_import_roundtrip(self):
+        self.service.add("مهمة للتصدير", "high")
+        clone = TaskService(JsonStore(self.db.with_name("clone.json")))
+        self.assertEqual(clone.import_json(self.service.export_json()), 1)
+        self.assertEqual(clone.list()[0].title, "مهمة للتصدير")
+
     def test_bad_input_refused(self):
         with self.assertRaises(ValueError):
             self.service.add("  ")
@@ -320,7 +347,8 @@ def _web_files(slug: str, title: str, spec: str) -> dict[str, str]:
 <div class="tools"><input id="search" placeholder="دوّر…">
 <select id="filter"><option value="all">الكل</option>
 <option value="open">المفتوح</option><option value="done">اللي خلص</option></select>
-<button id="clear-done" type="button">امسح اللي خلص</button></div>
+<button id="clear-done" type="button">امسح اللي خلص</button>
+<button id="export" type="button">صدّر JSON</button></div>
 <ul id="list"></ul><p id="empty" hidden>مفيش حاجة هنا لسه.</p>
 </main><script src="store.js"></script><script src="app.js"></script></body></html>
 ''',
@@ -393,9 +421,15 @@ function render() {
     const span = document.createElement("span"); span.textContent = task.title;
     const tag = document.createElement("em"); tag.className = "tag";
     tag.textContent = { high: "مهمة", normal: "عادية", low: "بسيطة" }[task.priority] || "";
+    const edit = document.createElement("button"); edit.textContent = "✎";
+    edit.title = "عدّل";
+    edit.onclick = () => {
+      const next = prompt("عدّل المهمة", task.title);
+      if (next && next.trim()) { task.title = next.trim(); save(); render(); }
+    };
     const del = document.createElement("button"); del.textContent = "✕";
     del.onclick = () => { tasks = tasks.filter((t) => t.id !== task.id); save(); render(); };
-    li.append(box, span, tag, del); $("list").append(li);
+    li.append(box, span, tag, edit, del); $("list").append(li);
   }
   $("empty").hidden = visible.length > 0;
 }
@@ -410,6 +444,14 @@ $("search").addEventListener("input", render);
 $("filter").addEventListener("change", render);
 $("clear-done").addEventListener("click", () => {
   tasks = tasks.filter((t) => !t.done); save(); render();
+});
+$("export").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(tasks, null, 2)],
+    { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "tasks.json"; link.click();
+  URL.revokeObjectURL(link.href);
 });
 render();
 """,
@@ -483,7 +525,7 @@ const W = canvas.width, H = canvas.height;
 const $ = (id) => document.getElementById(id);
 const keys = {};
 let state = "ready"; // ready | playing | paused | over | won
-let player, stars, enemies, score, level, lives, invincibleUntil, lastTime;
+let player, stars, enemies, particles, combo, score, level, lives, invincibleUntil, lastTime;
 let best = Number(localStorage.getItem("xai-game-best") || 0);
 let soundOn = true, audioCtx = null;
 $("best").textContent = best;
@@ -514,6 +556,7 @@ function setupLevel() {
 function reset() {
   player = { x: W / 2, y: H / 2, r: 18, speed: 300 };
   score = 0; level = 1; lives = 3; invincibleUntil = 0;
+  particles = []; combo = 0;
   setupLevel(); syncHud();
 }
 function syncHud() {
@@ -550,7 +593,12 @@ function update(dt, now) {
   player.y = Math.max(player.r, Math.min(H - player.r, player.y));
   for (const star of stars) {
     if (Math.hypot(player.x - star.x, player.y - star.y) < player.r + star.r) {
-      star.taken = true; score += 10; beep(990, 60);
+      star.taken = true; combo += 1;
+      score += 10 + Math.min(combo - 1, 5) * 2; beep(990, 60);
+      for (let i = 0; i < 10; i++) particles.push({
+        x: star.x, y: star.y,
+        vx: (Math.random() - 0.5) * 220, vy: (Math.random() - 0.5) * 220,
+        life: 0.45 });
     }
   }
   stars = stars.filter((s) => !s.taken);
@@ -564,10 +612,12 @@ function update(dt, now) {
     enemy.x += (vx / dist) * enemy.speed * dt;
     enemy.y += (vy / dist) * enemy.speed * dt;
     if (dist < player.r + enemy.r && now > invincibleUntil) {
-      lives -= 1; invincibleUntil = now + 1400; beep(220, 180);
+      lives -= 1; combo = 0; invincibleUntil = now + 1400; beep(220, 180);
       if (lives <= 0) return endGame(false);
     }
   }
+  particles = particles.filter((p) => (p.life -= dt) > 0);
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; }
   syncHud();
 }
 function draw(now) {
@@ -593,6 +643,12 @@ function draw(now) {
     ctx.beginPath(); ctx.arc(enemy.x - 6, enemy.y - 4, 4, 0, 7);
     ctx.arc(enemy.x + 6, enemy.y - 4, 4, 0, 7); ctx.fill();
   }
+  ctx.fillStyle = "#f5c542";
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(p.life, 0);
+    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+  }
+  ctx.globalAlpha = 1;
   const blink = now < invincibleUntil && Math.floor(now / 120) % 2 === 0;
   if (!blink) {
     ctx.fillStyle = "#a3e635"; ctx.beginPath();
@@ -782,6 +838,58 @@ def _verify_folder(folder: Path) -> dict:
         java = list(folder.rglob("*.java"))
         checks.append(_check("android-project", bool(java),
                              f"{len(java)} Java files; APK needs Android SDK"))
+    # Self-checks that catch a pretty-but-broken delivery before the ZIP:
+    # structured files must parse, styles must balance, and no template
+    # placeholder may survive into what the user downloads.
+    import xml.etree.ElementTree as _ET
+
+    for path in files:
+        rel = str(path.relative_to(folder))
+        text = path.read_text(encoding="utf-8", errors="replace") \
+            if path.suffix in (".json", ".css", ".svg", ".md", ".html",
+                               ".js", ".py") else ""
+        if path.suffix == ".json":
+            try:
+                json.loads(text)
+                checks.append(_check(f"json-valid:{rel}", True))
+            except ValueError as exc:
+                checks.append(_check(f"json-valid:{rel}", False, str(exc)))
+        elif path.suffix == ".css":
+            checks.append(_check(f"css-balanced:{rel}",
+                                 text.count("{") == text.count("}")
+                                 and "{" in text))
+        elif path.suffix == ".svg":
+            try:
+                _ET.fromstring(text)
+                checks.append(_check(f"svg-valid:{rel}", True))
+            except _ET.ParseError as exc:
+                checks.append(_check(f"svg-valid:{rel}", False, str(exc)))
+        if text and re.search(r"\b(TODO|FIXME|Lorem ipsum)\b", text):
+            checks.append(_check(f"no-placeholder:{rel}", False,
+                                 "template placeholder left in delivery"))
+    checks.append(_check("readme", (folder / "README.md").is_file(),
+                         "تشغيل واختبار المشروع موثّقين"))
+    checks.append(_check(
+        "entry-point",
+        any((folder / entry).is_file() for entry in
+            ("main.py", "index.html", "app/src/main/AndroidManifest.xml")),
+        "نقطة بداية واضحة للتشغيل"))
+    js_text = " ".join(p.read_text(encoding="utf-8", errors="replace")
+                       for p in files if p.suffix == ".js")
+    if (folder / "index.html").is_file() and "canvas" not in \
+            (folder / "index.html").read_text(encoding="utf-8", errors="replace"):
+        checks.append(_check(
+            "web-app-features",
+            all(hook in js_text for hook in
+                ("localStorage", "addEventListener", "render")),
+            "حفظ محلي + تفاعل + إعادة رسم"))
+    if "game.js" in {p.name for p in files}:
+        checks.append(_check(
+            "game-features",
+            all(hook in js_text for hook in
+                ("requestAnimationFrame", "pointermove", "localStorage",
+                 "lives", "level", "togglePause")),
+            "حلقة لعب + لمس + حفظ الأعلى + قلوب ومستويات وإيقاف"))
     failures = [c["name"] for c in checks if not c["ok"]]
     return {"ok": not failures, "checks": checks, "failures": failures}
 
@@ -837,7 +945,7 @@ def _make_zip(source: Path, target: Path) -> dict:
 
 
 def workspace_zip(path: str, output: str = "") -> dict:
-    """Package a workspace folder/file into a downloadable ZIP. Approval-gated."""
+    """Package a workspace folder/file into a new ZIP (never overwrites)."""
     source = resolve_path(path)
     if not source.exists() or source.is_symlink():
         raise ToolError("path does not exist")
@@ -876,7 +984,11 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
     title, files = _files_for(slug, kind, spec)
     folder = resolve_path(slug)
     if folder.exists():
-        raise ToolError(f"{slug} already exists; nothing was overwritten")
+        raise ToolError(f"{slug} already exists (موجود قبل كده)؛ "
+                        "مفيش حاجة اتكتبت فوقها، اختار اسم تاني")
+    if package and resolve_path(f"{slug}.zip").exists():
+        raise ToolError(f"{slug}.zip already exists (موجود قبل كده)؛ "
+                        "مفيش حاجة اتكتبت فوقها، اختار اسم تاني")
     stages = [{"stage": "plan", "ok": True,
                "detail": f"{len(files)} files planned"}]
     folder.mkdir(parents=True)
@@ -948,7 +1060,7 @@ CREATION_TOOLS = [
                       "وإصلاح وتسليم ZIP (بايثون أو ويب أو لعبة قابلة للعب)."),
          params={"name": "اسم المشروع", "kind": "python-app أو web-app أو game أو android-game أو company-app",
                  "spec": "وصف المشروع المطلوب", "package": "اعمل ZIP للتسليم"},
-         func=project_build, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_PROCESS,
+         func=project_build, tier=TIER_WRITE, sandbox=SANDBOX_PROCESS,
          timeout=180, dry_run=preview_build),
     Tool(name="project_verify",
          description="اختبر مشروعًا موجودًا: اختبارات بايثون وفحص JS وروابط HTML.",
@@ -958,6 +1070,6 @@ CREATION_TOOLS = [
     Tool(name="workspace_zip",
          description="اضغط مجلدًا أو ملفًا من مساحة العمل في ZIP جاهز للتنزيل.",
          params={"path": "المجلد أو الملف", "output": "اسم ملف .zip (اختياري)"},
-         func=workspace_zip, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_WORKSPACE,
+         func=workspace_zip, tier=TIER_WRITE, sandbox=SANDBOX_WORKSPACE,
          dry_run=preview_zip),
 ]

@@ -26,9 +26,12 @@ def test_many_practical_tools_registered_with_approvals():
                  "memory_search", "memory_save", "reminder_create",
                  "reminder_list", "phone_command", "media_info"):
         assert registry.has(name), name
-    for sensitive in ("project_scaffold", "text_video", "csv_create",
-                      "reminder_create", "phone_command", "code_test"):
+    for sensitive in ("phone_command", "code_test", "video_generate",
+                      "workspace_write", "memory_save"):
         assert registry.needs_approval(sensitive)
+    for safe_creation in ("project_scaffold", "text_video", "csv_create",
+                          "reminder_create", "image_poster"):
+        assert not registry.needs_approval(safe_creation)
 
 
 @pytest.mark.parametrize("goal,tool", [
@@ -71,9 +74,8 @@ def test_csv_poster_text_and_reminder_tools(client, monkeypatch):
     made = client.post("/api/chat", headers=headers, json={
         "message": f"اعمل جدول table-{suffix}.csv: الاسم,العمر\nيوسف,15\nسارة,20"})
     assert made.json()["tool"] == "csv_create"
-    done = client.post("/api/chat", headers=headers, json={
-        "message": "وافق", "conversation_id": made.json()["conversation_id"]})
-    assert "تنزيل" in done.json()["answer"]
+    assert made.json()["task_status"] == "completed"
+    assert "تنزيل" in made.json()["answer"]
     download = client.get("/api/files/download", headers=headers,
                           params={"path": f"table-{suffix}.csv"})
     assert download.status_code == 200 and "يوسف" in download.text
@@ -86,13 +88,12 @@ def test_csv_poster_text_and_reminder_tools(client, monkeypatch):
     reminder = client.post("/api/chat", headers=headers,
                            json={"message": "فكرني أذاكر"})
     assert reminder.json()["tool"] == "reminder_create"
-    client.post("/api/chat", headers=headers, json={
-        "message": "وافق", "conversation_id": reminder.json()["conversation_id"]})
+    assert reminder.json()["task_status"] == "completed"
     listed = client.post("/api/chat", headers=headers, json={"message": "مهامي"})
     assert "أذاكر" in listed.json()["answer"]
 
 
-def test_chat_app_request_approval_creates_downloadable_files(client, monkeypatch):
+def test_chat_app_request_creates_downloadable_files_immediately(client, monkeypatch):
     headers = guest_headers(client, monkeypatch)
     name = "chat-app-" + uuid.uuid4().hex[:6]
     first = client.post("/api/chat", headers=headers,
@@ -100,19 +101,11 @@ def test_chat_app_request_approval_creates_downloadable_files(client, monkeypatc
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["tool"] == "project_build"
-    assert body["task_status"] == "awaiting_approval"
-    assert "وافق" in body["answer"] and "ما أقدرش" not in body["answer"]
-    done = client.post("/api/chat", headers=headers, json={
-        "message": "وافق", "conversation_id": body["conversation_id"]})
-    assert done.status_code == 200, done.text
-    # Creation agent: build (plan/write/test/fix) then ZIP delivery step.
-    assert done.json()["task_status"] == "awaiting_approval"
-    done = client.post("/api/chat", headers=headers, json={
-        "message": "وافق", "conversation_id": body["conversation_id"]})
-    assert done.json()["task_status"] == "completed"
-    assert name in done.json()["answer"]
-    assert f"{name}.zip" in done.json()["answer"]
-    assert "/api/files/download?path=" in done.json()["answer"]
+    assert body["task_status"] == "completed"
+    assert "وافق" not in body["answer"] and "ما أقدرش" not in body["answer"]
+    assert name in body["answer"]
+    assert f"{name}.zip" in body["answer"]
+    assert "/api/files/download?path=" in body["answer"]
     download = client.get("/api/files/download", headers=headers,
                           params={"path": f"{name}/index.html"})
     assert download.status_code == 200 and name in download.text
@@ -122,18 +115,15 @@ def test_chat_app_request_approval_creates_downloadable_files(client, monkeypatc
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg unavailable")
-def test_chat_video_request_approval_creates_mp4(client, monkeypatch):
+def test_chat_video_request_creates_mp4_immediately(client, monkeypatch):
     headers = guest_headers(client, monkeypatch)
     first = client.post("/api/chat", headers=headers,
                         json={"message": "اعمل فيديو عن مدينة المستقبل"})
     body = first.json()
     assert body["tool"] == "text_video"
-    assert body["task_status"] == "awaiting_approval"
-    done = client.post("/api/chat", headers=headers, json={
-        "message": "وافق", "conversation_id": body["conversation_id"]})
-    assert done.status_code == 200, done.text
-    assert ".mp4" in done.json()["answer"]
-    assert "/api/files/download?path=" in done.json()["answer"]
+    assert body["task_status"] == "completed"
+    assert ".mp4" in body["answer"]
+    assert "/api/files/download?path=" in body["answer"]
 
 
 def test_chat_explains_computer_and_phone_honestly(client, monkeypatch):

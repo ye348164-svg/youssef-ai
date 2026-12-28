@@ -58,6 +58,12 @@ final class Api {
         return read(conn);
     }
 
+    static JSONObject delete(String server, String path, String token) throws Exception {
+        HttpURLConnection conn = open(server, path, token);
+        conn.setRequestMethod("DELETE");
+        return read(conn);
+    }
+
     static JSONObject get(String server, String path, String token) throws Exception {
         HttpURLConnection conn = open(server, path, token);
         conn.setRequestMethod("GET");

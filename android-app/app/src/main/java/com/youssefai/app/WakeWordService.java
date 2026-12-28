@@ -50,6 +50,13 @@ public class WakeWordService extends Service {
     private boolean listening;
     private boolean paused;
     private boolean destroyed;
+    private int errorStreak;
+    private String pendingCommand;
+    private final Runnable pendingWake = () -> {
+        String command = pendingCommand;
+        pendingCommand = null;
+        if (command != null && !paused && !destroyed) onWake(command);
+    };
 
     static void start(Context context) {
         Intent intent = new Intent(context, WakeWordService.class)
@@ -203,17 +210,43 @@ public class WakeWordService extends Service {
                         shutdown();
                         return;
                     }
-                    long delay = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
-                            ? 1800 : 750;
+                    // Back off on repeated errors (busy mic, network)
+                    // instead of hammering the recognizer; a clean
+                    // no-match restarts almost immediately.
+                    errorStreak++;
+                    long delay;
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        delay = 300;
+                    } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        delay = Math.min(6000, 1200L * errorStreak);
+                    } else {
+                        delay = Math.min(8000, 750L * errorStreak);
+                    }
                     handler.postDelayed(WakeWordService.this::startListening, delay);
                 }
                 @Override public void onResults(Bundle results) {
                     listening = false;
+                    errorStreak = 0;
+                    handler.removeCallbacks(pendingWake);
+                    pendingCommand = null;
                     if (checkResults(results)) return;
-                    handler.postDelayed(WakeWordService.this::startListening, 450);
+                    handler.postDelayed(WakeWordService.this::startListening, 350);
                 }
                 @Override public void onPartialResults(Bundle partialResults) {
-                    checkResults(partialResults);
+                    // Do not fire on the first partial: the request
+                    // after the wake phrase is usually still being
+                    // spoken. Wait for a short stable pause, and keep
+                    // the longest command heard so far.
+                    String command = commandFrom(partialResults);
+                    if (command == null) return;
+                    if (pendingCommand == null
+                            || command.length() >= pendingCommand.length()) {
+                        pendingCommand = command;
+                    }
+                    handler.removeCallbacks(pendingWake);
+                    handler.postDelayed(pendingWake,
+                            command.isEmpty() ? 1400 : 900);
                 }
                 @Override public void onEvent(int eventType, Bundle params) {}
             });
@@ -235,19 +268,23 @@ public class WakeWordService extends Service {
         }
     }
 
-    private boolean checkResults(Bundle results) {
-        if (results == null || paused || destroyed) return false;
+    private String commandFrom(Bundle results) {
+        if (results == null || paused || destroyed) return null;
         ArrayList<String> heard = results.getStringArrayList(
                 SpeechRecognizer.RESULTS_RECOGNITION);
-        if (heard == null) return false;
+        if (heard == null) return null;
         for (String value : heard) {
             String command = commandAfterWakePhrase(value);
-            if (command != null) {
-                onWake(command);
-                return true;
-            }
+            if (command != null) return command;
         }
-        return false;
+        return null;
+    }
+
+    private boolean checkResults(Bundle results) {
+        String command = commandFrom(results);
+        if (command == null) return false;
+        onWake(command);
+        return true;
     }
 
     private void onWake(String command) {
@@ -266,6 +303,8 @@ public class WakeWordService extends Service {
 
     private void cancelListening() {
         listening = false;
+        handler.removeCallbacks(pendingWake);
+        pendingCommand = null;
         if (recognizer != null) {
             try { recognizer.cancel(); } catch (Exception ignored) {}
         }
@@ -289,6 +328,11 @@ public class WakeWordService extends Service {
                 {"اكس", "اي", "اي"},
                 {"اكس", "ايه", "ايه"},
                 {"اكس", "اياي"},
+                {"ايكس", "ايه", "اي"},
+                {"ايكس", "اي", "اي"},
+                {"اكس", "اي", "ايه"},
+                {"اكساي"},
+                {"xai"},
                 {"اكس", "ai"},
                 {"x", "ai"},
                 // Legacy YOUSSEF AI phrase, kept for compatibility.

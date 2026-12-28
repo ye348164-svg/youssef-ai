@@ -65,7 +65,7 @@ def test_compound_phone_first_and_english_and_dev():
     assert steps[1].args["title"] == "drink water"
     # Development parts keep their own steps, in order.
     assert _tools("اعمل لعبة star: اجمع النجوم وبعدين شغل الاختبارات") == [
-        "project_build", "workspace_zip", "code_test"]
+        "project_build", "code_test"]
     assert _tools("احسب 12*8 واعرض مهامي") == [
         "calculator", "reminder_list"]
     # «افتكر النتيجة» after a tool saves that tool's output.
@@ -77,7 +77,7 @@ def test_compound_phone_first_and_english_and_dev():
 def test_single_request_is_not_split_and_quotes_are_content():
     # Spec/content conjunctions are not second requests.
     assert _tools("اعمل لعبة star-game: اجمع النجوم واهرب") == [
-        "project_build", "workspace_zip"]
+        "project_build"]
     steps = BasicPlanner().plan("اكتب في note.txt: مرحبا واهلا")
     assert [s.tool for s in steps] == ["workspace_write", None]
     assert steps[0].args["content"] == "مرحبا واهلا"
@@ -102,14 +102,11 @@ def test_compound_keeps_approvals_and_max_steps():
         if step.action == "tool":
             decision, _why = PolicyEngine(registry).decide(step.tool, step.args)
             decisions[step.tool] = decision
-    # Splitting never bypasses the approval gate.
-    assert decisions["web_search"] == ALLOW
-    for tool in ("reminder_create", "csv_create", "image_poster",
-                 "phone_command"):
-        assert decisions[tool] == REQUIRE_APPROVAL, tool
-    for step in steps:
-        if step.tool in ("reminder_create", "csv_create", "image_poster"):
-            assert "محتاج موافقة" in step.description
+    # Safe isolated creation is immediate; phone control stays gated.
+    for tool in ("web_search", "reminder_create", "csv_create",
+                 "image_poster"):
+        assert decisions[tool] == ALLOW, tool
+    assert decisions["phone_command"] == REQUIRE_APPROVAL
     capped = BasicPlanner().plan(
         "ابحث عن مصر وفكرني أشرب مية واعمل جدول: أ,ب وافتح تيك توك",
         max_steps=3)

@@ -7,8 +7,14 @@ is reproducible and testable. An LLM-backed planner is not implemented yet.
 A compound request («ابحث عن كذا وبعدين فكرني بكذا واعمل جدول…») is split
 into its clauses first and each clause is planned on its own, so every part
 becomes its own step in the order the user wrote it instead of the first
-matching rule swallowing the whole request. Approval tiers are untouched:
-splitting only produces more steps, each still gated exactly as before.
+matching rule swallowing the whole request.
+
+Creating something new inside the user's isolated workspace (project, game,
+app, local video, CSV, poster, chart, reminder, ZIP) is direct execution:
+one step, packaged in the same step, no approval stop and no raw preview.
+Approval wording is kept only where the gate really applies: sending or
+writing on the phone, shell/code execution, paid/key video generation,
+memory saving, web fetch of an arbitrary URL, and overwriting a file.
 """
 
 import re
@@ -423,7 +429,7 @@ class BasicPlanner:
         if phone_app:
             steps.append(PlanStep(index=0, action="tool", tool="phone_command",
                                   args={"action": "open", "app": phone_app},
-                                  description=f"افتح {phone_app} على تليفونك المقترن"))
+                                  description=f"افتح {phone_app} على تليفونك المقترن (محتاج موافقة)"))
         # Practical chat tools: search, reminders, tables, posters, phone.
         elif not url and any(word in intent for word in WEB_SEARCH_WORDS):
             query = self._after_colon(text) or self._quoted(text) or text
@@ -445,7 +451,7 @@ class BasicPlanner:
             title = re.sub(r"^to\s+", "", title, flags=re.I) or text
             steps.append(PlanStep(index=0, action="tool", tool="reminder_create",
                                   args={"title": title, "due": ""},
-                                  description="احفظ التذكير (محتاج موافقة)"))
+                                  description="احفظ التذكير مباشرة في حسابك"))
         elif any(word in intent for word in CSV_SUMMARY_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="csv_summary",
                                   args={"path": self._filename(text) or "table.csv"},
@@ -454,16 +460,16 @@ class BasicPlanner:
             import time as _time
             data = self._after_colon(text) or "الاسم,القيمة\nمثال,1"
             steps.append(PlanStep(index=0, action="tool", tool="csv_create",
-                                  args={"path": self._filename(text) if (self._filename(text) or "").endswith(".csv") else f"table-{int(_time.time()) % 100000}.csv",
+                                  args={"path": self._filename(text) if (self._filename(text) or "").endswith(".csv") else f"table-{int(_time.time() * 1000) % 100000000}.csv",
                                         "data": data},
-                                  description="اعمل جدول CSV (محتاج موافقة)"))
+                                  description="اعمل جدول CSV جديد مباشرة"))
         elif any(word in intent for word in POSTER_WORDS):
             import time as _time
             title = self._after_colon(text) or self._quoted(text) or "X AI"
             steps.append(PlanStep(index=0, action="tool", tool="image_poster",
-                                  args={"path": f"poster-{int(_time.time()) % 100000}.svg",
+                                  args={"path": f"poster-{int(_time.time() * 1000) % 100000000}.svg",
                                         "title": title[:80], "subtitle": "YE."},
-                                  description="اعمل صورة بوستر (محتاج موافقة)"))
+                                  description="اعمل صورة بوستر جديدة مباشرة"))
 
         # Development and media: scaffold, tests, code search, media, charts.
         # These run before the generic file rules, whose keywords they share.
@@ -481,12 +487,13 @@ class BasicPlanner:
             folder = self._quoted(text) or (match.group(1) if match else "")
             steps.append(PlanStep(index=0, action="tool", tool="workspace_zip",
                                   args={"path": folder, "output": ""},
-                                  description=f"اضغط {folder} في ZIP للتنزيل (محتاج موافقة)"))
+                                  description=f"اضغط {folder} في ZIP جديد للتنزيل مباشرة"))
             dev_handled = True
         elif not dev_handled and any(word in intent for word in SCAFFOLD_WORDS):
-            # Creation agent: plan -> write multi-file -> test -> fix -> ZIP.
-            # Two approval-gated steps so the user sees the build plan first
-            # and the packaging second; nothing is a one-file stub any more.
+            # Creation agent: plan -> write multi-file -> test -> fix -> ZIP,
+            # in ONE direct step (package=True). Splitting build and ZIP
+            # into two approval stops was the live failure: the user saw a
+            # raw JSON preview with package_zip=false and nothing was made.
             kind = ("company-app" if any(w in lowered for w in ("شركة", "شركه", "company", "مشروع كبير", "كود كبير"))
                     else "android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
                     else "python-app" if any(w in lowered for w in ("بايثون", "python"))
@@ -502,18 +509,14 @@ class BasicPlanner:
             if not name:
                 import time as _time
                 kind_name = "game" if kind in ("game", "android-game") else "app"
-                name = f"xai-{kind_name}-{int(_time.time()) % 100000}"
+                name = f"xai-{kind_name}-{int(_time.time() * 1000) % 100000000}"
             spec = self._after_colon(text) or text
             steps.append(PlanStep(
                 index=0, action="tool", tool="project_build",
                 args={"name": name, "kind": kind, "spec": spec[:500],
-                      "package": False},
-                description=(f"خطة وتنفيذ واختبار وإصلاح مشروع {name} ({kind}) "
-                             "متعدد الملفات (محتاج موافقة)")))
-            steps.append(PlanStep(
-                index=0, action="tool", tool="workspace_zip",
-                args={"path": name, "output": f"{name}.zip"},
-                description=f"اضغط {name} في ZIP للتسليم من الشات (محتاج موافقة)"))
+                      "package": True},
+                description=(f"ابنِ واختبر وصلّح واضغط مشروع {name} ({kind}) "
+                             "متعدد الملفات مباشرة، مع ZIP جاهز للتنزيل")))
             dev_handled = True
 
         elif not dev_handled and any(word in intent for word in DEVICE_WORDS):
@@ -533,7 +536,7 @@ class BasicPlanner:
                     else None)
             images = re.findall(r"[\w\-\u0600-\u06FF]+\.(?:png|jpe?g|webp)", text, re.I)
             import time as _time
-            output = f"video-{int(_time.time()) % 100000}.mp4"
+            output = f"video-{int(_time.time() * 1000) % 100000000}.mp4"
             prompt = self._after_colon(text) or text
             seconds_match = re.search(r"(\d{1,2})\s*(?:ثواني|ثانية|seconds?|sec)", lowered)
             seconds = max(3, min(int(seconds_match.group(1)), 30)) if seconds_match else 5
@@ -564,7 +567,7 @@ class BasicPlanner:
             elif images and not kind:
                 steps.append(PlanStep(index=0, action="tool", tool="video_slideshow",
                                       args={"images": ",".join(images), "output": output},
-                                      description="جمّع الصور في فيديو MP4 (محتاج موافقة)"))
+                                      description="جمّع الصور في فيديو MP4 محلي مباشرة"))
             else:
                 style = kind or "social"
                 note = (f"محليًا بأسلوب {style} (مفيش مفتاح توليد مفعّل، "
@@ -574,7 +577,7 @@ class BasicPlanner:
                                             "scenes": prompt, "style": style,
                                             "seconds": seconds,
                                             "aspect_ratio": aspect},
-                                      description=f"اعمل فيديو MP4 {note} (محتاج موافقة)"))
+                                      description=f"اعمل فيديو MP4 {note} مباشرة"))
             dev_handled = True
         elif not dev_handled and any(word in intent for word in TEST_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="code_test",
@@ -593,13 +596,15 @@ class BasicPlanner:
             dev_handled = True
         elif not dev_handled and any(word in intent for word in CHART_WORDS):
             data = self._after_colon(text)
-            chart_path = self._filename(text) or "chart.svg"
+            import time as _time
+            chart_path = self._filename(text) or \
+                f"chart-{int(_time.time() * 1000) % 100000000}.svg"
             if not chart_path.endswith(".svg"):
-                chart_path = "chart.svg"
+                chart_path = f"chart-{int(_time.time() * 1000) % 100000000}.svg"
             if data:
                 steps.append(PlanStep(index=0, action="tool", tool="chart_svg",
                                       args={"path": chart_path, "title": "رسم بياني", "data": data},
-                                      description="اعمل رسمًا بيانيًا SVG (محتاج موافقة)"))
+                                      description="اعمل رسمًا بيانيًا SVG جديد مباشرة"))
             else:
                 steps.append(PlanStep(index=0, action="answer",
                                       description="بيانات الرسم ناقصة: مثال: اعمل رسم بياني chart.svg: أ:3,ب:5"))

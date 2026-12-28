@@ -115,9 +115,73 @@ _MSA_TO_EGYPTIAN = {
     "نعم": "أيوه", "أولاً": "أول حاجة", "اولا": "أول حاجة",
     "ثانياً": "تاني حاجة", "ثانيا": "تاني حاجة",
     "أخيراً": "وفي الآخر", "اخيرا": "وفي الآخر",
+    # --- common free-model Egyptian garbles, phrase-first so a legit
+    # use («يعترف بغلطه», «الكلام بيتفهم بسرعة») is never rewritten.
+    "يعترف على الصور": "يعرف الصور", "بيعترف على الصور": "بيعرف الصور",
+    "أعترف على الصور": "أعرف الصور", "يعترف صور": "يعرف يصور",
+    "بيعترف صور": "بيعرف يصور", "تعترف صور": "تعرف تصور",
+    "أعترف صور": "أعرف أصور", "اعترف صور": "أعرف أصور",
+    "يعترف صورة": "يعرف يصور", "بيعترف صورة": "بيعرف يصور",
+    "عقل بيتفهم": "عقل بيفهم", "دماغ بيتفهم": "دماغ بيفهم",
+    "مخ بيتفهم": "مخ بيفهم", "هو بيتفهم": "هو بيفهم",
+    "أنا بيتفهم": "أنا بفهم", "انا بيتفهم": "أنا بفهم",
+    "إنت بيتفهم": "إنت بتفهم", "انت بيتفهم": "إنت بتفهم",
+    "بيتفهم الكلام": "بيفهم الكلام", "بيتفهم الموضوع": "بيفهم الموضوع",
+    "بيتفهم عليك": "بيفهم عليك", "بيتفهم كلامك": "بيفهم كلامك",
+    "بتتفهم الكلام": "بتفهم الكلام", "أنا أتفهم": "أنا فاهم",
+    "انا أتفهم": "أنا فاهم",
+    "بيستطيع": "بيقدر", "بتستطيع": "بتقدر", "هيستطيع": "هيقدر",
+    "هستطيع": "هقدر", "يستطيع": "يقدر", "يتمكن": "يقدر",
+    "تتمكن": "تقدر", "أتمكن": "أقدر", "نتمكن": "نقدر",
+    "يمكنني": "أقدر", "يمكننا": "نقدر", "بإمكانك": "تقدر",
+    "بإمكاني": "أقدر", "لا أستطيع": "مقدرش", "لا تستطيع": "متقدرش",
+    "لا يمكنني": "مقدرش", "لا يمكن": "مينفعش", "لم أتمكن": "مقدرتش",
+    "كيف يمكنني مساعدتك": "أقدر أساعدك إزاي",
+    "أنا موجود هنا لمساعدتك": "أنا هنا عشان أساعدك",
+    "موجود هنا لمساعدتك": "هنا عشان أساعدك",
+    "هل تريد": "عايز", "هل ترغب": "عايز", "هل يمكنك": "تقدر",
+    "هل تستطيع": "تقدر", "هل يمكنني": "أقدر",
+    "يرجى": "لو سمحت", "برجاء": "لو سمحت", "سأقوم": "هعمل",
+    "يجب عليك أن": "لازم", "يجب عليك": "لازم", "عليك أن": "لازم",
+    "تم إنشاء": "اتعمل", "تم الإنشاء": "اتعمل", "تم حفظ": "اتحفظ",
+    "تم الحفظ": "اتحفظ", "تم إرسال": "اتبعت", "تم الإرسال": "اتبعت",
+    "تم حذف": "اتمسح", "تم الحذف": "اتمسح", "تم بنجاح": "خلص بنجاح",
+    "في الوقت الحالي": "دلوقتي", "في الوقت الراهن": "دلوقتي",
+    "على الفور": "على طول", "فوراً": "على طول", "فورا": "على طول",
+    "علاوة على ذلك": "وكمان", "فضلاً عن": "وكمان", "كذلك": "كمان",
+    "لذا": "عشان كده", "إذن": "يبقى", "إذاً": "يبقى",
+    "حيث أن": "عشان", "حيث إن": "عشان", "عندئذ": "وقتها",
+    "حينئذ": "وقتها", "لديه": "عنده", "لديها": "عندها",
+    "لدينا": "عندنا", "لدى": "عند", "أي شيء": "أي حاجة",
+    "كل شيء": "كل حاجة", "لا شيء": "ولا حاجة", "شيء ما": "حاجة",
+    "يرغب": "عايز", "ترغب": "عايز", "يود": "عايز", "تود": "عايز",
+    "أود": "عايز", "أحياناً": "ساعات", "أحيانا": "ساعات",
+    "مؤخراً": "من قريب", "مؤخرا": "من قريب", "قريباً": "قريب",
+    "قريبا": "قريب", "سريعاً": "بسرعة", "سريعا": "بسرعة",
+    "جيد جداً": "كويس أوي", "جيد جدا": "كويس أوي", "جيداً": "كويس",
+    "جيدة": "كويسة", "جيد": "كويس", "سيئة": "وحشة", "سيئ": "وحش",
+    "العديد من": "كتير من", "الكثير من": "كتير من",
+    "جميع": "كل", "كافة": "كل", "فقط": "بس", "فحسب": "بس",
+    "حتى الآن": "لحد دلوقتي", "منذ": "من", "أمام": "قدام",
+    "خلف": "ورا", "بجوار": "جنب", "بالقرب من": "قريب من",
+    "بعيداً عن": "بعيد عن", "هنالك": "هناك", "الذي": "اللي",
+    "التي": "اللي", "الذين": "اللي", "ما زال": "لسه",
+    "لا يزال": "لسه", "مازال": "لسه", "لا تزال": "لسه",
+    "أصبحت": "بقت", "أصبح": "بقى", "يصبح": "يبقى", "تصبح": "تبقى",
+    "انتهيت": "خلصت", "انتهينا": "خلصنا", "أنهيت": "خلصت",
+    "أخبرني": "قولي", "أخبرك": "أقولك", "يخبرك": "يقولك",
+    "لا أعلم": "مش عارف", "لا أدري": "مش عارف", "أنا أعلم": "أنا عارف",
+    "أعتقد": "أظن", "من الممكن": "ممكن", "من المستحيل": "مستحيل",
+    "بكل تأكيد": "أكيد", "حتماً": "أكيد", "في الحقيقة": "بصراحة",
+    "نوعاً ما": "شوية", "نوعا ما": "شوية", "إلى حد ما": "شوية",
+    "مطلقاً": "خالص", "نهائياً": "خالص", "أنا أسف": "أنا آسف",
+    "شكراً جزيلاً": "شكرًا أوي", "شكرا جزيلا": "شكرًا أوي",
+    "عفواً": "العفو", "عفوا": "العفو",
+    "جارٍ": "شغال", "لقد": "",
 }
 _MSA_PATTERNS = [
-    (re.compile(rf"(?<![\u0621-\u064A])([وف])?{re.escape(msa)}(?![\u0621-\u064A])"),
+    (msa,
+     re.compile(rf"(?<![\u0621-\u064A])([وف])?{re.escape(msa)}(?![\u0621-\u064A])"),
      egyptian)
     for msa, egyptian in sorted(_MSA_TO_EGYPTIAN.items(),
                                 key=lambda kv: -len(kv[0]))
@@ -155,42 +219,66 @@ def clean_reply(text: str) -> str:
         return text
     arabic = len(re.findall(r"[\u0600-\u06FF]", text))
     latin = len(re.findall(r"[A-Za-z]", text))
-    parts = re.split(r"(```.*?```|https?://\S+)", text, flags=re.S)
+    # Code fences, inline code and URLs are exempt, byte for byte: a
+    # cleanup that rewrites `يعترف صور` inside backticks or a link has
+    # broken the answer it was polishing.
+    parts = re.split(r"(```.*?```|`[^`\n]+`|https?://\S+|www\.\S+)",
+                     text, flags=re.S)
     cleaned = []
     for part in parts:
-        if part.startswith("```") or part.startswith("http"):
+        if part.startswith(("```", "`", "http", "www.")):
             cleaned.append(part)
             continue
-        part = _SECTION_MARKER.sub("", part)
+        if "[[SECTION:" in part:
+            part = _SECTION_MARKER.sub("", part)
         part = _FOREIGN_SCRIPT.sub(" ", part)
-        for pattern, replacement in _IDENTITY_CLAIMS:
-            part = pattern.sub(replacement, part)
+        # A substring pre-check before each regex: most patterns are
+        # absent from most replies, and a C-level `in` is far cheaper
+        # than ~150 regex scans per streamed piece.
+        if any(name in part for name in (
+                "YOUSSEF AI", "ChatGPT", "Claude", "Gemini", "Muse",
+                "Instinct", "OpenAI", "Google", "Meta", "Anthropic",
+                "يوسف ايه آي", "يوسف آي")):
+            for pattern, replacement in _IDENTITY_CLAIMS:
+                part = pattern.sub(replacement, part)
         if arabic >= 10:
+            lowered = part.lower()
             for word in _FOREIGN_LEAKS:
-                part = re.sub(rf"\b{word}\b", " ", part, flags=re.I)
-            for pattern, egyptian in _MSA_PATTERNS:
-                part = pattern.sub(
-                    lambda m, e=egyptian: (m.group(1) or "") + e, part)
+                if word in lowered:
+                    part = re.sub(rf"\b{word}\b", " ", part, flags=re.I)
+            for msa, pattern, egyptian in _MSA_PATTERNS:
+                if msa in part:
+                    part = pattern.sub(
+                        lambda m, e=egyptian: (m.group(1) or "") + e, part)
             # سوف + verb is the Egyptian future prefix attached to the verb,
             # never a free-standing "هـ".
-            part = re.sub(r"(?<![\u0621-\u064A])([وف])?سوف\s+(?=[\u0621-\u064A])",
-                          r"\1ه", part)
+            if "سوف" in part:
+                part = re.sub(
+                    r"(?<![\u0621-\u064A])([وف])?سوف\s+(?=[\u0621-\u064A])",
+                    r"\1ه", part)
             # إلى + noun is لـ attached; أن + verb drops the أن.
-            part = re.sub(r"(?<![\u0621-\u064A])إلى\s+ال", "لل", part)
-            part = re.sub(r"(?<![\u0621-\u064A])إلى\s+(?=[\u0621-\u064A])",
-                          "ل", part)
-            part = re.sub(r"(?<![\u0621-\u064A])أن\s+(?=[\u0621-\u064A])",
-                          "", part)
+            if "إلى" in part:
+                part = re.sub(r"(?<![\u0621-\u064A])إلى\s+ال", "لل", part)
+                part = re.sub(r"(?<![\u0621-\u064A])إلى\s+(?=[\u0621-\u064A])",
+                              "ل", part)
+            if "أن" in part:
+                part = re.sub(r"(?<![\u0621-\u064A])أن\s+(?=[\u0621-\u064A])",
+                              "", part)
             if arabic >= latin:
+                lowered = part.lower()
                 for word, egyptian in _ENGLISH_LEAKS.items():
-                    part = re.sub(rf"\b{word}\b", egyptian, part, flags=re.I)
+                    if word in lowered:
+                        part = re.sub(rf"\b{word}\b", egyptian, part,
+                                      flags=re.I)
+        # Whitespace/punctuation tidy-up stays outside exempt parts too,
+        # so code indentation and URL bytes survive untouched.
+        part = re.sub(r"[ \t]{2,}", " ", part)
+        part = re.sub(r" +([،.؟!])", r"\1", part)
+        part = re.sub(r"([.؟!])[،,]\s*", r"\1 ", part)
+        part = re.sub(r"\n{3,}", "\n\n", part)
         cleaned.append(part)
     out = "".join(cleaned)
-    out = re.sub(r"[ \t]{2,}", " ", out)
-    out = re.sub(r" +([،.؟!])", r"\1", out)
-    out = re.sub(r"([.؟!])[،,]\s*", r"\1 ", out)
     out = re.sub(r"^\s*[،,.]\s*", "", out)
-    out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
 
 
@@ -334,6 +422,10 @@ class Answer:
     provider: str
     model: str | None
     attempts: list[dict] = field(default_factory=list)
+    # Measured, not estimated: how long this reply actually took, and
+    # whether a hedged keyless race produced it (see _race_keyless).
+    latency_ms: float | None = None
+    hedged: bool = False
     # One Arabic sentence for the screen when something went wrong before this
     # answer: a cloud provider that was tried and failed, or a key that is not
     # there. Empty when the answer came from the provider the user asked for.
@@ -1505,6 +1597,218 @@ def user_message(exc: Exception) -> str:
     return "تعذر الرد من مزوّد النموذج."
 
 
+# ------------------------------------------------------- keyless hedged race
+# The two keyless free providers used to run strictly in order: a slow
+# Kilo (or one hanging to its 18s timeout, plus an empty-reply retry)
+# decided the first-reply time while Pollinations sat idle. Now the
+# second keyless provider is *hedged*: it starts only if the first has
+# not answered within the hedge window (or has already failed), the
+# first success wins and the loser is cancelled. A fast first provider
+# therefore costs exactly one free request, as before; a slow or hung
+# one no longer sets the latency. Keyed/local providers are never raced:
+# racing a paid key would double its cost for the same reply.
+KEYLESS_HEDGE_SECONDS = 0.8
+_last_race: dict | None = None
+
+
+def last_race_stats() -> dict | None:
+    """The last keyless race, measured: winner, hedged?, elapsed ms."""
+    return dict(_last_race) if _last_race else None
+
+
+def _record_race(winner: str, names: list[str], hedged: bool,
+                 started: float, *, streamed: bool) -> float:
+    global _last_race
+    elapsed_ms = round((time.monotonic() - started) * 1000, 1)
+    _last_race = {
+        "winner": winner,
+        "providers": list(names),
+        "hedged": bool(hedged),
+        "streamed": bool(streamed),
+        "elapsed_ms": elapsed_ms,
+        "hedge_seconds": KEYLESS_HEDGE_SECONDS,
+    }
+    return elapsed_ms
+
+
+async def _keyless_chat(name, messages, system, attempts):
+    """One keyless provider, with its one empty-reply retry."""
+    for number in (1, 2):
+        try:
+            text, model = await _attempt(name, messages, system)
+            return name, text, model
+        except asyncio.CancelledError:
+            raise  # a cancelled loser is not a failure and records nothing
+        except Exception as exc:  # noqa: BLE001 - classify, then decide
+            failure = _classify(name, exc)
+            attempts.append(_attempt_record(name, failure, number))
+            if failure.kind == "empty" and number < 2:
+                await asyncio.sleep(_backoff(number))
+                continue
+            raise failure from None
+
+
+async def _race_keyless(names, messages, system, attempts):
+    """First keyless success wins. Returns (name, text, model, hedged,
+    elapsed_ms) or None when every keyless provider failed."""
+    started = time.monotonic()
+    tasks: dict[asyncio.Task, str] = {}
+    next_index = 0
+    hedged = False
+
+    def start() -> None:
+        nonlocal next_index
+        name = names[next_index]
+        next_index += 1
+        tasks[asyncio.create_task(
+            _keyless_chat(name, messages, system, attempts))] = name
+
+    start()
+    while tasks:
+        # Wait one hedge window for a lone first provider; after that
+        # (or once racing) wait for whoever finishes first.
+        timeout = KEYLESS_HEDGE_SECONDS if (
+            next_index < len(names) and len(tasks) == 1 and not hedged
+        ) else None
+        done, _pending = await asyncio.wait(
+            tasks.keys(), timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            hedged = True
+            start()
+            continue
+        for task in done:
+            name = tasks.pop(task)
+            if task.cancelled():
+                continue
+            if task.exception() is None:
+                for loser in tasks:
+                    loser.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                elapsed = _record_race(name, names, hedged, started,
+                                       streamed=False)
+                winner, text, model = task.result()
+                return winner, text, model, hedged, elapsed
+            # Failure already recorded; start the next provider at once
+            # instead of waiting out a hedge window for nobody.
+            if next_index < len(names) and not tasks:
+                start()
+    return None
+
+
+async def _keyless_stream_pieces(name, messages, system, attempts):
+    """One keyless stream, with its one empty-reply retry."""
+    for number in (1, 2):
+        emitted = False
+        try:
+            async for piece in _attempt_stream(name, messages, system):
+                if not emitted and not piece.strip():
+                    continue
+                emitted = True
+                yield piece
+            if not emitted:
+                raise ProviderError(
+                    name, "the provider returned nothing", transient=True,
+                    kind="empty",
+                    user_message=f"رد {label_for(name)} جه فاضي.")
+            return
+        except asyncio.CancelledError:
+            raise
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classify, then decide
+            failure = _classify(name, exc)
+            attempts.append(_attempt_record(name, failure, number))
+            if emitted:
+                # Text already reached the client; switching would
+                # duplicate it, so the stream ends honestly.
+                raise ProviderUnavailable(attempts) from None
+            if failure.kind == "empty" and number < 2:
+                await asyncio.sleep(_backoff(number))
+                continue
+            raise failure from None
+
+
+async def _first_piece(agen):
+    async for piece in agen:
+        return piece
+    raise ProviderError("keyless", "the provider returned nothing",
+                        transient=True, kind="empty")
+
+
+async def _race_keyless_stream(names, messages, system, attempts,
+                               on_answer=None, on_notice=None):
+    """Hedged keyless race for streams: first real piece wins.
+
+    Yields the winner's pieces; yields nothing when every keyless
+    provider failed before producing text (failures are in ``attempts``).
+    """
+    started = time.monotonic()
+    agens: dict[str, object] = {}
+    tasks: dict[asyncio.Task, str] = {}
+    next_index = 0
+    hedged = False
+
+    def start() -> None:
+        nonlocal next_index
+        name = names[next_index]
+        next_index += 1
+        agen = _keyless_stream_pieces(name, messages, system, attempts)
+        agens[name] = agen
+        tasks[asyncio.create_task(_first_piece(agen))] = name
+
+    start()
+    while tasks:
+        timeout = KEYLESS_HEDGE_SECONDS if (
+            next_index < len(names) and len(tasks) == 1 and not hedged
+        ) else None
+        done, _pending = await asyncio.wait(
+            tasks.keys(), timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            hedged = True
+            start()
+            continue
+        for task in done:
+            name = tasks.pop(task)
+            if task.cancelled():
+                continue
+            if task.exception() is None:
+                for loser_task, loser_name in list(tasks.items()):
+                    loser_task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                for loser_name, agen in agens.items():
+                    if loser_name != name:
+                        try:
+                            await agen.aclose()
+                        except Exception:  # noqa: BLE001 - already closed
+                            pass
+                _record_race(name, names, hedged, started, streamed=True)
+                _remember(name, model_for(name), streamed=True)
+                if on_answer is not None:
+                    on_answer(name)
+                notice = _notice(attempts, name)
+                if notice and on_notice is not None:
+                    on_notice(notice)
+                yield task.result()
+                async for piece in agens[name]:
+                    yield piece
+                return
+            if next_index < len(names) and not tasks:
+                start()
+
+
+def _keyless_segment(names: list[str], index: int) -> list[str]:
+    segment = []
+    for name in names[index:]:
+        if name not in KEYLESS:
+            break
+        segment.append(name)
+    return segment
+
+
 async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
     """Ask the configured providers in order until one answers.
 
@@ -1515,7 +1819,20 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
     if not names:
         raise ProviderUnavailable([])
     attempts: list[dict] = []
-    for name in names:
+    started = time.monotonic()
+    for index, name in enumerate(names):
+        segment = _keyless_segment(names, index)
+        if len(segment) >= 2:
+            raced = await _race_keyless(segment, messages, system, attempts)
+            if raced is None:
+                break
+            winner, text, model, hedged, _elapsed = raced
+            _remember(winner, model, streamed=False)
+            return Answer(
+                text=text, provider=winner, model=model,
+                attempts=attempts, notice=_notice(attempts, winner),
+                latency_ms=round((time.monotonic() - started) * 1000, 1),
+                hedged=hedged)
         # A keyless provider's quota is shared per server IP, so it gets
         # one try — except an empty reply, which earns exactly one retry
         # before the next provider in the chain takes over.
@@ -1542,6 +1859,7 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
                 model=model,
                 attempts=attempts,
                 notice=_notice(attempts, name),
+                latency_ms=round((time.monotonic() - started) * 1000, 1),
             )
     raise ProviderUnavailable(attempts)
 
@@ -1561,7 +1879,18 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
     if not names:
         raise ProviderUnavailable([])
     attempts: list[dict] = []
-    for name in names:
+    for index, name in enumerate(names):
+        segment = _keyless_segment(names, index)
+        if len(segment) >= 2:
+            yielded = False
+            async for piece in _race_keyless_stream(
+                    segment, messages, system, attempts,
+                    on_answer=on_answer, on_notice=on_notice):
+                yielded = True
+                yield piece
+            if yielded:
+                return
+            break
         tries = 2 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         number = 1
         while number <= tries:

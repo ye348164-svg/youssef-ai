@@ -13,14 +13,8 @@ def test_scaffold_then_search_then_test_through_agent(client, settle, workspace_
     name = _unique("demoapp")
     run = client.post("/api/agent/run", json={"goal": f"اعمل مشروع {name}"})
     task = settle(run)
-    # scaffold is destructive-tier: it parks for approval, nothing created yet
-    assert task["status"] == "awaiting_approval"
-    assert not (workspace_dir / name).exists()
-    # Creation agent: approve the build, then approve the ZIP delivery.
-    for _ in range(2):
-        approval = [a for a in task["approvals"] if a["status"] == "pending"][0]
-        client.post(f"/api/approvals/{approval['id']}/approve", json={})
-        task = settle(task)
+    # Safe creation in the isolated workspace runs immediately.
+    assert task["status"] == "completed", task
     assert task["status"] == "completed", task
     assert (workspace_dir / name / "main.py").is_file()
     assert (workspace_dir / name / "tests" / "test_service.py").is_file()
@@ -51,13 +45,8 @@ def test_scaffold_refuses_to_overwrite(client, workspace_dir):
     name = _unique("twice")
     first = client.post("/api/tools/project_scaffold/run",
                         json={"args": {"name": name, "template": "canvas-game"}})
-    approval = first.json()["approval"]
-    client.post(f"/api/approvals/{approval['id']}/approve", json={})
+    assert first.status_code == 200, first.text
     import time
-    for _ in range(100):
-        if (workspace_dir / name / "index.html").exists():
-            break
-        time.sleep(0.05)
     assert (workspace_dir / name / "index.html").is_file()
     assert "canvas" in (workspace_dir / name / "index.html").read_text(encoding="utf-8")
 
@@ -66,13 +55,8 @@ def test_scaffold_refuses_to_overwrite(client, workspace_dir):
     assert again.status_code == 200  # preview is honest; the run itself refuses
     run = client.post("/api/tools/project_scaffold/run",
                       json={"args": {"name": name, "template": "canvas-game"}})
-    approval2 = run.json()["approval"]
-    client.post(f"/api/approvals/{approval2['id']}/approve", json={})
-    time.sleep(0.5)
-    jobs = client.get("/api/tools/jobs?limit=5").json()["jobs"]
-    mine = [j for j in jobs if j["approval_id"] == approval2["id"]]
-    assert mine and mine[0]["status"] == "failed"
-    assert "already exists" in (mine[0]["error"] or "")
+    assert run.status_code in (400, 409), run.text
+    assert "already exists" in run.text or "موجود" in run.text
 
 
 def test_media_info_identifies_png_wav_and_text(client, workspace_dir):
@@ -99,14 +83,10 @@ def test_media_info_identifies_png_wav_and_text(client, workspace_dir):
     assert task.status_code == 200
 
 
-def test_chart_svg_through_agent_with_approval(client, settle, workspace_dir):
+def test_chart_svg_through_agent_immediately(client, settle, workspace_dir):
     run = client.post("/api/agent/run",
                       json={"goal": "اعمل رسم بياني chart-test.svg: يناير:3,فبراير:7"})
     task = settle(run)
-    assert task["status"] == "awaiting_approval"
-    approval = [a for a in task["approvals"] if a["status"] == "pending"][0]
-    client.post(f"/api/approvals/{approval['id']}/approve", json={})
-    task = settle(task)
     assert task["status"] == "completed", task
     svg = (workspace_dir / "chart-test.svg").read_text(encoding="utf-8")
     assert svg.startswith("<svg") and "يناير" in svg and ">7<" in svg

@@ -297,7 +297,7 @@ def test_a_consumed_approval_is_never_reused_by_a_retry(client, workspace_dir):
                 action="tool",
                 description="اكتب الملف",
                 tool="workspace_write",
-                args={"path": name, "content": "hello"},
+                args={"path": name, "content": "{{prev}}"},
             ),
             PlanStep(index=1, action="tool", description="أفشل", tool="boom", args={}),
         ]

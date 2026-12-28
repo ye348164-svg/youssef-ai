@@ -2,8 +2,11 @@
 reminders, poster images, local text video, and phone commands.
 
 Network access is fixed-host search or the existing SSRF-safe web_fetch.
-Writes stay inside the caller's isolated workspace. Sensitive actions use
-the destructive tier, so the approval gate decides before they run.
+Writes stay inside the caller's isolated workspace and never overwrite:
+creating a project/game/local video/CSV/poster/reminder is TIER_WRITE and
+runs directly. Only sending or writing on the phone (phone_command here;
+shell and paid/key video generation elsewhere) and deletion/overwriting
+stay behind the approval gate.
 """
 import csv
 import html
@@ -150,6 +153,9 @@ def _safe_output(path: str, suffix: str) -> Path:
     target = resolve_path(path)
     if target.is_symlink():
         raise ToolError("symbolic links are not allowed inside the workspace")
+    if target.exists():
+        raise ToolError(f"{path} already exists (موجود قبل كده)؛ "
+                        "مش هكتب فوقه، اختار اسم تاني")
     target.parent.mkdir(parents=True, exist_ok=True)
     return target
 
@@ -164,11 +170,30 @@ def csv_create(path: str, data: str) -> dict:
             rows.append(cells)
     if not rows:
         raise ToolError("بيانات الجدول فاضية")
-    with target.open("w", encoding="utf-8-sig", newline="") as handle:
+    with target.open("x", encoding="utf-8-sig", newline="") as handle:
         csv.writer(handle).writerows(rows)
+    # Self-check: what is on disk must read back as exactly these rows.
+    back = list(csv.reader(io.StringIO(
+        target.read_text(encoding="utf-8-sig"))))
+    if back != rows:
+        raise ToolError("الجدول اتكتب بس التحقق الذاتي وقع؛ الملف موجود للفحص")
+    numeric = {}
+    for index, name in enumerate(rows[0]):
+        values = []
+        for row in rows[1:]:
+            if index < len(row):
+                try:
+                    values.append(float(row[index]))
+                except ValueError:
+                    pass
+        if values:
+            numeric[name or f"column_{index + 1}"] = {
+                "count": len(values), "sum": sum(values),
+                "average": round(sum(values) / len(values), 4)}
     return {"path": path, "rows": len(rows),
             "columns": max(len(row) for row in rows),
-            "bytes": target.stat().st_size}
+            "bytes": target.stat().st_size, "numeric": numeric,
+            "verified": True}
 
 
 def csv_summary(path: str) -> dict:
@@ -251,6 +276,15 @@ def reminder_create(title: str, due: str = "") -> dict:
         raise ToolError("اكتب التذكير")
     _ensure_reminders()
     with connect() as c:
+        existing = c.execute(
+            "SELECT id FROM reminders WHERE user_id IS ? AND title=? "
+            "AND due=? AND done=0",
+            (current_user_id(), clean[:300], (due or "")[:80]),
+        ).fetchone()
+        if existing is not None:
+            return {"id": existing[0], "title": clean, "due": due,
+                    "saved": True, "duplicate": True,
+                    "note": "التذكير ده محفوظ عندك أصلًا، ما اتكررش"}
         cur = c.execute(
             "INSERT INTO reminders(user_id,title,due) VALUES(?,?,?)",
             (current_user_id(), clean[:300], (due or "")[:80]),
@@ -274,20 +308,30 @@ def reminder_list() -> dict:
 def image_poster(path: str, title: str, subtitle: str = "") -> dict:
     """Create a YE green/black SVG poster image."""
     target = _safe_output(path, ".svg")
-    safe_title = html.escape((title or "YOUSSEF AI")[:90])
+    clean_title = (title or "YOUSSEF AI")[:90]
+    safe_title = html.escape(clean_title)
     safe_sub = html.escape((subtitle or "")[:140])
+    title_size = 72 if len(clean_title) <= 22 else 52 if len(clean_title) <= 40 else 40
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350">
-<rect width="100%" height="100%" fill="#0a0a0c"/>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#0a0a0c"/><stop offset="1" stop-color="#14240a"/>
+</linearGradient></defs>
+<rect width="100%" height="100%" fill="url(#bg)"/>
 <circle cx="900" cy="180" r="150" fill="#a3e635" opacity="0.9"/>
+<circle cx="120" cy="1180" r="90" fill="#a3e635" opacity="0.16"/>
 <text x="80" y="150" font-family="Arial" font-size="92" font-weight="800" fill="#ffffff">YE<tspan fill="#a3e635">.</tspan></text>
-<text x="80" y="560" font-family="Arial" font-size="72" font-weight="700" fill="#ffffff">{safe_title}</text>
+<text x="80" y="560" font-family="Arial" font-size="{title_size}" font-weight="700" fill="#ffffff">{safe_title}</text>
 <text x="80" y="670" font-family="Arial" font-size="38" fill="#c9c9d1">{safe_sub}</text>
 <rect x="80" y="760" width="220" height="14" rx="7" fill="#a3e635"/>
+<text x="80" y="1260" font-family="Arial" font-size="30" fill="#8b8b96">X Ai</text>
 </svg>
 '''
-    target.write_text(svg, encoding="utf-8")
+    import xml.etree.ElementTree as _ET
+    _ET.fromstring(svg)  # self-check before anything is written
+    with target.open("x", encoding="utf-8") as handle:
+        handle.write(svg)
     return {"path": path, "format": "svg", "width": 1080, "height": 1350,
-            "bytes": target.stat().st_size}
+            "bytes": target.stat().st_size, "verified": True}
 
 
 _VIDEO_STYLES = {
@@ -348,6 +392,9 @@ def text_video(output: str, title: str, scenes: str = "",
     if shutil.which("ffmpeg") is None:
         raise ToolError("ffmpeg مش متاح على السيرفر ده")
     target = _safe_output(output, ".mp4")
+    if target.with_suffix(".srt").exists():
+        raise ToolError(f"{target.with_suffix('.srt').name} already exists "
+                        "(موجود قبل كده)؛ مش هكتب فوقه، اختار اسم تاني")
     style = style if style in _VIDEO_STYLES else "social"
     aspect = aspect_ratio if aspect_ratio in _VIDEO_SIZES else "9:16"
     width, height = _VIDEO_SIZES[aspect]
@@ -421,6 +468,7 @@ def text_video(output: str, title: str, scenes: str = "",
         for path in text_files:
             path.unlink(missing_ok=True)
     if proc.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        target.unlink(missing_ok=True)
         tail = (proc.stderr or b"").decode("utf-8", "replace")[-400:]
         raise ToolError(f"ffmpeg معرفش يعمل الفيديو: {tail.strip()}")
     captions = target.with_suffix(".srt")
@@ -435,6 +483,7 @@ def text_video(output: str, title: str, scenes: str = "",
             "width": width, "height": height,
             "duration_seconds": info.get("duration_seconds") or total,
             "bytes": target.stat().st_size, "provider": "local-ffmpeg",
+            "verified": info.get("kind") == "video",
             "captions": str(captions.relative_to(workspace_root())),
             "kind": "local animated video with rendered text and music",
             "note": ("فيديو محلي متحرك بنص ظاهر وموسيقى مولّدة محليًا؛ "
@@ -469,7 +518,7 @@ PRACTICAL_TOOLS = [
          func=web_search, tier=TIER_READ_ONLY, sandbox=SANDBOX_NONE, timeout=30),
     Tool(name="csv_create", description="اعمل جدول CSV من بيانات.",
          params={"path": "مسار .csv", "data": "صفوف مفصولة بفواصل وسطور"},
-         func=csv_create, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_WORKSPACE),
+         func=csv_create, tier=TIER_WRITE, sandbox=SANDBOX_WORKSPACE),
     Tool(name="csv_summary", description="لخص جدول CSV وحسابات أعمدته الرقمية.",
          params={"path": "مسار .csv"}, func=csv_summary,
          tier=TIER_READ_ONLY, sandbox=SANDBOX_WORKSPACE),
@@ -478,19 +527,19 @@ PRACTICAL_TOOLS = [
          func=text_extract, tier=TIER_READ_ONLY, sandbox=SANDBOX_WORKSPACE),
     Tool(name="reminder_create", description="احفظ مهمة أو تذكير في حساب المستخدم.",
          params={"title": "نص التذكير", "due": "الموعد كنص"},
-         func=reminder_create, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_NONE),
+         func=reminder_create, tier=TIER_WRITE, sandbox=SANDBOX_WORKSPACE),
     Tool(name="reminder_list", description="اعرض مهام وتذكيرات المستخدم.",
          params={}, func=reminder_list, tier=TIER_READ_ONLY, sandbox=SANDBOX_NONE),
     Tool(name="image_poster", description="اعمل صورة بوستر SVG بهوية YE.",
          params={"path": "مسار .svg", "title": "العنوان", "subtitle": "عنوان فرعي"},
-         func=image_poster, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_WORKSPACE),
+         func=image_poster, tier=TIER_WRITE, sandbox=SANDBOX_WORKSPACE),
     Tool(name="text_video",
          description=("اعمل فيديو MP4 محلي متحرك بنص عربي ظاهر وموسيقى وترجمة "
                       "SRT، بأنماط سينمائي/أنمي/كرتون/شرح/سوشيال."),
          params={"output": "مسار .mp4", "title": "العنوان",
                  "scenes": "مشهد في كل سطر", "style": "cinematic/anime/cartoon/explainer/social",
                  "seconds": "المدة الكلية (٣-٣٠)", "aspect_ratio": "9:16 أو 16:9 أو 1:1"},
-         func=text_video, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_PROCESS, timeout=130),
+         func=text_video, tier=TIER_WRITE, sandbox=SANDBOX_PROCESS, timeout=130),
     Tool(name="phone_command", description="ابعت أمر لتليفون المستخدم المقترن بإذنه.",
          params={"action": "open/send/type/back/home", "app": "التطبيق",
                  "contact": "الشخص", "text": "النص"},

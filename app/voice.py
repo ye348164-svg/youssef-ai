@@ -48,6 +48,8 @@ import subprocess
 import threading
 import time
 import wave
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -131,6 +133,20 @@ PITCH_RANGE = (-50, 50)     # Hz offset
 ENERGY_RANGE = (0, 100)     # 50 = unchanged loudness
 PREVIEW_TEXT = ("أهلًا بيك في X AI. ده صوت تجريبي، "
                 "اسمعه كويس واختار الصوت اللي يعجبك.")
+# Short Egyptian phrases the live UI says again and again. They are
+# prewarmed into the TTS cache (server + clients fetch the same list
+# from /api/voice/options) so the wake greeting and live prompts play
+# instantly instead of waiting on a fresh synthesis every time.
+COMMON_PHRASES = (
+    "أهلًا عايز إيه؟",
+    "سامعك، اتكلم.",
+    "تمام، سامعك، اتكلم.",
+    "دورك، سامعك.",
+    "استنى شوية، لسه بيفكر.",
+    "ما سمعتش كلام واضح، حاول تاني.",
+    "حاضر، بجهز الرد.",
+    "تمام، خلصت.",
+)
 DEFAULT_SETTINGS = {"voice": DEFAULT_VOICE, "preset": "custom",
                     "rate_percent": OWNER_TONE["rate_percent"],
                     "pitch_hz": OWNER_TONE["pitch_hz"],
@@ -235,6 +251,16 @@ def voice_options() -> dict:
         "owner_tone": dict(OWNER_TONE),
         "egyptian_voices": list(EGYPTIAN_VOICES),
         "preview_text": PREVIEW_TEXT,
+        "preview_url": "/api/voice/preview",
+        "speak_url": "/api/voice/speak",
+        "settings_url": "/api/voice/settings",
+        "google_used": False,
+        "common_phrases": list(COMMON_PHRASES),
+        "cache": tts_cache_stats(),
+        "sentence_splitting": {
+            "first_chunk_max_chars": 80, "chunk_max_chars": 180,
+            "note": ("الرد الطويل بيتقسم جمل: أول جملة قصيرة توصل "
+                     "بسرعة والباقي بيتحضر وراها.")},
         "settings": voice_settings(),
         "owner_voice": owner_voice_profile() or {
             "exists": False, "enabled": False, "scope": "global",
@@ -436,6 +462,8 @@ def status() -> dict:
             "owner_tone": dict(OWNER_TONE),
             "options_url": "/api/voice/options",
             "preview_url": "/api/voice/preview",
+            "common_phrases": list(COMMON_PHRASES),
+            "cache": tts_cache_stats(),
             "settings": settings,
             "fallback_provider": (config.VOICE_PROVIDER or "configured")
             if configured else None,
@@ -520,12 +548,81 @@ def transcribe(audio: bytes, filename: str = "voice.webm",
 
 # ------------------------------------------------------------------------ TTS
 def _clean_for_speech(text: str) -> str:
+    """Written reply -> text an Egyptian voice can say naturally.
+
+    Markdown, links, emoji and code never reach the synthesizer; the
+    product name is spelled the way it is pronounced, and ellipsis /
+    repeated punctuation become a single spoken pause.
+    """
     clean = (text or "").strip()
+    try:
+        from .providers import clean_reply
+
+        clean = clean_reply(clean)
+    except Exception:  # noqa: BLE001 - speech cleanup must not fail TTS
+        pass
     clean = re.sub(r"```.*?```", " ", clean, flags=re.S)
-    clean = re.sub(r"https?://\S+", "لينك", clean)
-    clean = re.sub(r"[*_#>`~|]", " ", clean)
+    clean = re.sub(r"`([^`]*)`", r"\1", clean)
+    clean = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", clean)
+    clean = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", clean)
+    clean = re.sub(r"https?://\S+", " ", clean)
+    clean = re.sub(r"\bwww\.\S+", " ", clean)
+    clean = clean.replace("%", " في المية ").replace("٪", " في المية ")
+    clean = clean.replace("&", " و ").replace("@", " ").replace("/", " ")
+    clean = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", clean)
+    clean = re.sub(r"(?m)^\s*[-*+•]\s+", "", clean)
+    clean = re.sub(r"(?m)^\s*\d+[.)]\s+", "", clean)
+    clean = clean.replace("X AI", "إكس إيه آي").replace("x ai", "إكس إيه آي")
+    clean = clean.replace("YOUSSEF AI", "إكس إيه آي")
+    # Emoji / pictographs / dingbats: spoken as nothing, not as names.
+    clean = re.sub(
+        "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]", " ", clean)
+    clean = re.sub(r"[*_#>`~|\\]", " ", clean)
+    clean = clean.replace("…", "، ").replace("...", "، ")
+    clean = re.sub(r"([.!؟?،؛:])\1+", r"\1", clean)
+    clean = re.sub(r"\s+([.!؟?،؛:])", r"\1", clean)
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!؟?…])\s+|(?<=[،؛:])\s+|\n+")
+
+
+def split_sentences(text: str, max_chars: int = 180,
+                    first_max_chars: int = 80) -> list[str]:
+    """Split a reply into speakable chunks, first one deliberately short.
+
+    Live playback starts on the first chunk while the rest is still
+    being synthesized, so a short first chunk is what makes the voice
+    feel instant. Arabic clause punctuation (، ؛) counts as a break,
+    tiny fragments merge into their neighbour, and an over-long
+    sentence is cut at the last space before the limit.
+    """
+    clean = _clean_for_speech(text)
+    if not clean:
+        return []
+    max_chars = max(40, int(max_chars))
+    first_max_chars = max(30, min(int(first_max_chars), max_chars))
+    pieces = [p.strip() for p in _SENTENCE_END.split(clean) if p.strip()]
+    # Re-attach a soft terminator so each chunk keeps its prosody.
+    chunks: list[str] = []
+    for piece in pieces:
+        limit = first_max_chars if not chunks else max_chars
+        merge_limit = first_max_chars if len(chunks) == 1 else max_chars
+        if chunks and len(chunks[-1]) < 28 and \
+                len(chunks[-1]) + 1 + len(piece) <= merge_limit:
+            chunks[-1] = f"{chunks[-1]} {piece}"
+            continue
+        while len(piece) > limit:
+            cut = piece.rfind(" ", 0, limit)
+            if cut < limit // 3:
+                cut = limit
+            chunks.append(piece[:cut].strip())
+            piece = piece[cut:].strip()
+            limit = max_chars
+        if piece:
+            chunks.append(piece)
+    return [c for c in chunks if c]
 
 
 def _load_edge_tts():
@@ -576,26 +673,86 @@ async def _edge_synthesize_async(text: str, voice: str, rate: str,
     return bytes(audio)
 
 
-_TTS_CACHE: dict[tuple, bytes] = {}
-_TTS_CACHE_ORDER: list[tuple] = []
+_TTS_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
+_TTS_CACHE_ORDER: list[tuple] = []  # mirror of cache order (back-compat)
 _TTS_CACHE_LOCK = threading.Lock()
-_TTS_CACHE_MAX = 64
+_TTS_CACHE_MAX = 96
+_TTS_CACHE_MAX_BYTES = 8 * 1024 * 1024
+_TTS_CACHE_BYTES = 0
+_TTS_STATS = {"hits": 0, "misses": 0, "evictions": 0, "prewarmed": 0}
+_TTS_INFLIGHT: dict[tuple, threading.Event] = {}
+_VOICE_DOWN_UNTIL: dict[str, float] = {}
+
+
+def tts_cache_stats() -> dict:
+    with _TTS_CACHE_LOCK:
+        return {"entries": len(_TTS_CACHE), "bytes": _TTS_CACHE_BYTES,
+                "max_entries": _TTS_CACHE_MAX,
+                "max_bytes": _TTS_CACHE_MAX_BYTES, **_TTS_STATS}
+
+
+def clear_tts_cache() -> None:
+    global _TTS_CACHE_BYTES
+    with _TTS_CACHE_LOCK:
+        _TTS_CACHE.clear()
+        _TTS_CACHE_ORDER.clear()
+        _TTS_CACHE_BYTES = 0
+
+
+def _cache_put_locked(key: tuple, audio: bytes) -> None:
+    global _TTS_CACHE_BYTES
+    if len(audio) > _TTS_CACHE_MAX_BYTES:
+        return  # one huge reply must not flush every common phrase
+    # Recompute from the dict so an external clear() can never leave
+    # the byte counter lying (the cache is capped at 96 entries).
+    _TTS_CACHE_BYTES = sum(len(v) for v in _TTS_CACHE.values())
+    old = _TTS_CACHE.pop(key, None)
+    if old is not None:
+        _TTS_CACHE_BYTES -= len(old)
+    _TTS_CACHE[key] = audio
+    _TTS_CACHE_BYTES += len(audio)
+    while len(_TTS_CACHE) > _TTS_CACHE_MAX or \
+            _TTS_CACHE_BYTES > _TTS_CACHE_MAX_BYTES:
+        _evicted_key, evicted = _TTS_CACHE.popitem(last=False)
+        _TTS_CACHE_BYTES -= len(evicted)
+        _TTS_STATS["evictions"] += 1
+    _TTS_CACHE_ORDER[:] = list(_TTS_CACHE.keys())
 
 
 def _edge_synthesize(text: str, voice: str, rate: str, pitch: str,
                      volume: str = "+0%") -> bytes:
+    """Cached synthesis: LRU, byte-capped, single-flight per phrase.
+
+    Two live replies asking for the same sentence at once share one
+    synthesis instead of racing the free service twice.
+    """
     key = (text, voice, rate, pitch, volume)
+    while True:
+        with _TTS_CACHE_LOCK:
+            cached = _TTS_CACHE.get(key)
+            if cached:
+                _TTS_CACHE.move_to_end(key)
+                _TTS_CACHE_ORDER[:] = list(_TTS_CACHE.keys())
+                _TTS_STATS["hits"] += 1
+                return cached
+            event = _TTS_INFLIGHT.get(key)
+            if event is None:
+                event = threading.Event()
+                _TTS_INFLIGHT[key] = event
+                _TTS_STATS["misses"] += 1
+                break  # we are the leader
+        event.wait(timeout=45)  # follower: leader fills the cache
+    try:
+        audio = _edge_synthesize_uncached(text, voice, rate, pitch, volume)
+    except BaseException:
+        with _TTS_CACHE_LOCK:
+            _TTS_INFLIGHT.pop(key, None)
+        event.set()
+        raise
     with _TTS_CACHE_LOCK:
-        cached = _TTS_CACHE.get(key)
-    if cached:
-        return cached
-    audio = _edge_synthesize_uncached(text, voice, rate, pitch, volume)
-    with _TTS_CACHE_LOCK:
-        if key not in _TTS_CACHE:
-            _TTS_CACHE[key] = audio
-            _TTS_CACHE_ORDER.append(key)
-            while len(_TTS_CACHE_ORDER) > _TTS_CACHE_MAX:
-                _TTS_CACHE.pop(_TTS_CACHE_ORDER.pop(0), None)
+        _cache_put_locked(key, audio)
+        _TTS_INFLIGHT.pop(key, None)
+    event.set()
     return audio
 
 
@@ -655,6 +812,23 @@ def _format_volume(energy: float) -> str:
     """Energy 0..100 -> edge-tts volume offset (50 = unchanged)."""
     value = int(round(_clamp(energy, ENERGY_RANGE))) - 50
     return f"{value:+d}%"
+
+
+def _synthesize_candidate(clean: str, candidate: str, rate: str,
+                          pitch: str, volume: str) -> tuple[bytes, int]:
+    """One voice, whole text. Long replies synthesize sentence chunks
+    in parallel (each chunk cached on its own) and join the MP3
+    frames, so a long answer is not one slow serial synthesis."""
+    if len(clean) <= 300:
+        return _edge_synthesize(clean, candidate, rate, pitch, volume), 1
+    chunks = split_sentences(clean)
+    if len(chunks) <= 1:
+        return _edge_synthesize(clean, candidate, rate, pitch, volume), 1
+    with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+        parts = list(pool.map(
+            lambda chunk: _edge_synthesize(
+                chunk, candidate, rate, pitch, volume), chunks))
+    return b"".join(parts), len(chunks)
 
 
 def speak_with_info(text: str, voice: str = "",
@@ -732,6 +906,15 @@ def speak_with_info(text: str, voice: str = "",
                              or not (voice or "").strip()):
         order = [base_voice] + [v for v in EGYPTIAN_VOICES
                                 if v != base_voice]
+        # Circuit breaker: a voice the service just closed on (live:
+        # Shakir) is skipped for 10 minutes when the other Egyptian
+        # voice can answer immediately, instead of every live reply
+        # paying the failure delay. Explicit previews still try it.
+        if not explicit:
+            healthy = [v for v in order
+                       if _VOICE_DOWN_UNTIL.get(v, 0) <= time.monotonic()]
+            if healthy:
+                order = healthy
         for candidate in order:
             # The owner's pitch offset is relative to its base voice; on
             # a fallback voice keep the caller's own pitch only.
@@ -739,21 +922,24 @@ def speak_with_info(text: str, voice: str = "",
                 settings["pitch_hz"]
                 + (owner_pitch if owner and candidate == base_voice else 0))
             try:
-                audio = _edge_synthesize(clean, candidate, rate,
-                                         cand_pitch, volume)
+                audio, chunk_count = _synthesize_candidate(
+                    clean, candidate, rate, cand_pitch, volume)
+                _VOICE_DOWN_UNTIL.pop(candidate, None)
                 owner_applied = bool(owner and candidate == base_voice)
                 return {
                     "audio": audio, "media_type": "audio/mpeg",
+                    "chunks": chunk_count, "google_used": False,
                     "provider": "edge-tts", "voice": candidate,
                     "rate": rate, "pitch": cand_pitch, "volume": volume,
                     "energy": energy,
                     "preset": settings["preset"], "source": source,
                     "settings": settings,
-                    "owner_applied": bool(owner_applied or source == "owner_tone_default"),
-                    "personal_applied": bool(owner_applied or source == "owner_tone_default"),
+                    "owner_applied": bool(owner_applied or (source == "owner_tone_default" and candidate == base_voice)),
+                    "personal_applied": bool(owner_applied or (source == "owner_tone_default" and candidate == base_voice)),
                     "cloning": "approximation_only" if owner or source == "owner_tone_default" else None,
                 }
             except Exception as exc:  # noqa: BLE001 - fallback chain
+                _VOICE_DOWN_UNTIL[candidate] = time.monotonic() + 600
                 errors.append(f"{candidate}: {type(exc).__name__}")
     if _configured_provider():
         provider_voice = voice if requested is None else ""
@@ -797,6 +983,45 @@ def preview_voice(voice: str = "", rate_percent=None, pitch_hz=None,
         sample, voice=voice, rate_percent=rate_percent,
         pitch_hz=pitch_hz, energy=energy, preset=preset,
         use_saved_settings=False, use_owner_voice=False)
+
+
+def prewarm_common_phrases(phrases=None) -> dict:
+    """Fill the cache with the live phrases, default owner tone.
+
+    Best-effort by design: a phrase that fails (offline server, rate
+    limit) is counted, never raised — prewarm must not break startup
+    or a request. Already-cached phrases cost nothing.
+    """
+    wanted = [str(p).strip() for p in (phrases or COMMON_PHRASES)
+              if str(p).strip()][:16]
+    warmed = failed = 0
+    for phrase in wanted:
+        try:
+            speak_with_info(phrase, use_saved_settings=False)
+            warmed += 1
+        except Exception:  # noqa: BLE001 - prewarm is best-effort
+            failed += 1
+    with _TTS_CACHE_LOCK:
+        _TTS_STATS["prewarmed"] += warmed
+    return {"warmed": warmed, "failed": failed,
+            "phrases": wanted, "cache": tts_cache_stats()}
+
+
+_PREWARM_STARTED = False
+_PREWARM_LOCK = threading.Lock()
+
+
+def prewarm_common_phrases_async() -> bool:
+    """Start one background prewarm; returns False if already started
+    or edge-tts is unavailable. Safe to call on every boot/request."""
+    global _PREWARM_STARTED
+    with _PREWARM_LOCK:
+        if _PREWARM_STARTED or not _edge_enabled():
+            return False
+        _PREWARM_STARTED = True
+    threading.Thread(target=prewarm_common_phrases, daemon=True,
+                     name="xai-voice-prewarm").start()
+    return True
 
 
 # ---------------------------------------------------------- owner voice

@@ -1,4 +1,4 @@
-"""X AI 3.1: owner-measured default tone, blue simple UI, TTS cache."""
+"""X AI 4.0: owner-measured default tone, blue simple UI, TTS cache."""
 from pathlib import Path
 
 from app import voice
@@ -48,7 +48,7 @@ def test_blue_simple_ui_android_and_web():
     assert "Color.rgb(59, 130, 246)" in main
     assert "Color.rgb(170, 238, 58)" not in main
     assert 'draftVoice = "eg_male"' in main
-    assert "X AI 3.1" in main
+    assert "X AI 4.0" in main
 
 
 def test_reference_layout_drawer_starters_plus_live():
