@@ -81,7 +81,7 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI 4.0 design tokens: minimal chat simplicity, blue
+    // X AI 5.0 design tokens: minimal chat simplicity, blue
     // accent, calm blue-grey surfaces, one blue accent (the dot
     // in the X. mark) reserved for action/state. 8dp spacing rhythm,
     // 18-28dp radii, bold display type over quiet 13-14sp support text.
@@ -266,7 +266,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 4.0 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 5.0 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -517,7 +517,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 4.0 · الحفظ تلقائي", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 5.0 · الحفظ تلقائي", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -2444,7 +2444,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 4.0 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 5.0 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 

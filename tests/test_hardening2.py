@@ -221,7 +221,7 @@ def test_a_provider_error_never_reaches_the_client_or_the_log(client, monkeypatc
         raise RuntimeError(f"provider rejected key {secret} for https://api.example.com")
 
     monkeypatch.setattr(main_module, "chat", boom)
-    response = client.post("/api/chat", json={"message": "hello"})
+    response = client.post("/api/chat", json={"message": "اشرح الثقوب السوداء"})
     captured = capsys.readouterr()
 
     assert response.status_code == 503

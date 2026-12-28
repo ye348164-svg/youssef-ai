@@ -573,6 +573,10 @@ def _clean_for_speech(text: str) -> str:
     clean = re.sub(r"(?m)^\s*[-*+•]\s+", "", clean)
     clean = re.sub(r"(?m)^\s*\d+[.)]\s+", "", clean)
     clean = clean.replace("X AI", "إكس إيه آي").replace("x ai", "إكس إيه آي")
+    for a,b in (("AI","إيه آي"),("APK","إيه بي كيه"),("ZIP","زيب"),("MP4","إم بي فور"),("PDF","بي دي إف"),("يعني ايه","يعني إيه"),("علشان","عشان"),("لأجل","عشان"),("سوف ","ه"),("لن ","مش ه")):
+        clean=clean.replace(a,b)
+    clean=re.sub(r"(\d+)\s*جنيه",r"\1 جنيه",clean)
+    clean=clean.replace(" + "," زائد ").replace(" = "," يساوي ").replace(" × "," في ").replace(" ÷ "," على ")
     clean = clean.replace("YOUSSEF AI", "إكس إيه آي")
     # Emoji / pictographs / dingbats: spoken as nothing, not as names.
     clean = re.sub(

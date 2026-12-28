@@ -18,6 +18,8 @@ it does not recognise returns None and the normal tool/model path runs.
 from __future__ import annotations
 
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from . import identity as _identity
 from . import memory
@@ -383,6 +385,26 @@ def recall_answer(message: str) -> str | None:
     return f"أيوه فاكر: {listing}."
 
 
+
+# ------------------------------------------------------------------ utilities
+def utility_answer(message: str) -> str | None:
+    text=" ".join((message or "").strip().split()); folded=normalize(text)
+    if len(text)>160: return None
+    if folded in ("اهلا","أهلا","سلام","السلام عليكم","هاي","hi","hello","صباح الخير","مساء الخير"):
+        return "أهلًا بيك! عامل إيه؟ قولي عايز نعمل إيه النهارده."
+    if any(x in folded for x in ("الساعه كام","الساعة كام","الوقت كام","كام الساعه")):
+        now=datetime.now(ZoneInfo("Africa/Cairo")); return f"الساعة دلوقتي {now:%I:%M %p} بتوقيت القاهرة."
+    if any(x in folded for x in ("النهارده ايه","تاريخ النهارده","انهارده كام","اليوم ايه")):
+        now=datetime.now(ZoneInfo("Africa/Cairo")); days=["الاتنين","التلات","الأربع","الخميس","الجمعة","السبت","الحد"]
+        return f"النهارده {days[now.weekday()]} {now:%d/%m/%Y}."
+    m=re.search(r"(\d+(?:\.\d+)?)\s*(كم|كيلو|كيلومتر|متر|سم|سنتيمتر|كيلو جرام|جرام|لتر|مللي|ساعه|ساعة|دقيقه|دقيقة)\s*(?:ب|في|يساوي|=|ل)?\s*(متر|سم|سنتيمتر|كم|ميل|جرام|كيلو|لتر|مللي|دقيقه|دقيقة|ثانيه|ثانية)?",text)
+    if m and any(x in folded for x in ("حول","حوّل","كام","يساوي")):
+        v=float(m.group(1)); a=m.group(2); b=m.group(3) or ""
+        conv={("كم","متر"):1000,("كيلومتر","متر"):1000,("متر","سم"):100,("متر","سنتيمتر"):100,("سم","متر"):.01,("سنتيمتر","متر"):.01,("كيلو","جرام"):1000,("كيلو جرام","جرام"):1000,("جرام","كيلو"):.001,("لتر","مللي"):1000,("مللي","لتر"):.001,("ساعه","دقيقه"):60,("ساعة","دقيقة"):60,("دقيقه","ثانيه"):60,("دقيقة","ثانية"):60}
+        f=conv.get((a,b))
+        if f: return f"{_format_number(v)} {a} = {_format_number(v*f)} {b}."
+    return None
+
 # ------------------------------------------------------------------ entry point
 def fast_answer(message: str) -> dict | None:
     """{answer, tool} for identity / calculator / recall, else None.
@@ -390,13 +412,9 @@ def fast_answer(message: str) -> dict | None:
     Capture is separate: the caller saves facts first, then asks here, so
     a statement is acknowledged and a question is answered from storage.
     """
-    answer = identity_answer(message)
-    if answer:
-        return {"answer": answer, "tool": "identity"}
-    answer = calculator_answer(message)
-    if answer:
-        return {"answer": answer, "tool": "calculator"}
-    answer = recall_answer(message)
-    if answer:
-        return {"answer": answer, "tool": "memory_recall"}
+    parts=[]; tools=[]
+    for fn,tool in ((identity_answer,"identity"),(calculator_answer,"calculator"),(recall_answer,"memory_recall"),(utility_answer,"utility")):
+        ans=fn(message)
+        if ans and ans not in parts: parts.append(ans); tools.append(tool)
+    if parts: return {"answer":" ".join(parts),"tool":"+ ".join(tools).replace(" ","")}
     return None

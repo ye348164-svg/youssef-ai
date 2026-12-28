@@ -42,7 +42,7 @@ def test_planner_routes_anime_and_cinematic(monkeypatch):
     monkeypatch.setattr("app.video_provider.provider_status",
                         lambda: {"configured": False})
     steps = planner.plan("اعمل فيديو أنمي: بطل يجري في مدينة مستقبلية")
-    assert steps[0].tool == "text_video"
+    assert steps[0].tool == "video_create"
     assert steps[0].args["style"] == "anime"
     # Explicit provider request (or a configured key) uses the generator.
     steps = planner.plan("اعمل فيديو سينمائي بمفتاح المزود: رجل في مخبز قديم")

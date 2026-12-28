@@ -37,7 +37,7 @@ def test_many_practical_tools_registered_with_approvals():
 @pytest.mark.parametrize("goal,tool", [
     ("اعمل تطبيق", "project_build"),
     ("اعمل لعبة", "project_build"),
-    ("اعمل فيديو عن الفضاء", "text_video"),
+    ("اعمل فيديو عن الفضاء", "video_create"),
     ("ابحث على النت عن مصر", "web_search"),
     ("احسب 12*8", "calculator"),
     ("فكرني أشرب مية", "reminder_create"),
@@ -120,7 +120,7 @@ def test_chat_video_request_creates_mp4_immediately(client, monkeypatch):
     first = client.post("/api/chat", headers=headers,
                         json={"message": "اعمل فيديو عن مدينة المستقبل"})
     body = first.json()
-    assert body["tool"] == "text_video"
+    assert body["tool"] == "video_create"
     assert body["task_status"] == "completed"
     assert ".mp4" in body["answer"]
     assert "/api/files/download?path=" in body["answer"]
