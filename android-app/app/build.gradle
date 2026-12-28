@@ -47,8 +47,8 @@ android {
         applicationId "com.youssefai.app"
         minSdk 26
         targetSdk target
-        versionCode 31
-        versionName "7.7"
+        versionCode 32
+        versionName "7.8"
         buildConfigField "String", "DEFAULT_SERVER_URL",
                 "\"" + serverUrl.replace("\\", "\\\\")
                         .replace("\"", "\\\"") + "\"")

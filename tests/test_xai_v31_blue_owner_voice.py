@@ -48,7 +48,7 @@ def test_blue_simple_ui_android_and_web():
     assert "Color.rgb(56, 150, 248)" in main
     assert "Color.rgb(170, 238, 58)" not in main
     assert 'draftVoice = "eg_male"' in main
-    assert "X AI 7.7" in main
+    assert "X AI 7.8" in main
 
 
 def test_reference_layout_drawer_starters_plus_live():

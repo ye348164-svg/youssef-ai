@@ -18,6 +18,12 @@ os.environ["EDGE_TTS_ENABLED"] = "1"
 os.environ["WEB_ACCESS_ENABLED"] = "1"
 os.environ["VIDEO_PROVIDER_ENABLED"] = "1"
 os.environ["XAI_DISABLE_VOICE_PREWARM"] = "1"
+# The whole suite shares one session DB/client, so production register/
+# guest caps (30/hour per client) make late tests flake depending on
+# order and speed. Raise them here; limit-specific tests monkeypatch
+# the env var down themselves.
+os.environ.setdefault("RATE_LIMIT_REGISTER", "100000")
+os.environ.setdefault("RATE_LIMIT_GUEST", "100000")
 os.environ["DATABASE_PATH"] = str(_TMP / "test.db")
 os.environ["WORKSPACE_DIR"] = str(_TMP / "workspace")
 os.environ["AUDIT_ANCHOR_PATH"] = str(_TMP / "audit_anchor.jsonl")

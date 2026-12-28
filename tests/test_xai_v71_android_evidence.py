@@ -1,4 +1,4 @@
-"""7.7 must change Android code, not only the version label.
+"""7.8 must change Android code, not only the version label.
 
 Regression guard for the 6.2 -> 7.0 delivery where classes.dex and
 resources were byte-identical because no Java source changed.
@@ -39,5 +39,5 @@ def test_android_71_no_trial_host_or_database_secret_in_source():
     gradle = (ROOT / "android-app/app/build.gradle").read_text(encoding="utf-8")
     manifest = (ROOT / "android-app/app/src/main/AndroidManifest.xml").read_text(
         encoding="utf-8")
-    assert 'versionName "7.7"' in gradle
-    assert 'android:versionName="7.7"' in manifest
+    assert 'versionName "7.8"' in gradle
+    assert 'android:versionName="7.8"' in manifest
