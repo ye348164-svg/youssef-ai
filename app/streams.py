@@ -44,6 +44,16 @@ WRITE_ATTEMPTS = 4
 # How many characters of a reply are held back before being sent, so a secret
 # split across two pieces is masked before any of it leaves the server.
 HOLD_CHARS = 32
+# A provider that streams forever (or slow-drips) must not hold the
+# connection, the memory and the event table without bound. Past these
+# caps the reply stops as partial: what was sent stays sent and saved,
+# and no end event pretends it finished.
+MAX_REPLY_CHARS = 32_000
+MAX_STREAM_SECONDS = 600.0
+# How often a waiting stream re-checks whether the client is still
+# there. Without it, a disconnect during a hung provider call was only
+# noticed when (if) the next chunk arrived.
+DISCONNECT_POLL_SECONDS = 0.25
 
 
 class StreamError(Exception):
@@ -309,6 +319,66 @@ async def _disconnected(check) -> bool:
     return bool(result)
 
 
+class _ClientGone(Exception):
+    """The client disconnected while the provider had not answered yet."""
+
+
+async def _next_chunk(agen, is_disconnected):
+    """The next provider chunk, or _ClientGone / StopAsyncIteration.
+
+    The chunk is awaited as a task so a disconnect can be noticed
+    while the provider is silent, not only after it speaks. Cancelling
+    the caller cancels the chunk wait too — no orphan task keeps
+    pulling from the provider.
+    """
+    async def _pull():
+        try:
+            return True, await agen.__anext__()
+        except StopAsyncIteration:
+            return False, None
+
+    task = asyncio.ensure_future(_pull())
+    try:
+        while True:
+            timeout = DISCONNECT_POLL_SECONDS if is_disconnected else None
+            done, _pending = await asyncio.wait({task}, timeout=timeout)
+            if task in done:
+                ok, chunk = task.result()
+                if not ok:
+                    raise StopAsyncIteration
+                return chunk
+            if await _disconnected(is_disconnected):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise _ClientGone
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+
+
+async def _guarded(agen, is_disconnected):
+    """Provider chunks with disconnect polling and a guaranteed close.
+
+    Whatever ends the reply — finish, error, disconnect, server close —
+    the provider stream is closed here, so the upstream connection is
+    released at once instead of whenever garbage collection notices.
+    """
+    try:
+        while True:
+            try:
+                chunk = await _next_chunk(agen, is_disconnected)
+            except StopAsyncIteration:
+                return
+            yield chunk
+    finally:
+        aclose = getattr(agen, "aclose", None)
+        if aclose is not None:
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 - already closed/cancelled
+                pass
+
+
 async def stream_reply(
     conversation_id: int | None,
     message: str,
@@ -446,8 +516,10 @@ async def stream_reply(
     # inspect it, and buffering is the one thing that stops a stream streaming.
     raw = ""
     sent = ""
+    capped_reason = ""
+    guarded = _guarded(provider_stream(messages), is_disconnected)
     try:
-        async for chunk in provider_stream(messages):
+        async for chunk in guarded:
             if not chunk:
                 continue
             if await _disconnected(is_disconnected):
@@ -456,8 +528,15 @@ async def stream_reply(
             if _first_token_ms is None:
                 _first_token_ms = int((_time.monotonic() - _started) * 1000)
             raw += chunk
+            if len(raw) > MAX_REPLY_CHARS:
+                raw = raw[:MAX_REPLY_CHARS]
+                capped_reason = "the reply exceeded the size limit and was stopped"
+            elif _time.monotonic() - _started > MAX_STREAM_SECONDS:
+                capped_reason = "the reply exceeded the time limit and was stopped"
             piece, sent, replace = _next_piece(raw, sent)
             if piece is None:
+                if capped_reason:
+                    break
                 continue
             payload = {"text": piece}
             if replace:
@@ -480,8 +559,13 @@ async def stream_reply(
                 yield format_event(note)
                 return
             yield format_event(event)
+            if capped_reason:
+                break
             if delay:
                 await asyncio.sleep(delay)
+    except _ClientGone:
+        _cut_off(cid, reply_id, sent, "the client disconnected")
+        return
     except asyncio.CancelledError:
         # The server stops the response task when the client goes away. Whatever
         # was saved stays saved, and the reply is marked partial: it has no end.
@@ -509,6 +593,10 @@ async def stream_reply(
             return
         yield format_event(note)
         return
+    finally:
+        # Every exit — finish, error, disconnect, server close — closes
+        # the provider stream now, not at garbage-collection time.
+        await guarded.aclose()
 
     if await _disconnected(is_disconnected):
         _cut_off(cid, reply_id, sent, "the client disconnected")
@@ -530,6 +618,10 @@ async def stream_reply(
             finish_reply(reply_id, ERROR, sent, str(exc))
             return
         yield format_event(event)
+
+    if capped_reason:
+        _cut_off(cid, reply_id, sent, capped_reason)
+        return
 
     if not sent:
         finish_reply(reply_id, ERROR, "", "the provider returned nothing")

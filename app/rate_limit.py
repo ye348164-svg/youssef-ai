@@ -41,6 +41,13 @@ LIMITS = {
     "agent_run": ("RATE_LIMIT_AGENT_RUN", 120, 3600),
     "tool_run": ("RATE_LIMIT_TOOL_RUN", 300, 3600),
     "phone_command": ("RATE_LIMIT_PHONE_COMMAND", 300, 3600),
+    # Chat is the most expensive public endpoint (a provider call, or a
+    # hedged pair of them) and was the one left unbounded.
+    "chat": ("RATE_LIMIT_CHAT", 600, 3600),
+    # Refused admin attempts are audit-logged; the log write itself is
+    # capped per client so probing the dashboard cannot flood the
+    # hash-chained log (the 403 is never capped, only the record).
+    "admin_refused_audit": ("RATE_LIMIT_ADMIN_REFUSED_AUDIT", 120, 3600),
 }
 
 

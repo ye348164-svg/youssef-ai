@@ -16,11 +16,12 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
 
 /**
  * HTTPS-only JSON client for the X AI server phone protocol.
  *
- * Hardening (7.1): the endpoint is validated (https, real host, no
+ * Hardening (7.2): the endpoint is validated (https, real host, no
  * embedded credentials/query/fragment), every request has connect/read
  * timeouts, responses are size-capped while streaming, uploads are
  * size/type checked before a byte is sent, and idempotent GETs retry
@@ -36,10 +37,26 @@ final class Api {
     static final long MAX_VOICE_SAMPLE_BYTES = 10L * 1024 * 1024;
     private static final int MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024;
     private static final int MAX_JSON_REQUEST_BYTES = 1024 * 1024;
-    private static final int CONNECT_TIMEOUT_MS = 12000;
-    private static final int GET_READ_TIMEOUT_MS = 30000;
+    // Weak-network friendly: fail a dead connection fast enough to
+    // show the offline queue, but give real generation/upload time.
+    private static final int CONNECT_TIMEOUT_MS = 9000;
+    private static final int GET_READ_TIMEOUT_MS = 25000;
     private static final int POST_READ_TIMEOUT_MS = 90000;
-    private static final int UPLOAD_READ_TIMEOUT_MS = 120000;
+    private static final int UPLOAD_READ_TIMEOUT_MS = 150000;
+    private static final int VOICE_READ_TIMEOUT_MS = 40000;
+
+    /** Server/HTTP failure with the status kept for the caller, so a
+     *  401 (session ended) is never confused with being offline. */
+    static final class ApiException extends IllegalStateException {
+        final int status;
+        ApiException(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+        boolean isAuthFailure() { return status == 401 || status == 403; }
+    }
+
+    interface UploadProgress { void onProgress(long sent, long total); }
 
     // ------------------------------------------------------------ endpoint
     /** Normalize + validate a server endpoint, or throw in Arabic. */
@@ -140,7 +157,8 @@ final class Api {
         if (payload.length > MAX_JSON_REQUEST_BYTES) {
             throw new IllegalArgumentException("الطلب أكبر من الحد المسموح");
         }
-        HttpURLConnection conn = open(server, path, token, 45000);
+        HttpURLConnection conn = open(server, path, token,
+                VOICE_READ_TIMEOUT_MS);
         try {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
@@ -232,13 +250,19 @@ final class Api {
             throw new IllegalArgumentException("الريكورد لازم يكون ملف صوت");
         }
         return uploadMultipart(server, path, file, type, token, null,
-                MAX_AUDIO_BYTES);
+                MAX_AUDIO_BYTES, null);
     }
 
     /** Upload one attachment (image, video, audio or document). */
     static JSONObject uploadFile(String server, String path, File file,
                                  String contentType, String token)
             throws Exception {
+        return uploadFile(server, path, file, contentType, token, null);
+    }
+
+    static JSONObject uploadFile(String server, String path, File file,
+                                 String contentType, String token,
+                                 UploadProgress progress) throws Exception {
         String type = normalizeType(contentType);
         if (!isAllowedAttachmentType(type, file == null ? "" : file.getName())) {
             throw new IllegalArgumentException(
@@ -246,7 +270,7 @@ final class Api {
                             + "أو PDF أو ملف نصي أو مستند أو ZIP.");
         }
         return uploadMultipart(server, path, file, type, token, null,
-                MAX_ATTACHMENT_BYTES);
+                MAX_ATTACHMENT_BYTES, progress);
     }
 
     /** Multipart upload with extra text fields (voice sample consent). */
@@ -254,6 +278,16 @@ final class Api {
                                       String contentType, String token,
                                       Map<String, String> fields,
                                       long maxBytes) throws Exception {
+        return uploadMultipart(server, path, file, contentType, token,
+                fields, maxBytes, null);
+    }
+
+    static JSONObject uploadMultipart(String server, String path, File file,
+                                      String contentType, String token,
+                                      Map<String, String> fields,
+                                      long maxBytes,
+                                      UploadProgress progress)
+            throws Exception {
         if (file == null || !file.isFile()) {
             throw new IllegalArgumentException("الملف مش موجود على التليفون");
         }
@@ -299,22 +333,38 @@ final class Api {
                     head.size() + size + tail.length);
             conn.setRequestProperty("Content-Type",
                     "multipart/form-data; boundary=" + boundary);
+            long totalBytes = head.size() + size + tail.length;
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(head.toByteArray());
+                long sent = head.size();
+                if (progress != null) progress.onProgress(sent, totalBytes);
                 try (FileInputStream in = new FileInputStream(file)) {
-                    byte[] buffer = new byte[16384];
+                    byte[] buffer = new byte[65536];
                     int read;
-                    long sent = 0;
+                    long fileSent = 0;
+                    long lastReport = 0;
                     while ((read = in.read(buffer)) > 0) {
-                        sent += read;
-                        if (sent > maxBytes) {
+                        fileSent += read;
+                        if (fileSent > maxBytes) {
                             throw new IllegalArgumentException(
                                     "الملف كبر عن الحد المسموح أثناء الرفع");
                         }
                         out.write(buffer, 0, read);
+                        sent += read;
+                        // At most ~10 UI updates/sec on a slow uplink.
+                        long now = System.currentTimeMillis();
+                        if (progress != null
+                                && (now - lastReport >= 120
+                                        || fileSent == size)) {
+                            lastReport = now;
+                            progress.onProgress(sent, totalBytes);
+                        }
                     }
                 }
                 out.write(tail);
+                if (progress != null) {
+                    progress.onProgress(totalBytes, totalBytes);
+                }
             }
             return readJson(conn);
         } finally {
@@ -381,6 +431,9 @@ final class Api {
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Accept-Encoding", "gzip");
+        conn.setRequestProperty("User-Agent", "X-AI-Android/7.2");
+        conn.setRequestProperty("Connection", "keep-alive");
         if (token != null && token.startsWith("Bearer ")) {
             conn.setRequestProperty("Authorization", token);
         } else if (token != null && !token.isEmpty()) {
@@ -403,15 +456,20 @@ final class Api {
         InputStream stream = status >= 400
                 ? conn.getErrorStream() : conn.getInputStream();
         if (stream == null) return new byte[0];
+        String encoding = conn.getContentEncoding();
+        boolean gzipped = encoding != null
+                && encoding.toLowerCase(Locale.US).contains("gzip");
         long declared = conn.getContentLengthLong();
-        if (declared > maxBytes) {
+        if (!gzipped && declared > maxBytes) {
             stream.close();
             throw new IllegalStateException(
                     "رد السيرفر أكبر من الحد المسموح على التليفون");
         }
-        try (InputStream in = stream;
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[16384];
+        InputStream decoded = gzipped ? new GZIPInputStream(stream) : stream;
+        try (InputStream in = decoded;
+             ByteArrayOutputStream out = new ByteArrayOutputStream(
+                     (int) Math.min(maxBytes, 65536))) {
+            byte[] buffer = new byte[32768];
             int read;
             int total = 0;
             while ((read = in.read(buffer)) > 0) {
@@ -426,7 +484,7 @@ final class Api {
         }
     }
 
-    private static IllegalStateException errorFrom(int status, byte[] bytes) {
+    private static ApiException errorFrom(int status, byte[] bytes) {
         String detail = "السيرفر رد بخطأ " + status;
         try {
             JSONObject json = new JSONObject(
@@ -440,7 +498,10 @@ final class Api {
             detail = "الحجم أكبر من اللي السيرفر بيقبله: " + detail;
         } else if (status == 429) {
             detail = "طلبات كتير بسرعة، استنى شوية وحاول تاني.";
+        } else if (status >= 500) {
+            detail = "السيرفر تعبان لحظة (" + status
+                    + ")، استنى ثواني وحاول تاني.";
         }
-        return new IllegalStateException(detail);
+        return new ApiException(status, detail);
     }
 }

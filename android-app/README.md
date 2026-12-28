@@ -1,4 +1,4 @@
-# X AI Android app
+# X AI Android app — 7.2 (versionCode 26)
 
 Native Java app (no WebView, no external libraries), Arabic RTL.
 Visible identity is X AI (X. mark); YE stays as the small owner mark.
@@ -49,3 +49,28 @@ bash android-app/build-apk.sh   # needs ~/workspace/tools JDK17 + Android SDK 34
   `XAI_KEYSTORE_PATH`, `XAI_KEYSTORE_PASSWORD`, `XAI_KEY_ALIAS`,
   `XAI_KEY_PASSWORD`. Without them `build-apk.sh` signs with the local
   debug key and prints a warning. `OUT_APK=/path/app.apk` picks output.
+
+## 7.2 notes
+
+- Android 15 / Realme C67: dark splash + window theme (no white flash),
+  edge-to-edge with system-bar, cutout, mandatory-gesture and IME
+  insets, responsive side padding/orb, 48dp targets, reduced motion on
+  low-RAM/battery-saver/animation-off devices.
+- Weak network: gzip, bounded IO thread pool, honest connection
+  subtitle (offline / weak-metered / connected), upload progress,
+  large JPEG photos downscaled to 2560px before upload, voice prewarm
+  only on unmetered connections, adaptive phone-control polling.
+- Login: autofill hints, show/hide password, IME done actions, busy
+  guards, one quiet session check (401/403 -> login; offline stays in
+  chat with cached conversations).
+- Chat/conversations: search + refresh, current-conversation marker,
+  newest-80 rendering with older-on-tap, message long-press
+  (copy/listen/resend), retry button, cancel-waiting, pending-queue
+  tap-to-retry, debounced draft, attachment draft survives process
+  death.
+- Agent/approvals/owner: in-flight guards against double decisions,
+  approval expiry + pretty args + copy preview, gentle auto-refresh
+  while the agent screen is open, stale-result guards, lighter pages.
+- Control: persisted executed-command ids (no replay after restart),
+  exact-match tapping, focused-field typing, bounded accessibility
+  tree walks, cached installed-app list.

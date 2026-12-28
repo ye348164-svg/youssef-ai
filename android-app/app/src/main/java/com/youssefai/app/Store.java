@@ -24,6 +24,16 @@ final class Store {
 
     private Store() {}
 
+    // Decrypted/validated values are read on almost every request and
+    // screen; loading AndroidKeyStore + decrypting each time is wasted
+    // work on a mid-range phone. Cache in process memory only, and
+    // invalidate on every write below. Nothing new is stored on disk.
+    private static volatile String cachedServer;
+    private static volatile String cachedSession;
+    private static volatile String cachedToken;
+    private static volatile String cachedName;
+    private static volatile Integer cachedAge;
+
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
@@ -37,10 +47,13 @@ final class Store {
      * default; with neither, the user enters one in the app.
      */
     static String server(Context c) {
+        String hit = cachedServer;
+        if (hit != null) return hit;
         String saved = savedServer(c);
-        if (Api.isValidServer(saved)) return Api.validateServer(saved);
-        String injected = BuildConfig.DEFAULT_SERVER_URL;
-        return Api.isValidServer(injected) ? Api.validateServer(injected) : "";
+        String value = Api.isValidServer(saved)
+                ? Api.validateServer(saved) : injectedServer();
+        cachedServer = value;
+        return value;
     }
     static String savedServer(Context c) {
         return prefs(c).getString("server", "");
@@ -51,10 +64,12 @@ final class Store {
     }
     /** Save a user-chosen endpoint; only validated HTTPS is stored. */
     static void setServer(Context c, String v) {
-        prefs(c).edit().putString("server", Api.validateServer(v)).commit();
+        cachedServer = Api.validateServer(v);
+        prefs(c).edit().putString("server", cachedServer).commit();
     }
     /** Forget the custom endpoint and fall back to the build default. */
     static void clearServer(Context c) {
+        cachedServer = null;
         prefs(c).edit().remove("server").commit();
     }
     static boolean stopped(Context c) { return prefs(c).getBoolean("stopped", false); }
@@ -81,6 +96,7 @@ final class Store {
             String iv = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP);
             String body = Base64.encodeToString(
                     cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+            cachedToken = token;
             prefs(c).edit().putString("token", iv + ":" + body).apply();
         } catch (Exception e) {
             // Never fall back to plaintext for a credential.
@@ -89,6 +105,8 @@ final class Store {
     }
 
     static String token(Context c) {
+        String hit = cachedToken;
+        if (hit != null) return hit;
         String saved = prefs(c).getString("token", "");
         if (saved.isEmpty() || !saved.contains(":")) return "";
         try {
@@ -96,19 +114,39 @@ final class Store {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key(),
                     new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-            return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)),
+            cachedToken = new String(cipher.doFinal(
+                    Base64.decode(parts[1], Base64.NO_WRAP)),
                     StandardCharsets.UTF_8);
+            return cachedToken;
         } catch (Exception e) {
+            cachedToken = "";
             return "";
         }
     }
 
     // Chat session (guest account) + profile, token encrypted like the device token.
     static void saveProfile(Context c, String name, int age) {
-        prefs(c).edit().putString("name", name).putInt("age", age).apply();
+        cachedName = name == null ? "" : name;
+        cachedAge = age;
+        prefs(c).edit().putString("name", cachedName)
+                .putInt("age", age).apply();
     }
-    static String name(Context c) { return prefs(c).getString("name", ""); }
-    static int age(Context c) { return prefs(c).getInt("age", 0); }
+    static String name(Context c) {
+        String hit = cachedName;
+        if (hit == null) {
+            hit = prefs(c).getString("name", "");
+            cachedName = hit;
+        }
+        return hit;
+    }
+    static int age(Context c) {
+        Integer hit = cachedAge;
+        if (hit == null) {
+            hit = prefs(c).getInt("age", 0);
+            cachedAge = hit;
+        }
+        return hit;
+    }
     static void saveSession(Context c, String token) {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -116,12 +154,15 @@ final class Store {
             String iv = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP);
             String body = Base64.encodeToString(
                     cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+            cachedSession = token;
             prefs(c).edit().putString("session", iv + ":" + body).apply();
         } catch (Exception e) {
             throw new IllegalStateException("تعذر حفظ الجلسة بأمان", e);
         }
     }
     static String session(Context c) {
+        String hit = cachedSession;
+        if (hit != null) return hit;
         String saved = prefs(c).getString("session", "");
         if (!saved.contains(":")) return "";
         try {
@@ -129,11 +170,16 @@ final class Store {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key(),
                     new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-            return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)),
+            cachedSession = new String(cipher.doFinal(
+                    Base64.decode(parts[1], Base64.NO_WRAP)),
                     StandardCharsets.UTF_8);
-        } catch (Exception e) { return ""; }
+            return cachedSession;
+        } catch (Exception e) { cachedSession = ""; return ""; }
     }
     static void clearSession(Context c) {
+        cachedSession = "";
+        cachedName = "";
+        cachedAge = 0;
         prefs(c).edit().remove("session").remove("name").remove("age")
                 .remove("email").remove("is_owner").remove("role")
                 .remove("conversation_id").remove("draft").apply();
@@ -165,6 +211,7 @@ final class Store {
     }
 
     static void unpair(Context c) {
+        cachedToken = "";
         prefs(c).edit().remove("token").putBoolean("stopped", true)
                 .putLong("stopped_at", System.currentTimeMillis()).commit();
         log(c, "تم إلغاء الإقران من التليفون");
@@ -184,6 +231,53 @@ final class Store {
             gen.generateKey();
         }
         return (SecretKey) ks.getKey(KEY_ALIAS, null);
+    }
+
+    // Unsent attachment (content URI + metadata), so rotation or the
+    // process being killed on a low-memory phone does not lose the
+    // file the user already picked. The URI grant is persistable.
+    static void saveAttachmentDraft(Context c, String uri, String name,
+                                    String type, long size) {
+        prefs(c).edit().putString("attachment_uri", uri == null ? "" : uri)
+                .putString("attachment_name", name == null ? "" : name)
+                .putString("attachment_type", type == null ? "" : type)
+                .putLong("attachment_size", size).apply();
+    }
+    static String attachmentUri(Context c) {
+        return prefs(c).getString("attachment_uri", "");
+    }
+    static String attachmentName(Context c) {
+        return prefs(c).getString("attachment_name", "");
+    }
+    static String attachmentType(Context c) {
+        return prefs(c).getString("attachment_type", "");
+    }
+    static long attachmentSize(Context c) {
+        return prefs(c).getLong("attachment_size", 0L);
+    }
+    static void clearAttachmentDraft(Context c) {
+        prefs(c).edit().remove("attachment_uri")
+                .remove("attachment_name").remove("attachment_type")
+                .remove("attachment_size").apply();
+    }
+
+    // Executed phone-control command ids, persisted (bounded) so a
+    // command whose ack was lost is never executed twice after the
+    // accessibility service or process restarts.
+    static synchronized boolean markCommandSeen(Context c, String id) {
+        if (id == null || id.isEmpty()) return true;
+        String raw = prefs(c).getString("seen_commands", "");
+        String[] parts = raw.isEmpty() ? new String[0] : raw.split("\n");
+        for (String part : parts) if (id.equals(part)) return true;
+        StringBuilder next = new StringBuilder(id);
+        int kept = 1;
+        for (String part : parts) {
+            if (kept >= 200 || part.isEmpty()) break;
+            next.append('\n').append(part);
+            kept++;
+        }
+        prefs(c).edit().putString("seen_commands", next.toString()).commit();
+        return false;
     }
 
     static synchronized void log(Context c, String event) {

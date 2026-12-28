@@ -46,6 +46,7 @@ public class WakeWordService extends Service {
     private static final int NOTIFICATION_ID = 2201;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable restartListening = this::startListening;
     private SpeechRecognizer recognizer;
     private boolean listening;
     private boolean paused;
@@ -120,7 +121,7 @@ public class WakeWordService extends Service {
             cancelListening();
         } else {
             paused = false;
-            handler.postDelayed(this::startListening, 350);
+            scheduleListen(350);
         }
         return START_STICKY;
     }
@@ -136,7 +137,11 @@ public class WakeWordService extends Service {
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
         destroyRecognizer();
-        stopForeground(true);
+        if (Build.VERSION.SDK_INT >= 24) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
         stopSelf();
     }
 
@@ -175,6 +180,8 @@ public class WakeWordService extends Service {
                 .setContentIntent(openPending)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(new Notification.Action.Builder(
                         null, "إيقاف كلمة التنبيه", stopPending).build())
                 .build();
@@ -183,6 +190,13 @@ public class WakeWordService extends Service {
     private void updateNotification(String text) {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification(text));
+    }
+
+    /** Exactly one pending restart at a time (error storms on some
+     *  OEM recognizers otherwise stack up duplicate sessions). */
+    private void scheduleListen(long delayMs) {
+        handler.removeCallbacks(restartListening);
+        handler.postDelayed(restartListening, delayMs);
     }
 
     private void startListening() {
@@ -213,17 +227,19 @@ public class WakeWordService extends Service {
                     // Back off on repeated errors (busy mic, network)
                     // instead of hammering the recognizer; a clean
                     // no-match restarts almost immediately.
-                    errorStreak++;
                     long delay;
                     if (error == SpeechRecognizer.ERROR_NO_MATCH
                             || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        errorStreak = 0;
                         delay = 300;
                     } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        errorStreak++;
                         delay = Math.min(6000, 1200L * errorStreak);
                     } else {
+                        errorStreak++;
                         delay = Math.min(8000, 750L * errorStreak);
                     }
-                    handler.postDelayed(WakeWordService.this::startListening, delay);
+                    scheduleListen(delay);
                 }
                 @Override public void onResults(Bundle results) {
                     listening = false;
@@ -231,7 +247,7 @@ public class WakeWordService extends Service {
                     handler.removeCallbacks(pendingWake);
                     pendingCommand = null;
                     if (checkResults(results)) return;
-                    handler.postDelayed(WakeWordService.this::startListening, 350);
+                    scheduleListen(350);
                 }
                 @Override public void onPartialResults(Bundle partialResults) {
                     // Do not fire on the first partial: the request
@@ -264,7 +280,7 @@ public class WakeWordService extends Service {
             recognizer.startListening(intent);
         } catch (Exception e) {
             listening = false;
-            handler.postDelayed(this::startListening, 1500);
+            scheduleListen(1500);
         }
     }
 

@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="25" android:versionName="7.1">
+    android:versionCode="26" android:versionName="7.2">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Detect connection return to flush queued offline messages. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Real camera via the system camera app; not required to install. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- Asked only when the user taps the microphone, never at startup. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -22,10 +24,12 @@
     <application android:label="X AI" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true" android:usesCleartextTraffic="false"
-        android:allowBackup="false">
+        android:allowBackup="false" android:theme="@style/Theme.XAI"
+        android:hardwareAccelerated="true" android:largeHeap="false"
+        android:resizeableActivity="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|density|fontScale|locale|layoutDirection|uiMode|mcc|mnc"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -36,6 +40,7 @@
             android:authorities="com.youssefai.app.fileprovider"
             android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".WakeWordService" android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="microphone" />
         <service android:name=".ControlService" android:label="X AI تحكم بإذنك"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">

@@ -15,15 +15,15 @@ import org.json.JSONObject;
  */
 final class OfflineCache {
     private static final String PREFS = "xai_offline_cache";
-    private static final int MAX_MESSAGES_PER_CONVERSATION = 200;
-    private static final int MAX_CONVERSATIONS = 200;
+    private static final int MAX_MESSAGES_PER_CONVERSATION = 160;
+    private static final int MAX_CONVERSATIONS = 120;
     private static final int MAX_PENDING = 50;
     private static final int MAX_PENDING_TEXT_CHARS = 8000;
     private static final int MAX_MESSAGE_CHARS = 20000;
     // Byte caps as well as row caps: 200 huge messages must not turn
     // private preferences into an unbounded store.
-    private static final int MAX_CONVERSATIONS_BYTES = 512 * 1024;
-    private static final int MAX_MESSAGES_BYTES = 1024 * 1024;
+    private static final int MAX_CONVERSATIONS_BYTES = 384 * 1024;
+    private static final int MAX_MESSAGES_BYTES = 768 * 1024;
 
     private OfflineCache() {}
 
@@ -37,15 +37,17 @@ final class OfflineCache {
     static void saveConversations(Context c, JSONArray rows) {
         if (rows == null) return;
         JSONArray capped = new JSONArray();
+        // Track the size incrementally: serialising the whole array
+        // after every row is O(n^2) work on the phone.
+        int approxBytes = 2;
         for (int i = 0; i < rows.length()
                 && capped.length() < MAX_CONVERSATIONS; i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
+            int rowBytes = row.toString().length() + 1;
+            if (approxBytes + rowBytes > MAX_CONVERSATIONS_BYTES) break;
+            approxBytes += rowBytes;
             capped.put(row);
-            if (capped.toString().length() > MAX_CONVERSATIONS_BYTES) {
-                capped.remove(capped.length() - 1);
-                break;
-            }
         }
         prefs(c).edit().putString("conversations", capped.toString()).apply();
     }
@@ -60,16 +62,24 @@ final class OfflineCache {
     // ------------------------------------------------------- messages
     static void saveMessages(Context c, long conversationId, JSONArray rows) {
         if (conversationId <= 0 || rows == null) return;
-        JSONArray capped = new JSONArray();
+        // Walk newest-first accumulating size once, then keep the
+        // newest slice that fits both caps (no repeated serialising).
         int start = Math.max(0, rows.length() - MAX_MESSAGES_PER_CONVERSATION);
-        for (int i = start; i < rows.length(); i++) {
+        int approxBytes = 2;
+        int keepFrom = rows.length();
+        for (int i = rows.length() - 1; i >= start; i--) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            int rowBytes = row.toString().length() + 1;
+            if (approxBytes + rowBytes > MAX_MESSAGES_BYTES
+                    && keepFrom < rows.length()) break;
+            approxBytes += rowBytes;
+            keepFrom = i;
+        }
+        JSONArray capped = new JSONArray();
+        for (int i = keepFrom; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row != null) capped.put(row);
-        }
-        // Drop oldest first until the stored JSON fits the byte cap.
-        while (capped.length() > 1
-                && capped.toString().length() > MAX_MESSAGES_BYTES) {
-            capped.remove(0);
         }
         prefs(c).edit().putString("messages_" + conversationId,
                 capped.toString()).apply();
@@ -160,6 +170,37 @@ final class OfflineCache {
             break;
         }
         prefs(c).edit().putString("pending", queue.toString()).apply();
+    }
+
+    /** User tapped retry: make every queued message due right now. */
+    static void retryPendingNow(Context c) {
+        JSONArray queue = pending(c);
+        for (int i = 0; i < queue.length(); i++) {
+            JSONObject item = queue.optJSONObject(i);
+            if (item == null) continue;
+            try {
+                item.put("attempts", 0).put("next_retry_at", 0L);
+            } catch (Exception ignored) {}
+        }
+        prefs(c).edit().putString("pending", queue.toString()).apply();
+    }
+
+    /** Cheap change detector for a message list (count + last rows),
+     *  so a refresh that changed content re-renders and an identical
+     *  one does not rebuild every bubble. */
+    static String messagesSignature(JSONArray rows) {
+        if (rows == null) return "0";
+        StringBuilder sig = new StringBuilder()
+                .append(rows.length()).append(':');
+        for (int i = Math.max(0, rows.length() - 3); i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            String content = row.optString("content", "");
+            sig.append(row.optString("role", "")).append('/')
+                    .append(content.length()).append('/')
+                    .append(content.hashCode()).append(';');
+        }
+        return sig.toString();
     }
 
     static boolean pendingDue(JSONObject item) {

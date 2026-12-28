@@ -4,6 +4,9 @@ import android.accessibilityservice.AccessibilityService;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -31,6 +34,7 @@ public class ControlService extends AccessibilityService {
     // Bounded replay memory: oldest ids fall out instead of growing
     // for the whole life of the accessibility service.
     private final Set<String> seen = new LinkedHashSet<>();
+    private volatile long lastCommandAtMs;
     private String lastLoggedError = "";
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
@@ -70,31 +74,75 @@ public class ControlService extends AccessibilityService {
         }
     }
 
+    private boolean hasUsableNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network network = cm.getActiveNetwork();
+            if (network == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private boolean isMeteredNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network network = cm.getActiveNetwork();
+            NetworkCapabilities caps = network == null ? null
+                    : cm.getNetworkCapabilities(network);
+            return caps == null || !caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void loop() {
-        long backoffMs = 3000;
+        long backoffMs = 4000;
         while (running) {
             try {
-                if (Store.paired(this) && !Store.stopped(this)) {
+                boolean active = Store.paired(this) && !Store.stopped(this);
+                if (active) {
                     if (!Api.isValidServer(Store.server(this))) {
                         logOnce("مفيش رابط سيرفر HTTPS صالح للتحكم؛ "
                                 + "ظبطه من الإعدادات");
                         Thread.sleep(30000);
                         continue;
                     }
+                    if (!hasUsableNetwork()) {
+                        // No network: do not burn battery/data polling
+                        // a dead connection every few seconds.
+                        Thread.sleep(15000);
+                        continue;
+                    }
                     pollOnce();
                 }
-                backoffMs = 3000;
+                backoffMs = 4000;
                 lastLoggedError = "";
-                Thread.sleep(3000);
+                // Adaptive cadence: snappy right after a command (a
+                // multi-step request is probably coming), calm when
+                // idle so the service is cheap all day.
+                long sinceCommand = System.currentTimeMillis()
+                        - lastCommandAtMs;
+                Thread.sleep(!active ? 10000
+                        : sinceCommand < 60000 ? 2500
+                        : isMeteredNetwork() ? 7000 : 3500);
             } catch (InterruptedException e) {
                 return;
             } catch (Exception e) {
-                // Exponential backoff (3s -> 30s cap) and no repeated
+                // Exponential backoff (4s -> 45s cap) and no repeated
                 // identical log lines while the network is down.
                 logOnce("خطأ اتصال: " + safe(e));
                 try { Thread.sleep(backoffMs); }
                 catch (InterruptedException ie) { return; }
-                backoffMs = Math.min(30000, backoffMs * 2);
+                backoffMs = Math.min(45000, backoffMs * 2);
             }
         }
     }
@@ -124,7 +172,11 @@ public class ControlService extends AccessibilityService {
             JSONObject command = commands.getJSONObject(i);
             String id = command.optString("id");
             if (id.isEmpty() || id.length() > 128 || seen.contains(id)) continue;
+            // Persisted replay guard: survives service/process death,
+            // so a lost ack can never re-execute a sensitive command.
+            if (Store.markCommandSeen(this, id)) continue;
             seen.add(id);
+            lastCommandAtMs = System.currentTimeMillis();
             while (seen.size() > MAX_SEEN_COMMANDS) {
                 java.util.Iterator<String> it = seen.iterator();
                 it.next();
@@ -231,7 +283,7 @@ public class ControlService extends AccessibilityService {
         requireNotStopped();
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
-        sleep(1800);
+        sleep(1100);
         return shown;
     }
 
@@ -242,7 +294,7 @@ public class ControlService extends AccessibilityService {
         requireNotStopped();
         String contact = payload.optString("contact");
         if (!tapText(contact)) throw new IllegalStateException("مش لاقي المحادثة: " + contact);
-        sleep(1200);
+        sleep(900);
         requireNotStopped();
         if (!typeText(payload.optString("text"))) {
             throw new IllegalStateException("مكان كتابة الرسالة مش ظاهر");
@@ -258,24 +310,46 @@ public class ControlService extends AccessibilityService {
 
     private boolean tapText(String text) {
         if (text == null || text.trim().isEmpty()) return false;
+        String wanted = text.trim();
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
-        List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByText(text.trim());
-        for (AccessibilityNodeInfo node : nodes) if (click(node)) return true;
-        return tapDescription(text.trim());
+        List<AccessibilityNodeInfo> nodes =
+                root.findAccessibilityNodeInfosByText(wanted);
+        // Exact visible match first: findAccessibilityNodeInfosByText
+        // also returns substring hits, and tapping the wrong contact
+        // ("محمد" vs "محمد علي") is the failure that matters here.
+        for (AccessibilityNodeInfo node : nodes) {
+            CharSequence label = node.getText();
+            if (label != null && wanted.equalsIgnoreCase(
+                    label.toString().trim()) && node.isVisibleToUser()
+                    && click(node)) return true;
+        }
+        for (AccessibilityNodeInfo node : nodes) {
+            if (node.isVisibleToUser() && click(node)) return true;
+        }
+        return tapDescription(wanted);
     }
 
     private boolean tapDescription(String description) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        return root != null && findAndClick(root, description);
+        return root != null && findAndClick(root, description,
+                new int[]{0});
     }
 
-    private boolean findAndClick(AccessibilityNodeInfo node, String description) {
+    private boolean findAndClick(AccessibilityNodeInfo node,
+                                 String description, int[] visited) {
+        // Bounded walk: a huge/recursive accessibility tree must not
+        // spin the service thread.
+        if (++visited[0] > 2500) return false;
         CharSequence desc = node.getContentDescription();
-        if (desc != null && desc.toString().equalsIgnoreCase(description) && click(node)) return true;
+        if (desc != null && desc.toString().trim()
+                .equalsIgnoreCase(description)
+                && node.isVisibleToUser() && click(node)) return true;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null && findAndClick(child, description)) return true;
+            if (child != null && findAndClick(child, description, visited)) {
+                return true;
+            }
         }
         return false;
     }
@@ -294,7 +368,14 @@ public class ControlService extends AccessibilityService {
     private boolean typeText(String text) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
-        AccessibilityNodeInfo target = findEditable(root);
+        // Prefer the field the user/app already focused (the message
+        // box), never the first editable on screen (often search).
+        AccessibilityNodeInfo focused = root.findFocus(
+                AccessibilityNodeInfo.FOCUS_INPUT);
+        AccessibilityNodeInfo target = focused != null
+                && focused.isEditable() && focused.isEnabled()
+                && focused.isVisibleToUser()
+                ? focused : findEditable(root, new int[]{0});
         if (target == null) return false;
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle args = new Bundle();
@@ -302,12 +383,15 @@ public class ControlService extends AccessibilityService {
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
     }
 
-    private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
-        if (node.isEditable() && node.isEnabled()) return node;
+    private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node,
+                                               int[] visited) {
+        if (++visited[0] > 2500) return null;
+        if (node.isEditable() && node.isEnabled()
+                && node.isVisibleToUser()) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                AccessibilityNodeInfo found = findEditable(child);
+                AccessibilityNodeInfo found = findEditable(child, visited);
                 if (found != null) return found;
             }
         }

@@ -55,6 +55,8 @@ still cannot turn into a probe storm.
 
 import asyncio
 import json
+import os
+import random
 import re
 import sqlite3
 import threading
@@ -399,12 +401,16 @@ class ProviderError(Exception):
 
     def __init__(self, provider: str, detail: str, *, transient: bool,
                  status: int | None = None, kind: str | None = None,
-                 user_message: str | None = None):
+                 user_message: str | None = None,
+                 retry_after: float | None = None):
         self.provider = provider
         self.detail = detail
         self.transient = transient
         self.status = status
         self.kind = kind
+        # Seconds the provider itself asked us to wait (Retry-After),
+        # when it sent one. Routing honours it instead of guessing.
+        self.retry_after = retry_after
         self.user_message = user_message or _default_user_message(provider, kind, detail)
         super().__init__(f"{provider}: {detail}")
 
@@ -573,6 +579,63 @@ def model_for(name: str) -> str | None:
     return None
 
 
+# ------------------------------------------------------------- cooldowns
+# A provider that just answered 429/5xx (or timed out) used to be tried
+# first again on the very next request, so every reply paid its failure
+# latency until it recovered. A short cooldown moves it to the tail of
+# the chain instead: it is deprioritised, never dropped, so a chain of
+# one still tries it, and a success clears the cooldown at once. This is
+# per-process on purpose — it is a latency hint, not a health verdict
+# (the shared health cache is that), and a restart forgetting it is safe.
+_cooldown_until: dict[str, float] = {}
+_cooldown_lock = threading.Lock()
+_MAX_COOLDOWN_SECONDS = 300.0
+
+
+def _cooldown_seconds(failure: "ProviderError") -> float:
+    if failure.retry_after:
+        return min(_MAX_COOLDOWN_SECONDS, max(1.0, float(failure.retry_after)))
+    if failure.kind in (_BUSY, _NO_CREDIT):
+        return 120.0
+    try:
+        return max(0.0, float(os.getenv("PROVIDER_COOLDOWN_SECONDS", "") or 30))
+    except ValueError:
+        return 30.0
+
+
+def _note_failure(name: str, failure: "ProviderError") -> None:
+    """Start (or extend) a provider's cooldown after a transient failure."""
+    if name == MOCK:
+        return
+    if not (failure.transient or failure.kind in (_BUSY, _NO_CREDIT)):
+        return
+    seconds = _cooldown_seconds(failure)
+    if seconds <= 0:
+        return
+    with _cooldown_lock:
+        _cooldown_until[name] = max(
+            _cooldown_until.get(name, 0.0), time.monotonic() + seconds)
+
+
+def _note_success(name: str) -> None:
+    with _cooldown_lock:
+        _cooldown_until.pop(name, None)
+
+
+def _cooling_down(name: str) -> bool:
+    with _cooldown_lock:
+        until = _cooldown_until.get(name, 0.0)
+        if until and until <= time.monotonic():
+            _cooldown_until.pop(name, None)
+            return False
+        return bool(until)
+
+
+def clear_cooldowns() -> None:
+    with _cooldown_lock:
+        _cooldown_until.clear()
+
+
 def chain() -> list[str]:
     """The providers to try, in order. Only configured ones are ever listed.
 
@@ -621,7 +684,15 @@ def chain() -> list[str]:
         for name in KEYLESS:
             if name not in ordered and is_configured(name):
                 ordered.append(name)
-    return ordered
+    # Cooldown: a provider that just failed transiently goes to the tail
+    # so the next reply does not pay its failure latency first. The
+    # provider the user explicitly chose stays pinned at the head —
+    # naming it was an instruction, and its fallback still runs after it.
+    pinned = chosen if chosen not in (
+        provider_settings.AUTO, provider_settings.LOCAL, MOCK) else None
+    ready = [n for n in ordered if n == pinned or not _cooling_down(n)]
+    cooling = [n for n in ordered if n != pinned and _cooling_down(n)]
+    return ready + cooling
 
 
 def notice_for_chain() -> str:
@@ -659,6 +730,7 @@ _health_cache: dict[str, dict] = {}
 
 def clear_health_cache() -> None:
     """Forget every remembered probe result, in the database and in this process."""
+    clear_cooldowns()
     with _health_lock:
         _health_cache.clear()
     try:
@@ -1083,6 +1155,7 @@ LAST_ANSWER_KEY = "last_answer"
 
 def _remember(provider: str, model: str | None, *, streamed: bool) -> None:
     global _last
+    _note_success(provider)
     value = {
         "provider": provider,
         "model": model,
@@ -1445,7 +1518,34 @@ def _error_from_response(name: str, response: httpx.Response) -> ProviderError:
         transient=status in _TRANSIENT_STATUS or (name in KEYLESS and status == 402),
         status=status,
         kind=kind,
+        retry_after=_retry_after_seconds(response),
     )
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    """The provider's own wait, from Retry-After (seconds or HTTP-date).
+
+    Bounded: a hostile or broken header cannot park routing for a day.
+    """
+    raw = (response.headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        return min(_MAX_COOLDOWN_SECONDS, max(0.0, float(raw)))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(raw)
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        delta = (when - datetime.now(timezone.utc)).total_seconds()
+        return min(_MAX_COOLDOWN_SECONDS, max(0.0, delta))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _classify(name: str, exc: Exception) -> ProviderError:
@@ -1626,10 +1726,40 @@ async def _attempt_stream(name: str, messages: list[dict], system: str | None = 
                     return
 
 
-def _backoff(attempt_number: int) -> float:
-    """A short, growing pause between attempts of the same provider."""
+# The longest wait an in-request retry may take. A provider asking for
+# more than this is not retried inside this request at all: the next
+# provider answers now, and the cooldown keeps this one at the tail
+# until its own wait has passed. Hammering a 429 sooner than it asked
+# only spends quota and latency.
+MAX_INLINE_RETRY_WAIT_SECONDS = 5.0
+
+
+def _backoff(attempt_number: int, failure: ProviderError | None = None) -> float:
+    """A short, growing, jittered pause between attempts of one provider.
+
+    Exponential with jitter so many clients failing together do not
+    retry together; a provider's Retry-After raises (never lowers) it.
+    A configured backoff of 0 stays 0, which is how tests opt out.
+    """
     base = config.PROVIDER_RETRY_BACKOFF_MS / 1000.0
-    return base * attempt_number
+    if base <= 0 and not (failure and failure.retry_after):
+        return 0.0
+    delay = min(MAX_INLINE_RETRY_WAIT_SECONDS,
+                base * (2 ** max(0, attempt_number - 1)))
+    delay += random.uniform(0, base) if base > 0 else 0.0
+    if failure is not None and failure.retry_after:
+        delay = max(delay, min(MAX_INLINE_RETRY_WAIT_SECONDS,
+                               float(failure.retry_after)))
+    return delay
+
+
+def _retry_inline(failure: ProviderError) -> bool:
+    """May this failure be retried inside the same request?"""
+    if not failure.transient:
+        return False
+    if failure.retry_after and failure.retry_after > MAX_INLINE_RETRY_WAIT_SECONDS:
+        return False
+    return True
 
 
 def _attempt_record(name: str, failure: ProviderError, number: int) -> dict:
@@ -1641,6 +1771,7 @@ def _attempt_record(name: str, failure: ProviderError, number: int) -> dict:
         "attempt": number,
         "kind": failure.kind,
         "user_message": failure.user_message,
+        "retry_after": failure.retry_after,
     }
 
 
@@ -1718,15 +1849,22 @@ async def _keyless_chat(name, messages, system, attempts):
         except Exception as exc:  # noqa: BLE001 - classify, then decide
             failure = _classify(name, exc)
             attempts.append(_attempt_record(name, failure, number))
-            if failure.kind == "empty" and number < 2:
-                await asyncio.sleep(_backoff(number))
+            if failure.kind == "empty" and number < 2 and _retry_inline(failure):
+                await asyncio.sleep(_backoff(number, failure))
                 continue
+            _note_failure(name, failure)
             raise failure from None
 
 
 async def _race_keyless(names, messages, system, attempts):
     """First keyless success wins. Returns (name, text, model, hedged,
-    elapsed_ms) or None when every keyless provider failed."""
+    elapsed_ms) or None when every keyless provider failed.
+
+    If the caller is cancelled (the client went away), every racer is
+    cancelled and awaited before the cancellation propagates: a leaked
+    task would keep spending the shared free quota for nobody and could
+    append attempts to a request that no longer exists.
+    """
     started = time.monotonic()
     tasks: dict[asyncio.Task, str] = {}
     next_index = 0
@@ -1739,38 +1877,45 @@ async def _race_keyless(names, messages, system, attempts):
         tasks[asyncio.create_task(
             _keyless_chat(name, messages, system, attempts))] = name
 
-    start()
-    while tasks:
-        # Wait one hedge window for a lone first provider; after that
-        # (or once racing) wait for whoever finishes first.
-        timeout = KEYLESS_HEDGE_SECONDS if (
-            next_index < len(names) and len(tasks) == 1 and not hedged
-        ) else None
-        done, _pending = await asyncio.wait(
-            tasks.keys(), timeout=timeout,
-            return_when=asyncio.FIRST_COMPLETED)
-        if not done:
-            hedged = True
-            start()
-            continue
-        for task in done:
-            name = tasks.pop(task)
-            if task.cancelled():
-                continue
-            if task.exception() is None:
-                for loser in tasks:
-                    loser.cancel()
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                elapsed = _record_race(name, names, hedged, started,
-                                       streamed=False)
-                winner, text, model = task.result()
-                return winner, text, model, hedged, elapsed
-            # Failure already recorded; start the next provider at once
-            # instead of waiting out a hedge window for nobody.
-            if next_index < len(names) and not tasks:
+    try:
+        start()
+        while tasks:
+            # Wait one hedge window for a lone first provider; after that
+            # (or once racing) wait for whoever finishes first.
+            timeout = KEYLESS_HEDGE_SECONDS if (
+                next_index < len(names) and len(tasks) == 1 and not hedged
+            ) else None
+            done, _pending = await asyncio.wait(
+                tasks.keys(), timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                hedged = True
                 start()
-    return None
+                continue
+            for task in done:
+                name = tasks.pop(task)
+                if task.cancelled():
+                    continue
+                if task.exception() is None:
+                    for loser in tasks:
+                        loser.cancel()
+                    if tasks:
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                    elapsed = _record_race(name, names, hedged, started,
+                                           streamed=False)
+                    winner, text, model = task.result()
+                    return winner, text, model, hedged, elapsed
+                # Failure already recorded; start the next provider at once
+                # instead of waiting out a hedge window for nobody.
+                if next_index < len(names) and not tasks:
+                    start()
+        return None
+    except asyncio.CancelledError:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 async def _keyless_stream_pieces(name, messages, system, attempts):
@@ -1796,12 +1941,13 @@ async def _keyless_stream_pieces(name, messages, system, attempts):
         except Exception as exc:  # noqa: BLE001 - classify, then decide
             failure = _classify(name, exc)
             attempts.append(_attempt_record(name, failure, number))
+            _note_failure(name, failure)
             if emitted:
                 # Text already reached the client; switching would
                 # duplicate it, so the stream ends honestly.
                 raise ProviderUnavailable(attempts) from None
-            if failure.kind == "empty" and number < 2:
-                await asyncio.sleep(_backoff(number))
+            if failure.kind == "empty" and number < 2 and _retry_inline(failure):
+                await asyncio.sleep(_backoff(number, failure))
                 continue
             raise failure from None
 
@@ -1819,6 +1965,9 @@ async def _race_keyless_stream(names, messages, system, attempts,
 
     Yields the winner's pieces; yields nothing when every keyless
     provider failed before producing text (failures are in ``attempts``).
+    Closing or cancelling this generator (client disconnect) cancels
+    every racer and closes every provider stream, winner included, so
+    no upstream connection keeps producing text for nobody.
     """
     started = time.monotonic()
     agens: dict[str, object] = {}
@@ -1834,46 +1983,53 @@ async def _race_keyless_stream(names, messages, system, attempts,
         agens[name] = agen
         tasks[asyncio.create_task(_first_piece(agen))] = name
 
-    start()
-    while tasks:
-        timeout = KEYLESS_HEDGE_SECONDS if (
-            next_index < len(names) and len(tasks) == 1 and not hedged
-        ) else None
-        done, _pending = await asyncio.wait(
-            tasks.keys(), timeout=timeout,
-            return_when=asyncio.FIRST_COMPLETED)
-        if not done:
-            hedged = True
-            start()
-            continue
-        for task in done:
-            name = tasks.pop(task)
-            if task.cancelled():
-                continue
-            if task.exception() is None:
-                for loser_task, loser_name in list(tasks.items()):
-                    loser_task.cancel()
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                for loser_name, agen in agens.items():
-                    if loser_name != name:
-                        try:
-                            await agen.aclose()
-                        except Exception:  # noqa: BLE001 - already closed
-                            pass
-                _record_race(name, names, hedged, started, streamed=True)
-                _remember(name, model_for(name), streamed=True)
-                if on_answer is not None:
-                    on_answer(name)
-                notice = _notice(attempts, name)
-                if notice and on_notice is not None:
-                    on_notice(notice)
-                yield task.result()
-                async for piece in agens[name]:
-                    yield piece
-                return
-            if next_index < len(names) and not tasks:
+    try:
+        start()
+        while tasks:
+            timeout = KEYLESS_HEDGE_SECONDS if (
+                next_index < len(names) and len(tasks) == 1 and not hedged
+            ) else None
+            done, _pending = await asyncio.wait(
+                tasks.keys(), timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                hedged = True
                 start()
+                continue
+            for task in done:
+                name = tasks.pop(task)
+                if task.cancelled():
+                    continue
+                if task.exception() is None:
+                    for loser_task in list(tasks):
+                        loser_task.cancel()
+                    if tasks:
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        tasks.clear()
+                    _record_race(name, names, hedged, started, streamed=True)
+                    _remember(name, model_for(name), streamed=True)
+                    if on_answer is not None:
+                        on_answer(name)
+                    notice = _notice(attempts, name)
+                    if notice and on_notice is not None:
+                        on_notice(notice)
+                    yield task.result()
+                    async for piece in agens[name]:
+                        yield piece
+                    return
+                if next_index < len(names) and not tasks:
+                    start()
+    finally:
+        for task in list(tasks):
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            tasks.clear()
+        for agen in agens.values():
+            try:
+                await agen.aclose()
+            except Exception:  # noqa: BLE001 - already closed/cancelled
+                pass
 
 
 def _keyless_segment(names: list[str], index: int) -> list[str]:
@@ -1896,12 +2052,18 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
         raise ProviderUnavailable([])
     attempts: list[dict] = []
     started = time.monotonic()
-    for index, name in enumerate(names):
+    index = 0
+    while index < len(names):
+        name = names[index]
         segment = _keyless_segment(names, index)
         if len(segment) >= 2:
             raced = await _race_keyless(segment, messages, system, attempts)
             if raced is None:
-                break
+                # The keyless segment is not always the tail (an explicit
+                # chain, or a cooling provider moved behind it): providers
+                # after it still get their turn.
+                index += len(segment)
+                continue
             winner, text, model, hedged, _elapsed = raced
             _remember(winner, model, streamed=False)
             return Answer(
@@ -1919,11 +2081,12 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
             except Exception as exc:  # noqa: BLE001 - classify, then decide
                 failure = _classify(name, exc)
                 attempts.append(_attempt_record(name, failure, number))
-                retryable = failure.transient and (
+                retryable = _retry_inline(failure) and (
                     name not in KEYLESS or failure.kind == "empty")
                 if retryable and number < tries:
-                    await asyncio.sleep(_backoff(number))
+                    await asyncio.sleep(_backoff(number, failure))
                     continue
+                _note_failure(name, failure)
                 # A permanent failure is not retried, and the next provider is
                 # tried instead: one provider's bad request says nothing about
                 # whether another provider can answer.
@@ -1937,6 +2100,7 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
                 notice=_notice(attempts, name),
                 latency_ms=round((time.monotonic() - started) * 1000, 1),
             )
+        index += 1
     raise ProviderUnavailable(attempts)
 
 
@@ -1955,24 +2119,32 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
     if not names:
         raise ProviderUnavailable([])
     attempts: list[dict] = []
-    for index, name in enumerate(names):
+    index = 0
+    while index < len(names):
+        name = names[index]
         segment = _keyless_segment(names, index)
         if len(segment) >= 2:
             yielded = False
-            async for piece in _race_keyless_stream(
-                    segment, messages, system, attempts,
-                    on_answer=on_answer, on_notice=on_notice):
-                yielded = True
-                yield piece
+            race = _race_keyless_stream(
+                segment, messages, system, attempts,
+                on_answer=on_answer, on_notice=on_notice)
+            try:
+                async for piece in race:
+                    yielded = True
+                    yield piece
+            finally:
+                await race.aclose()
             if yielded:
                 return
-            break
+            index += len(segment)
+            continue
         tries = 2 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         number = 1
         while number <= tries:
             emitted = False
+            stream = _attempt_stream(name, messages, system)
             try:
-                async for piece in _attempt_stream(name, messages, system):
+                async for piece in stream:
                     if not emitted and not piece.strip():
                         continue  # leading whitespace is not a reply yet
                     if not emitted:
@@ -1993,15 +2165,21 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
             except Exception as exc:  # noqa: BLE001 - classify, then decide
                 failure = _classify(name, exc)
                 attempts.append(_attempt_record(name, failure, number))
+                _note_failure(name, failure)
                 if emitted:
                     # Part of the reply already reached the client. Switching
                     # now would duplicate text, so the stream ends honestly.
                     raise ProviderUnavailable(attempts) from None
-                retryable = failure.transient and (
+                retryable = _retry_inline(failure) and (
                     name not in KEYLESS or failure.kind == "empty")
                 if retryable and number < tries:
                     number += 1
-                    await asyncio.sleep(_backoff(number - 1))
+                    await asyncio.sleep(_backoff(number - 1, failure))
                     continue
                 break
+            finally:
+                # Disconnect/close must reach the upstream connection,
+                # not wait for garbage collection to notice.
+                await stream.aclose()
+        index += 1
     raise ProviderUnavailable(attempts)
