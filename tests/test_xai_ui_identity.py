@@ -22,7 +22,7 @@ def test_android_visible_identity_is_x_ai_with_small_ye_owner_mark():
     assert 'android:label="X AI تحكم بإذنك"' in manifest
     assert 'text("X AI", 48' in main
     assert "YE علامة صاحب المشروع" in main
-    assert "X AI 3.0 · YE" in main
+    assert "X AI 3.1 · YE" in main
     assert "اسأل X AI…" in main
     assert "X AI لايف" in main
     # No old visible name left in the app sources (the TTS cleanup that

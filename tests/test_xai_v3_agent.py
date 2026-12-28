@@ -338,7 +338,7 @@ def test_voice_settings_saved_per_user_and_used(client, monkeypatch):
     # The other account is untouched; explicit choice beats the saved one.
     spoken = client.post("/api/voice/speak", headers=other_h,
                          json={"text": "سلام"})
-    assert spoken.headers["x-voice-name"] == "ar-EG-SalmaNeural"
+    assert spoken.headers["x-voice-name"] == "ar-EG-ShakirNeural"
     spoken = client.post("/api/voice/speak", headers=headers, json={
         "text": "سلام", "voice": "salma", "preset": "calm"})
     assert spoken.headers["x-voice-name"] == "ar-EG-SalmaNeural"
@@ -355,7 +355,7 @@ def test_voice_settings_saved_per_user_and_used(client, monkeypatch):
     assert reset["settings"]["source"] == "default"
     spoken = client.post("/api/voice/speak", headers=headers,
                          json={"text": "سلام"})
-    assert spoken.headers["x-voice-name"] == "ar-EG-SalmaNeural"
+    assert spoken.headers["x-voice-name"] == "ar-EG-ShakirNeural"
     # Saving a choice needs an account in public mode.
     assert client.put("/api/voice/settings", json={
         "voice": "salma"}).status_code == 401
@@ -442,8 +442,8 @@ def test_owner_voice_global_and_regular_users_403(client, monkeypatch):
         assert off.json()["enabled"] is False
         spoken = client.post("/api/voice/speak", headers=regular_h,
                              json={"text": "سلام"})
-        assert spoken.headers["x-voice-name"] == "ar-EG-SalmaNeural"
-        assert spoken.headers["x-voice-owner-applied"] == "false"
+        assert spoken.headers["x-voice-name"] == "ar-EG-ShakirNeural"
+        assert spoken.headers["x-voice-owner-applied"] == "true"  # baked owner tone
     finally:
         # Owner cleanup so no global voice leaks into other tests.
         client.delete("/api/voice/profile", headers=owner_h)

@@ -76,8 +76,8 @@ def test_speak_egyptian_without_any_voice_key(client, monkeypatch):
                            json={"text": "أهلًا بيك، إزيك النهارده؟"})
     assert response.status_code == 200, response.text
     assert response.headers["x-voice-provider"] == "edge-tts"
-    assert response.headers["x-voice-name"] == "ar-EG-SalmaNeural"
-    assert calls[0]["voice"] == "ar-EG-SalmaNeural"
+    assert response.headers["x-voice-name"] == "ar-EG-ShakirNeural"
+    assert calls[0]["voice"] == "ar-EG-ShakirNeural"
     # Shakir by alias, and by full name.
     for name in ("shakir", "راجل", "ar-EG-ShakirNeural"):
         response = client.post("/api/voice/speak",
@@ -199,8 +199,8 @@ def test_regular_user_cannot_record_or_change_global_voice(client, monkeypatch):
                          headers=headers).status_code == 403
     profile = client.get("/api/voice/profile", headers=headers).json()
     assert profile["exists"] is False and profile["can_manage"] is False
-    # Plain Egyptian default still speaks for the regular user.
+    # Owner-tone Egyptian default still speaks for the regular user.
     spoken = client.post("/api/voice/speak", headers=headers,
                          json={"text": "سلام"})
-    assert spoken.headers["x-voice-name"] == "ar-EG-SalmaNeural"
-    assert calls[-1]["pitch"] == "+0Hz" and calls[-1]["rate"] == "+0%"
+    assert spoken.headers["x-voice-name"] == "ar-EG-ShakirNeural"
+    assert calls[-1]["pitch"] == "+28Hz" and calls[-1]["rate"] == "+24%"
