@@ -38,7 +38,7 @@ MAX_SUMMARY_CHARS = 700
 # (priority, markers). Lower is kept first when the budget is tight.
 _TIERS = (
     (0, ("افتكر", "خلي بالك", "اسمي", "أنا اسمي", "انا اسمي", "عمري",
-         "ساكن", "عايش في", "أنا من", "انا من", "شغال", "شغلي", "بدرس",
+         "ساكن", "عايش في", "أنا من", "انا من", "مش من", "شغال", "شغلي", "بدرس",
          "مدرستي", "جامعتي", "my name", "remember", "i live", "i work",
          "i study")),
     (1, ("المفضل", "المفضلة", "بحب", "مبحبش", "بكره", "دايمًا", "دايما",
@@ -91,7 +91,7 @@ def _topic(sentence: str) -> str | None:
     if any(w in text for w in ("هدفي", "حلمي")) or re.search(
             r"نفسي\s+(?:ا|أ)", sentence):
         return "goal"
-    if any(w in text for w in ("ساكن", "عايش في", "انا من")):
+    if any(w in text for w in ("ساكن", "عايش في", "انا من", "مش من")):
         return "home"
     if any(w in text for w in ("شغال", "شغلي")):
         return "job"
@@ -152,7 +152,26 @@ def _structured(sentence: str, topic: str | None) -> tuple[str, str]:
     the facts arrived in, and never two facts in one row.
     """
     text = _clean_value(re.sub(r"^و(?=[\u0621-\u064A])", "", sentence.strip()))
+    # A negated statement is a fact too, and it must never be stored as
+    # its opposite: «مش بحب الشاي» is مبحبش الشاي, «مش ساكن في حلوان»
+    # replaces the old home fact with the negation itself (same topic,
+    # newest wins), instead of re-stating حلوان as where he lives.
+    negated = re.search(
+        r"(?:^|\s)(?:مش|مو|ما)\s+(بحب|ساكن|عايش|شغال|بدرس|اسمي)\b", text)
+    if negated and topic not in ("fav:color",):
+        verb = negated.group(1)
+        rest = _clean_value(text[negated.end():])
+        if verb == "بحب":
+            return f"مبحبش {rest}", rest
+        if verb in ("ساكن", "عايش"):
+            rest = re.sub(r"^في\s+", "", rest)
+            return f"مش {verb} في {rest}", rest
+        return f"مش {verb} {rest}".strip(), rest
     if topic == "home":
+        match = re.search(r"(?:مش|مو)\s+من\s+(.+)$", text)
+        if match:
+            value = _clean_value(match.group(1))
+            return f"مش من {value}", value
         match = re.search(r"(ساكن|عايش)\s+في\s+(.+)$", text)
         if match:
             value = _clean_value(match.group(2))
@@ -170,6 +189,8 @@ def _structured(sentence: str, topic: str | None) -> tuple[str, str]:
         for token in text.split():
             if normalize(token.strip("،,.")) in _COLORS:
                 color = token.strip("،,.")
+                if re.search(r"(?:مش|مو)\s+(?:اللون\s+)?" + re.escape(color), text):
+                    return f"لوني المفضل مش {color}", color
                 return f"لوني المفضل {color}", color
     if topic == "name":
         match = re.search(r"اسمي\s+(.+)$", text)
@@ -290,22 +311,31 @@ def _fact_lines(messages: list[dict]) -> list[str]:
             facts.append({**fact, "id": int(message["id"])})
     # Newest wins: drop an older fact when a newer one fills the same
     # topic slot, repeats it, or says nearly the same thing.
+    # Newest first. Topic/key duplicates are O(1) set lookups; the
+    # near-duplicate (Jaccard) check only runs against facts that could
+    # still fit the summary, so a years-long conversation cannot turn
+    # one refresh into an O(n^2) scan over every fact ever stated.
     kept: list[dict] = []
+    seen_topics: set[str] = set()
+    seen_keys: set[str] = set()
     for fact in reversed(facts):
-        duplicate = False
-        for other in kept:
-            if fact["topic"] and fact["topic"] == other["topic"]:
-                duplicate = True
+        if fact["topic"] and fact["topic"] in seen_topics:
+            continue
+        if fact["key"] in seen_keys:
+            continue
+        words = set(fact["key"].split())
+        near = False
+        for other in kept[:MAX_FACTS * 4]:
+            b = set(other["key"].split())
+            if words and b and len(words & b) / len(words | b) >= 0.85:
+                near = True
                 break
-            if fact["key"] == other["key"]:
-                duplicate = True
-                break
-            a, b = set(fact["key"].split()), set(other["key"].split())
-            if a and b and len(a & b) / len(a | b) >= 0.85:
-                duplicate = True
-                break
-        if not duplicate:
-            kept.append(fact)
+        if near:
+            continue
+        kept.append(fact)
+        if fact["topic"]:
+            seen_topics.add(fact["topic"])
+        seen_keys.add(fact["key"])
     kept.reverse()
     # Budget: importance first, newest first inside a tier; the lines that
     # survive are then shown in conversation order.
@@ -350,16 +380,25 @@ def refresh_summary(conversation_id: int) -> str:
             ).fetchone()["n"]
             if fresh < SUMMARY_EVERY:
                 return row["summary"]
+        # Only the user's own statements become facts, so only those
+        # rows are read; the recent window is still counted over all
+        # messages, which the subquery preserves.
         older = c.execute(
             "SELECT id, role, content FROM messages WHERE conversation_id=? "
-            "ORDER BY id DESC LIMIT -1 OFFSET ?",
-            (conversation_id, KEEP_RECENT),
+            "AND role='user' AND id NOT IN ("
+            "  SELECT id FROM messages WHERE conversation_id=? "
+            "  ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id",
+            (conversation_id, conversation_id, KEEP_RECENT),
         ).fetchall()
-        older = [dict(r) for r in reversed(older)]
+        older = [dict(r) for r in older]
         summary = "\n".join(_fact_lines(older))
+        # A concurrent refresh that already covered newer messages wins:
+        # this (older) computation must not overwrite it.
         c.execute(
-            "UPDATE conversations SET summary=?, summary_up_to=? WHERE id=?",
-            (summary, total["last"], conversation_id),
+            "UPDATE conversations SET summary=?, summary_up_to=? "
+            "WHERE id=? AND summary_up_to<=?",
+            (summary, total["last"], conversation_id, total["last"]),
         )
     return summary
 

@@ -289,11 +289,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.1", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.2", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.1", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.2", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -312,7 +312,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.1", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.2", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -459,7 +459,10 @@ def _admin_actor_or_403(request: Request, *, owner_only: bool = False) -> dict:
         # Direct-API attempts by regular/anonymous users are refused AND
         # recorded as a security event for the owner.
         client = request.client.host if request.client else ""
-        admin_store.audit_refused(user, request.url.path, client)
+        from . import rate_limit as _rl
+
+        if not _rl.check_and_record("admin_refused_audit", client or "unknown"):
+            admin_store.audit_refused(user, request.url.path, client)
         raise HTTPException(403, "owner/admin only")
 
 
@@ -1177,7 +1180,10 @@ def _chat_tool_route(message: str):
             "task": task, "approval": approval}
 
 @app.post("/api/chat")
-async def send_chat(body: ChatInput):
+async def send_chat(body: ChatInput, request: Request):
+    limited = _public_rate_limit("chat", request)
+    if limited is not None:
+        return limited
     import time as _time
 
     _started = _time.monotonic()
@@ -1625,6 +1631,9 @@ SSE_HEADERS = {
 @app.post("/api/chat/stream")
 async def send_chat_stream(body: ChatStreamInput, request: Request):
     """The chat reply as server-sent events, saved before each one is sent."""
+    limited = _public_rate_limit("chat", request)
+    if limited is not None:
+        return limited
     message = body.message.strip()
     if not message:
         raise HTTPException(400, "اكتب رسالة أولاً.")
@@ -2668,7 +2677,7 @@ def agent_cancel(task_id: int, body: CancelInput | None = None):
 
 
 @app.post("/api/agent/tasks/{task_id}/retry")
-def agent_retry(task_id: int):
+def agent_retry(task_id: int, request: Request):
     """Queue a fresh attempt at a failed, rejected or cancelled task.
 
     The answer is the new task as it is now: queued. Nothing is planned and no
@@ -2676,12 +2685,17 @@ def agent_retry(task_id: int):
     the request out.
     """
     _owned_task(task_id)
+    limited = _public_rate_limit("agent_run", request)
+    if limited is not None:
+        return limited
     try:
         task = ORCHESTRATOR.enqueue_retry(task_id, actor="api")
     except LookupError:
         raise HTTPException(404, "المهمة غير موجودة")
     except TaskStateError as exc:
         raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     return _with_state(task)
 
 

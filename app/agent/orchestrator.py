@@ -339,6 +339,11 @@ class Orchestrator:
         task = self.get_task(task_id)
         if task is None:
             return None
+        if task["status"] == CANCELED:
+            # Stopping is idempotent: a double-tap, or a cancel request
+            # retried after a network drop, gets the stopped task back
+            # instead of an error about a state it asked for.
+            return task
         if task["status"] not in OPEN_STATUSES:
             raise TaskStateError(f"حالة المهمة {task['status']} ومش ممكن تتلغي")
 
@@ -368,20 +373,65 @@ class Orchestrator:
         )
         return self.get_task(task_id)
 
+    def _open_retry(self, task_id: int):
+        """The still-open retry of this task, if one was already queued.
+
+        A retry request repeated by a double-tap or a client retrying
+        after a timeout must not queue a second copy of the same work:
+        two attempts running the same goal can both apply its effects.
+        """
+        with connect() as c:
+            row = c.execute(
+                "SELECT id FROM tasks WHERE retry_of=? "
+                "AND status IN ('queued','running','awaiting_approval') "
+                "ORDER BY id DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+        return self.get_task(row["id"]) if row else None
+
+    def _next_attempt(self, original: dict) -> int:
+        with connect() as c:
+            row = c.execute(
+                "SELECT COALESCE(MAX(attempt), 0) AS top FROM tasks "
+                "WHERE retry_of=?",
+                (original["id"],),
+            ).fetchone()
+        return max(int(original.get("attempt") or 1), int(row["top"] or 0)) + 1
+
     def retry(self, task_id: int, actor: str = "user", max_steps: int | None = None) -> dict:
         """Start a fresh attempt at a task that failed, was rejected or was cancelled.
 
         The new task has its own row, its own steps and therefore its own
         approvals: an approval consumed by the old attempt cannot match a step
         of this one, because approvals are bound to an exact task and step.
+        If a retry of this task is already open, that attempt is returned
+        instead of starting a duplicate.
         """
         original = self.get_task(task_id)
         if original is None:
             raise LookupError("the task does not exist")
         if original["status"] not in RETRYABLE:
             raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
-        attempt = int(original.get("attempt") or 1) + 1
-        fresh = self.run(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt)
+        existing = self._open_retry(task_id)
+        if existing is not None:
+            return existing
+        attempt = self._next_attempt(original)
+        # The retry belongs to the original owner, whoever asked for it.
+        from ..tools.sandbox import set_workspace_user
+        from ..users import set_current_user
+
+        previous_user = _current_user()
+        token = set_current_user(original.get("user_id"))
+        set_workspace_user(original.get("user_id"))
+        try:
+            fresh = self.run(original["goal"], max_steps=max_steps,
+                             retry_of=task_id, attempt=attempt,
+                             project_id=original.get("project_id"))
+        finally:
+            from ..users import _CURRENT_USER
+
+            _CURRENT_USER.reset(token)
+            set_workspace_user(previous_user)
         audit.record(
             "task.retry",
             actor=actor,
@@ -400,21 +450,75 @@ class Orchestrator:
         not hold an HTTP request open. The new task has its own row, its own
         steps and therefore its own approvals, so an approval spent by the old
         attempt cannot match a step of this one.
+
+        The open-retry check and the insert run in one immediate
+        transaction, so two retry requests racing each other queue one
+        attempt, not two; the second caller gets that same attempt back.
         """
         original = self.get_task(task_id)
         if original is None:
             raise LookupError("the task does not exist")
         if original["status"] not in RETRYABLE:
             raise TaskStateError(f"حالة المهمة {original['status']} ومش ممكن تتعاد")
-        attempt = int(original.get("attempt") or 1) + 1
-        fresh = self.enqueue(original["goal"], max_steps=max_steps, retry_of=task_id, attempt=attempt,
-                             project_id=original.get("project_id"))
+        user_id = original.get("user_id")
+        if user_id is not None:
+            from ..users import tasks_today
+
+            if tasks_today(user_id) >= config.USER_DAILY_TASK_LIMIT:
+                raise ValueError(
+                    f"daily task limit reached ({config.USER_DAILY_TASK_LIMIT}); try tomorrow"
+                )
+        project_id = original.get("project_id")
+        if project_id is not None:
+            from ..projects import project_exists
+
+            if not project_exists(project_id):
+                project_id = None  # the goal still retries; the dead link does not block it
+        limit = max(1, min(int(max_steps or config.AGENT_MAX_STEPS),
+                           config.AGENT_MAX_STEPS))
+        conn = connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM tasks WHERE retry_of=? "
+                "AND status IN ('queued','running','awaiting_approval') "
+                "ORDER BY id DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            if row is not None:
+                conn.execute("COMMIT")
+                return self.get_task(row["id"])
+            top = conn.execute(
+                "SELECT COALESCE(MAX(attempt), 0) AS top FROM tasks "
+                "WHERE retry_of=?",
+                (task_id,),
+            ).fetchone()["top"]
+            attempt = max(int(original.get("attempt") or 1), int(top or 0)) + 1
+            cur = conn.execute(
+                "INSERT INTO tasks(goal, status, plan, retry_of, attempt, "
+                "max_steps, project_id, user_id) "
+                "VALUES (?, ?, '[]', ?, ?, ?, ?, ?)",
+                (original["goal"], QUEUED, task_id, attempt, limit,
+                 project_id, user_id),
+            )
+            fresh_id = cur.lastrowid
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001 - keep the original error
+                pass
+            raise
+        finally:
+            conn.close()
+        fresh = self.get_task(fresh_id)
         audit.record(
             "task.retry",
             actor=actor,
-            task_id=fresh["id"] if fresh else None,
+            task_id=fresh_id,
             decision="retry",
-            outcome="queued" if fresh else "failed",
+            outcome="queued",
             detail=f"retry of task {task_id} as attempt {attempt}, queued for the worker",
         )
         return fresh

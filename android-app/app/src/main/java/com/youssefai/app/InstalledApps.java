@@ -120,23 +120,53 @@ final class InstalledApps {
 
     private InstalledApps() {}
 
+    // Querying every launcher activity + loading every label is the
+    // slowest part of "افتح تيك توك" on a mid-range phone. Cache the
+    // launchable list (package + label) for a few minutes; a newly
+    // installed app appears after the TTL or a process restart.
+    private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static volatile List<Match> cachedApps;
+    private static volatile long cachedAtMs;
+
+    private static List<Match> launchableApps(Context context) {
+        List<Match> hit = cachedApps;
+        if (hit != null
+                && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS) {
+            return hit;
+        }
+        synchronized (InstalledApps.class) {
+            hit = cachedApps;
+            if (hit != null && System.currentTimeMillis() - cachedAtMs
+                    < CACHE_TTL_MS) return hit;
+            PackageManager pm = context.getPackageManager();
+            Intent launcher = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> found = pm.queryIntentActivities(launcher, 0);
+            List<Match> apps = new ArrayList<>();
+            Set<String> seenPackages = new HashSet<>();
+            for (ResolveInfo info : found) {
+                if (info.activityInfo == null) continue;
+                String pkg = info.activityInfo.packageName;
+                if (pkg == null || !seenPackages.add(pkg)) continue;
+                CharSequence rawLabel = info.loadLabel(pm);
+                apps.add(new Match(pkg,
+                        rawLabel == null ? pkg : rawLabel.toString(), 0));
+            }
+            cachedApps = apps;
+            cachedAtMs = System.currentTimeMillis();
+            return apps;
+        }
+    }
+
     static Match resolve(Context context, String requested) {
         String query = normalize(requested);
         if (query.isEmpty()) return null;
-        PackageManager pm = context.getPackageManager();
-        Intent launcher = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER);
-        List<ResolveInfo> found = pm.queryIntentActivities(launcher, 0);
         List<Match> matches = new ArrayList<>();
-        Set<String> seenPackages = new HashSet<>();
-        for (ResolveInfo info : found) {
-            if (info.activityInfo == null) continue;
-            String pkg = info.activityInfo.packageName;
-            if (pkg == null || !seenPackages.add(pkg)) continue;
-            CharSequence rawLabel = info.loadLabel(pm);
-            String label = rawLabel == null ? pkg : rawLabel.toString();
-            int score = score(query, label, pkg);
-            if (score > 0) matches.add(new Match(pkg, label, score));
+        for (Match app : launchableApps(context)) {
+            int score = score(query, app.label, app.packageName);
+            if (score > 0) {
+                matches.add(new Match(app.packageName, app.label, score));
+            }
         }
         if (matches.isEmpty()) return null;
         matches.sort((a, b) -> Integer.compare(b.score, a.score));
@@ -191,7 +221,9 @@ final class InstalledApps {
         }
         int overlap = tokenOverlap(query, normalizedLabel);
         if (overlap > 0) return 58 + Math.min(18, overlap * 6);
-        if (compactQuery.length() >= 4 && compactLabel.length() >= 4) {
+        if (compactQuery.length() >= 4 && compactLabel.length() >= 4
+                && Math.abs(compactQuery.length()
+                        - compactLabel.length()) <= 3) {
             int distance = editDistance(compactQuery, compactLabel);
             int allowed = Math.max(1, Math.min(compactQuery.length(),
                     compactLabel.length()) / 4);

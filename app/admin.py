@@ -83,12 +83,27 @@ def _stored_row(user: dict | None) -> dict | None:
 
 
 def actor(user: dict | None) -> dict:
-    """Authenticated actor with server-derived effective role."""
+    """Authenticated actor with server-derived effective role.
+
+    When a stored row exists it wins for every identity field, not
+    only role/status: a caller-supplied email/username/supabase_id
+    must never be able to dress a regular account as the verified
+    owner. The Supabase id is derived from the stored ``sb:<uuid>``
+    username (written only after JWT verification), never trusted
+    from the caller's dict.
+    """
     row = _stored_row(user)
-    merged = {**(row or {}), **(user or {})}
-    if row:  # stored role/status win over anything the caller claims
+    if row:
+        merged = dict(row)
+        username = str(row.get("username") or "")
+        if username.startswith("sb:"):
+            merged["supabase_id"] = username[3:]
+        else:
+            merged.pop("supabase_id", None)
         merged["role"] = row.get("role") or "user"
         merged["status"] = row.get("status") or "active"
+    else:
+        merged = dict(user or {})
     merged["effective_role"] = identity.effective_role(merged)
     merged["is_owner"] = merged["effective_role"] == "owner"
     return merged
@@ -110,7 +125,10 @@ def require_owner(user: dict | None) -> dict:
     return a
 
 
-def _audit(user: dict, action: str, target: str, outcome: str = "ok") -> None:
+def _audit(user: dict, action: str, target: str, outcome: str = "ok",
+           *, required: bool = False) -> None:
+    """Write the audit row. ``required`` reads fail closed: message
+    content is not disclosed when its access cannot be recorded."""
     try:
         from .services import audit
 
@@ -120,6 +138,8 @@ def _audit(user: dict, action: str, target: str, outcome: str = "ok") -> None:
         audit.record(action, actor=f"{who}({role})", outcome=outcome,
                      detail=f"target={target}"[:480])
     except Exception:
+        if required:
+            raise
         import sys
         print(f"admin-audit failed: {action} {target}", file=sys.stderr)
 
@@ -130,6 +150,13 @@ def audit_refused(user: dict | None, path: str, client: str = "") -> None:
     ip_hash = hashlib.sha256((client or "").encode()).hexdigest()[:12]
     _audit(a, "admin_access_refused", f"path={path} client_hash={ip_hash}",
            outcome="refused")
+
+
+def _like(term: str) -> str:
+    """A LIKE pattern where % and _ in the search are literal text."""
+    escaped = (term.replace("\\", "\\\\").replace("%", "\\%")
+               .replace("_", "\\_"))
+    return f"%{escaped}%"
 
 
 def _page(page: int, per_page: int) -> tuple[int, int, int]:
@@ -206,7 +233,8 @@ def overview(user: dict) -> dict:
                 "SELECT COUNT(*) FROM user_sessions WHERE expires_at > ?",
                 (int(time.time()),)),
             "failed_logins_24h": one(
-                "SELECT COUNT(*) FROM auth_attempts WHERE at > ?",
+                "SELECT COUNT(*) FROM auth_attempts WHERE at > ? "
+                "AND outcome IN ('failure', 'login_failure_account')",
                 (int(time.time()) - 86400,)),
         }
         by_kind = [dict(r) for r in c.execute(
@@ -244,9 +272,9 @@ def list_users(user: dict, *, q: str = "", page: int = 1,
              "requests": "requests DESC"}.get(sort, "u.created_at DESC")
     clauses, args = [], []
     if q.strip():
-        like = f"%{q.strip()}%"
-        clauses.append("(u.username LIKE ? OR u.display_name LIKE ?"
-                       " OR u.email LIKE ? OR CAST(u.id AS TEXT)=?)")
+        like = _like(q.strip())
+        clauses.append("(u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\'"
+                       " OR u.email LIKE ? ESCAPE '\\' OR CAST(u.id AS TEXT)=?)")
         args += [like, like, like, q.strip()]
     if role in {"admin", "user"}:
         clauses.append("u.role=?")
@@ -301,8 +329,8 @@ def user_conversations(user: dict, user_id: int, *, q: str = "",
     page, per_page, offset = _page(page, per_page)
     where, args = "cv.user_id = ?", [user_id]
     if q:
-        where += " AND cv.title LIKE ?"
-        args.append(f"%{q}%")
+        where += " AND cv.title LIKE ? ESCAPE '\\'"
+        args.append(_like(q))
     with connect() as c:
         target = c.execute(
             "SELECT id, username, email, display_name, role, status,"
@@ -355,7 +383,8 @@ def conversation_messages(user: dict, conversation_id: int, *,
             " ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?",
             (conversation_id, per_page, offset)).fetchall()
     _audit(a, "admin_view_conversation",
-           f"conversation_id={conversation_id} reason={reason}")
+           f"conversation_id={conversation_id} reason={reason}",
+           required=True)
     return {"conversation": dict(conv),
             "messages": [dict(r) for r in rows], "total": total,
             "page": page, "per_page": per_page, "source": "local",
@@ -430,8 +459,8 @@ def audit_log(user: dict, *, page: int = 1, per_page: int = 50,
     page, per_page, offset = _page(page, per_page)
     where, args = "", []
     if q.strip():
-        where = "WHERE action LIKE ? OR actor LIKE ?"
-        args = [f"%{q.strip()}%", f"%{q.strip()}%"]
+        where = "WHERE action LIKE ? ESCAPE '\\' OR actor LIKE ? ESCAPE '\\'"
+        args = [_like(q.strip()), _like(q.strip())]
     with connect() as c:
         total = c.execute(f"SELECT COUNT(*) n FROM audit_log {where}",
                           args).fetchone()["n"]
@@ -464,7 +493,8 @@ def security_alerts(user: dict, *, limit: int = 50) -> dict:
             " 'admin_view_conversation')"
             " ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         failed_1h = c.execute(
-            "SELECT COUNT(*) n FROM auth_attempts WHERE at > ?",
+            "SELECT COUNT(*) n FROM auth_attempts WHERE at > ? "
+            "AND outcome IN ('failure', 'login_failure_account')",
             (int(time.time()) - 3600,)).fetchone()["n"]
         refused_24h = c.execute(
             "SELECT COUNT(*) n FROM audit_log"
@@ -527,6 +557,7 @@ def supabase_conversation_messages(user: dict, conversation_id: str, *,
         "messages", filters={"conversation_id": f"eq.{conversation_id}"},
         order="created_at.asc", limit=per_page, offset=offset)
     _audit(a, "admin_view_supabase_conversation",
-           f"conversation_id={conversation_id} reason={reason}")
+           f"conversation_id={conversation_id} reason={reason}",
+           required=True)
     return {"messages": rows, "page": page, "per_page": per_page,
             "source": "supabase", "access_reason": reason}

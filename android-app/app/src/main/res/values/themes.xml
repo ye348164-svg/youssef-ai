@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark window from the first frame: no white flash on cold start,
+         transparent system bars for edge-to-edge on Android 15, and a
+         matching splash background/icon on Android 12+. -->
+    <style name="Theme.XAI" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#01030A</item>
+        <item name="android:colorBackground">#01030A</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>
