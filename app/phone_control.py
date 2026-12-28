@@ -76,7 +76,10 @@ KNOWN_APPS = {
 
 COMMAND_TYPES = ("open_app", "tap_text", "type_text", "back", "home", "send_message")
 # Actions that change something in another app in the owner's name.
-SENSITIVE = ("send_message", "type_text")
+# tap_text belongs here: tapping a labelled control can confirm a
+# purchase, send, delete or grant a permission, so it waits for the
+# owner's confirmation of that exact tap like typing/sending do.
+SENSITIVE = ("send_message", "type_text", "tap_text")
 
 
 class PhoneControlError(Exception):

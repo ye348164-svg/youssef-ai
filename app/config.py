@@ -37,6 +37,10 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 CLOUD_API_KEY = os.getenv("CLOUD_API_KEY", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+# Bearer token for our own Cloudflare control Worker (cloudflare/control-worker).
+# This is not a Cloudflare account key: it only proves this server may call
+# that Worker, and the Worker holds the Workers AI binding.
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/youssef_ai.db")
 
 # --- Cloud providers: where each one lives, and what it runs -----------------
@@ -53,10 +57,20 @@ CLOUD_BASE_URL = os.getenv("CLOUD_BASE_URL", "").rstrip("/")
 # Free tiers, no card (docs/free-providers.md). Keys stay server-side in env.
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+# Our Cloudflare control Worker, OpenAI-shaped: the /v1 base of the deployed
+# Worker (https://<worker>.workers.dev/v1). Empty means not configured, and
+# an unconfigured provider is never contacted. See cloudflare/control-worker.
+CLOUDFLARE_BASE_URL = os.getenv("CLOUDFLARE_BASE_URL", "").rstrip("/")
 # Keyless free fallback (docs/free-providers.md): no account, key or card.
 # It is tried only after every keyed provider and the local model, and can be
 # turned off entirely with KEYLESS_FALLBACK_ENABLED=0.
-KEYLESS_FALLBACK_ENABLED = os.getenv("KEYLESS_FALLBACK_ENABLED", "1").strip() not in {"0", "false", "no"}
+# The explicit flag matters: in Cloudflare mode the keyless tail is OFF by
+# default, so "the operator never said" must not read as "on". Only an
+# explicit KEYLESS_FALLBACK_ENABLED=1 turns it back on there. Everywhere
+# else the old default (on unless turned off) is unchanged.
+_keyless_raw = os.getenv("KEYLESS_FALLBACK_ENABLED", "").strip()
+KEYLESS_FALLBACK_EXPLICIT = bool(_keyless_raw)
+KEYLESS_FALLBACK_ENABLED = _keyless_raw.lower() not in {"0", "false", "no"}
 KILO_BASE_URL = os.getenv("KILO_BASE_URL", "https://ai-gateway.kilo.ai/api/v1").rstrip("/")
 POLLINATIONS_BASE_URL = os.getenv(
     "POLLINATIONS_BASE_URL", "https://text.pollinations.ai"
@@ -74,6 +88,9 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 CLOUD_MODEL = os.getenv("CLOUD_MODEL", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
+CLOUDFLARE_MODEL = os.getenv(
+    "CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct"
+).strip()
 KILO_MODEL = os.getenv("KILO_MODEL", "kilo-auto/free").strip()
 POLLINATIONS_MODEL = os.getenv("POLLINATIONS_MODEL", "openai-fast").strip()
 

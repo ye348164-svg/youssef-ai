@@ -24,10 +24,16 @@ from .base import (
     TIER_DESTRUCTIVE,
     TIER_READ_ONLY,
 )
-from .sandbox import open_file, resolve_path, workspace_root  # noqa: F401 - re-exported
+from .sandbox import (  # noqa: F401 - re-exported
+    ensure_workspace_capacity,
+    open_file,
+    resolve_path,
+    workspace_root,
+)
 
 MAX_READ_BYTES = 200_000
 MAX_WRITE_BYTES = 200_000
+MAX_LIST_ENTRIES = 1000
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -54,7 +60,11 @@ def list_files(path: str = ""):
         raise ToolError("path is a file, not a folder")
     root = workspace_root()
     entries = []
+    truncated = False
     for item in sorted(folder.iterdir(), key=lambda p: (p.is_file(), p.name.lower())):
+        if len(entries) >= MAX_LIST_ENTRIES:
+            truncated = True
+            break
         info = {
             "name": item.name,
             "path": str(item.relative_to(root)).replace("\\", "/"),
@@ -70,6 +80,7 @@ def list_files(path: str = ""):
     return {
         "path": str(folder.relative_to(root)).replace("\\", "/"),
         "count": len(entries),
+        "truncated": truncated,
         "entries": entries,
     }
 
@@ -198,6 +209,8 @@ def write_file(path: str, content: str = "", overwrite: bool = True):
         raise ToolError("symbolic links are not allowed inside the workspace")
     if existed and not overwrite:
         raise ToolError("file already exists and overwrite is false")
+    replacing = target.stat().st_size if existed and target.is_file() else 0
+    ensure_workspace_capacity(len(encoded), replacing_bytes=replacing)
     target.parent.mkdir(parents=True, exist_ok=True)
     # Written beside the target and moved into place, so a failure half way
     # through cannot leave a truncated file or change an existing one.

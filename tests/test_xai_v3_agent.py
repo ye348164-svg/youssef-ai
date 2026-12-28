@@ -361,7 +361,9 @@ def test_voice_settings_saved_per_user_and_used(client, monkeypatch):
 def test_owner_voice_global_and_regular_users_403(client, monkeypatch):
     calls = _fake_edge(monkeypatch)
     owner_email, _owner, owner_h = _register(client, monkeypatch, "boss")
-    monkeypatch.setenv("OWNER_EMAILS", owner_email)
+    # Local email registration never proves owner identity; the
+    # operator names the owner account explicitly by id.
+    monkeypatch.setenv("OWNER_USER_IDS", str(_owner["id"]))
     _e, _u, regular_h = _register(client, monkeypatch, "regular")
     _e2, _u2, listener_h = _register(client, monkeypatch, "listener")
     sample = _wav(freq=140)

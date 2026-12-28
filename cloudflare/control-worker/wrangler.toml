@@ -1,0 +1,35 @@
+# X AI control Worker — scaffold only.
+# Nothing here is deployed by writing this file. Deploying needs a Cloudflare
+# account owned by an adult account holder, and the two tokens below must be
+# set as Worker secrets (wrangler secret put), never committed here.
+name = "x-ai-control-worker"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Workers AI binding: available in the Worker as env.AI.
+# Local mock development (MOCK_AI=1 in .dev.vars) never calls this binding,
+# so no account or real inference is needed to exercise the surface.
+[ai]
+binding = "AI"
+
+[vars]
+# Mock is OFF by default in the deployed configuration. Turn it on only in a
+# local .dev.vars file (see .dev.vars.example).
+MOCK_AI = "0"
+DEFAULT_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+# Model allowlist: the only models a request may name. Comma-separated.
+ALLOWED_MODELS = "@cf/meta/llama-3.1-8b-instruct"
+# Optional allowlists. Empty means "no restriction of this kind"; the bearer
+# token is still always required for chat, models and control.
+ALLOWED_IPS = ""
+ALLOWED_ORIGINS = ""
+MAX_MESSAGES = "64"
+MAX_INPUT_CHARS = "32000"
+MAX_TOKENS_CAP = "1024"
+MAX_BODY_BYTES = "262144"
+
+# Secrets (set with `wrangler secret put <NAME>`, or in .dev.vars locally):
+#   API_TOKEN      — bearer token the Python server sends for chat/models.
+#   CONTROL_TOKEN  — separate bearer token for /control/* only.
+# Without them the Worker fails closed: chat and control answer 503.

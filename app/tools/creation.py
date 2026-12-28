@@ -2232,7 +2232,25 @@ def _check(name: str, ok: bool, detail: str = "") -> dict:
     return {"name": name, "ok": bool(ok), "detail": detail[:400]}
 
 
-def _verify_folder(folder: Path) -> dict:
+def _may_execute_code() -> bool:
+    """Whether this caller may run project code on this server.
+
+    Local single-owner mode: yes, as before. Public mode: only the
+    verified owner. Everyone else still gets their project built and
+    structurally checked, but its tests are not executed here.
+    """
+    from .. import config
+
+    if config.AUTH_MODE != "public":
+        return True
+    from ..identity import current_is_owner, owner_by_user_id
+    from ..users import current_user_id
+
+    return bool(current_is_owner()
+                or owner_by_user_id(current_user_id()))
+
+
+def _verify_folder(folder: Path, run_code: bool = True) -> dict:
     checks: list[dict] = []
     if not folder.is_dir():
         return {"ok": False, "checks": [_check("folder", False, "missing")],
@@ -2253,7 +2271,13 @@ def _verify_folder(folder: Path) -> dict:
     if py_files and not any(not c["ok"] for c in checks):
         checks.append(_check("python-syntax", True, f"{len(py_files)} files"))
     tests_dir = folder / "tests"
-    if tests_dir.is_dir() and any(tests_dir.glob("test_*.py")):
+    if tests_dir.is_dir() and any(tests_dir.glob("test_*.py")) \
+            and not run_code:
+        checks.append(_check(
+            "python-tests-skipped", True,
+            "تشغيل الاختبارات على السيرفر العام للمالك بس؛ "
+            "اتعمل فحص بنيوي ونحوي من غير تنفيذ كود"))
+    elif tests_dir.is_dir() and any(tests_dir.glob("test_*.py")):
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
@@ -2445,7 +2469,8 @@ def _verify_folder(folder: Path) -> dict:
     failures = [c["name"] for c in checks if not c["ok"]]
     return {"ok": not failures, "checks": checks, "failures": failures,
             "checks_passed": sum(1 for c in checks if c["ok"]),
-            "checks_total": len(checks)}
+            "checks_total": len(checks),
+            "code_execution": "ran" if run_code else "skipped_non_owner"}
 
 
 def project_verify(path: str) -> dict:
@@ -2565,7 +2590,8 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
     stages.append({"stage": "write", "ok": True,
                    "detail": f"{len(files)} files written"})
     repairs: list[str] = []
-    result = _verify_folder(folder)
+    run_code = _may_execute_code()
+    result = _verify_folder(folder, run_code=run_code)
     stages.append({"stage": "test", "ok": result["ok"],
                    "detail": ", ".join(c["name"] for c in result["checks"])})
     for _round in range(2):
@@ -2587,7 +2613,7 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
         if not fixed:
             break
         repairs.extend(fixed)
-        result = _verify_folder(folder)
+        result = _verify_folder(folder, run_code=run_code)
         stages.append({"stage": "fix", "ok": result["ok"],
                        "detail": "repaired " + ", ".join(fixed)})
     if not result["ok"]:
@@ -2615,10 +2641,12 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
         "total_bytes": sum(len(body.encode()) for body in files.values()),
         "tests": {"ok": True, "checks": result["checks"],
                   "checks_passed": result["checks_passed"],
-                  "checks_total": result["checks_total"]},
+                  "checks_total": result["checks_total"],
+                  "code_execution": result.get("code_execution", "ran")},
         "quality": {"checks_passed": result["checks_passed"],
                     "checks_total": result["checks_total"],
-                    "repairs": len(repairs), "verified_before_zip": True},
+                    "repairs": len(repairs), "verified_before_zip": True,
+                    "code_tests_ran": result.get("code_execution") == "ran"},
         "repairs": repairs, "entry": f"{slug}/{entry}", "run": run,
     }
     if package:

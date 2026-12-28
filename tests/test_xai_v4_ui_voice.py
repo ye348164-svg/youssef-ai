@@ -156,7 +156,7 @@ def test_preview_is_exact_and_saves_nothing(monkeypatch):
 
 # ---------------------------------------------------------------- android
 def test_android_blue_live_composer_drawer_plus():
-    assert "Color.rgb(59, 130, 246)" in MAIN
+    assert "Color.rgb(56, 150, 248)" in MAIN
     assert "refreshComposerAction" in MAIN          # ≋ live / ↑ send
     assert "محادثة لايف" in MAIN and '"↑"' in MAIN
     assert "showDrawer" in MAIN and "Drawer slides in" in MAIN

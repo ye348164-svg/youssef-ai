@@ -10,6 +10,11 @@ Six providers exist. None of them is assumed to work:
   Each one has its own address, its own wire format and its own key.
 * ``openai_compatible`` is any endpoint that speaks the OpenAI chat API, on an
   address the user configured.
+* ``cloudflare`` is our own control Worker in front of Workers AI
+  (``cloudflare/control-worker``). It speaks the OpenAI chat API, needs the
+  Worker's address, its API token and an allowlisted model, and in ``auto``
+  it is tried before the local Ollama model. In Cloudflare mode the keyless
+  tail is off unless the operator explicitly turned it on.
 
 The rules this module keeps:
 
@@ -319,10 +324,11 @@ GEMINI = "gemini"
 OPENAI_COMPATIBLE = "openai_compatible"
 GROQ = "groq"
 OPENROUTER = "openrouter"
+CLOUDFLARE = "cloudflare"
 KILO = "kilo"
 POLLINATIONS = "pollinations"
 # Providers that speak the OpenAI chat wire format.
-OPENAI_WIRE = (OPENAI, OPENAI_COMPATIBLE, GROQ, OPENROUTER, KILO, POLLINATIONS)
+OPENAI_WIRE = (OPENAI, OPENAI_COMPATIBLE, GROQ, OPENROUTER, CLOUDFLARE, KILO, POLLINATIONS)
 # Free providers that need no account, key or card. They are the last resort
 # before "no provider is available", after keyed providers and the local
 # model, and only while KEYLESS_FALLBACK_ENABLED allows them.
@@ -333,10 +339,11 @@ LOCAL = "local"
 CLOUD = "cloud"
 
 # The providers that need a key before they may be called at all.
-KEYED = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, GROQ, OPENROUTER)
+KEYED = (OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, GROQ, OPENROUTER, CLOUDFLARE)
 # The order an automatic choice prefers them in. Local is not in this list: the
 # on-device model is the fallback, not the first pick, when a key exists.
-AUTO_ORDER = (GROQ, OPENROUTER, GEMINI, OPENAI, ANTHROPIC, OPENAI_COMPATIBLE)
+# Cloudflare is here, so auto always tries the control Worker before Ollama.
+AUTO_ORDER = (GROQ, OPENROUTER, GEMINI, OPENAI, ANTHROPIC, OPENAI_COMPATIBLE, CLOUDFLARE)
 # The names that mean "the model on this machine".
 LOCAL_NAMES = (OLLAMA,)
 
@@ -371,6 +378,7 @@ SPECS: dict[str, Spec] = {
     ),
     GROQ: Spec(GROQ, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True}, "Groq (مجاني)"),
     OPENROUTER: Spec(OPENROUTER, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True}, "OpenRouter (موديلات مجانية)"),
+    CLOUDFLARE: Spec(CLOUDFLARE, CLOUD, {"chat": True, "stream": True, "planning": False, "control_worker": True}, "Cloudflare Workers AI"),
     KILO: Spec(KILO, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True, "keyless": True}, "Kilo (مجاني من غير مفتاح)"),
     POLLINATIONS: Spec(POLLINATIONS, CLOUD, {"chat": True, "stream": True, "planning": False, "free_tier": True, "keyless": True}, "Pollinations (مجاني من غير مفتاح)"),
 }
@@ -482,6 +490,35 @@ def base_url(name: str) -> str:
     return provider_settings.address(name)
 
 
+def cloudflare_mode() -> bool:
+    """Is Cloudflare the chosen provider, or configured to answer in auto?
+
+    Either way the deployment is in "Cloudflare mode": our control Worker is
+    part of the routing, and the keyless tail changes its default (below).
+    """
+    if provider_settings.choice() == CLOUDFLARE:
+        return True
+    return bool(
+        keys.get_key(CLOUDFLARE) and model_for(CLOUDFLARE) and base_url(CLOUDFLARE)
+    )
+
+
+def keyless_enabled() -> bool:
+    """May the keyless free providers be tried at all?
+
+    Outside Cloudflare mode the old default stands: on unless turned off.
+    In Cloudflare mode they are OFF by default — a deployment that went to
+    the trouble of standing up its own control Worker does not silently fall
+    through to third-party keyless endpoints — and only an explicit
+    KEYLESS_FALLBACK_ENABLED=1 in the environment turns them back on.
+    """
+    if not config.KEYLESS_FALLBACK_ENABLED:
+        return False
+    if cloudflare_mode() and not getattr(config, "KEYLESS_FALLBACK_EXPLICIT", False):
+        return False
+    return True
+
+
 def is_configured(name: str) -> bool:
     """Did the user configure this provider? Nothing else may be sent to it.
 
@@ -495,7 +532,7 @@ def is_configured(name: str) -> bool:
     if name == OLLAMA:
         return bool(config.OLLAMA_ENABLED)
     if name in KEYLESS:
-        return bool(config.KEYLESS_FALLBACK_ENABLED and base_url(name) and model_for(name))
+        return bool(keyless_enabled() and base_url(name) and model_for(name))
     if name in KEYED:
         return bool(keys.get_key(name) and model_for(name) and base_url(name))
     return False
@@ -558,9 +595,11 @@ def chain() -> list[str]:
         if name in SPECS and name not in ordered and is_configured(name):
             ordered.append(name)
     # The keyless free providers are always the tail (never for mock, which
-    # is a test mode that must not touch the network): keyed providers first,
-    # then the local model, then free-without-a-key, and only then the
-    # explicit "no provider" message.
+    # is a test mode that must not touch the network): keyed providers first
+    # (Cloudflare among them, before Ollama), then the local model, then
+    # free-without-a-key, and only then the explicit "no provider" message.
+    # In Cloudflare mode is_configured keeps the keyless tail off unless the
+    # operator explicitly enabled it (see keyless_enabled).
     if chosen != MOCK:
         for name in KEYLESS:
             if name not in ordered and is_configured(name):
@@ -573,6 +612,10 @@ def notice_for_chain() -> str:
     chosen = provider_settings.choice()
     if chosen == provider_settings.LOCAL:
         return "الموديل اللي على الجهاز مش شغال، ومفيش مزوّد سحابي مختار."
+    if cloudflare_mode() and not keyless_enabled():
+        # Do not blame a keyless provider that Cloudflare mode deliberately
+        # keeps off; name the two things that were actually in the chain.
+        return "مفيش مزوّد متاح دلوقتي: Cloudflare مش بيرد أو مش متظبط، والموديل اللي على الجهاز مش شغال."
     return "مفيش مزوّد متاح دلوقتي: المزوّد المجاني من غير مفتاح مش بيرد، ومفيش مفتاح لمزوّد سحابي، والموديل اللي على الجهاز مش شغال."
 
 
@@ -1064,7 +1107,7 @@ def status_snapshot(*, timeout: float | None = None) -> dict:
     """
     primary = provider_settings.choice()
     providers = []
-    for name in (MOCK, OLLAMA, GROQ, OPENROUTER, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, KILO, POLLINATIONS):
+    for name in (MOCK, OLLAMA, GROQ, OPENROUTER, OPENAI, ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, CLOUDFLARE, KILO, POLLINATIONS):
         spec = SPECS[name]
         state = health(name, timeout=timeout)
         described = keys.describe(name) if name in KEYED else {"present": False, "source": "", "hint": ""}

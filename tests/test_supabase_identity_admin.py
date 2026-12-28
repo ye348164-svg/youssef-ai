@@ -231,8 +231,13 @@ def _has_table(conn, name):
 
 def test_owner_by_email_env(monkeypatch):
     monkeypatch.setenv("OWNER_EMAILS", "Owner@Example.com")
-    assert identity.is_owner({"email": "owner@example.com"}) is True
-    assert identity.is_owner({"email": "other@example.com"}) is False
+    # Verified external identity (Supabase shadow) counts; a bare
+    # local email claim never does.
+    assert identity.is_owner(
+        {"email": "owner@example.com", "supabase_id": "sb-1"}) is True
+    assert identity.is_owner({"email": "owner@example.com"}) is False
+    assert identity.is_owner(
+        {"email": "other@example.com", "supabase_id": "sb-2"}) is False
     note = identity.owner_prompt_note()
     assert note == ""  # only when current request account is verified
     identity.set_current_owner(True)

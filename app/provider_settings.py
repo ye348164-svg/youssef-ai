@@ -28,8 +28,10 @@ AUTO = "auto"
 LOCAL = "local"
 
 # The order an automatic choice prefers. A local model is not in it: the phone
-# model is the fallback, not the first pick, when a key exists.
-AUTO_ORDER = ("groq", "openrouter", "gemini", "openai", "anthropic", "openai_compatible")
+# model is the fallback, not the first pick, when a key exists. Cloudflare
+# (our control Worker) is in this list, so in auto it is always tried before
+# Ollama; choosing it explicitly puts it first of all.
+AUTO_ORDER = ("groq", "openrouter", "gemini", "openai", "anthropic", "openai_compatible", "cloudflare")
 
 # Where each provider's address and default model live in ``config``. Read
 # through these names rather than copied at import, so a test (or an operator)
@@ -41,6 +43,7 @@ ADDRESS_ATTR = {
     "openai_compatible": "CLOUD_BASE_URL",
     "groq": "GROQ_BASE_URL",
     "openrouter": "OPENROUTER_BASE_URL",
+    "cloudflare": "CLOUDFLARE_BASE_URL",
 }
 MODEL_ATTR = {
     "openai": "OPENAI_MODEL",
@@ -49,12 +52,13 @@ MODEL_ATTR = {
     "openai_compatible": "CLOUD_MODEL",
     "groq": "GROQ_MODEL",
     "openrouter": "OPENROUTER_MODEL",
+    "cloudflare": "CLOUDFLARE_MODEL",
 }
 
 # "mock" is not offered in the interface. It is here because the test suite runs
 # the whole app on it, and because a machine with no model and no key still has
 # to answer something that is not a fake model reply.
-CHOICES = (AUTO, LOCAL, "mock", "groq", "openrouter", "openai", "anthropic", "gemini", "openai_compatible")
+CHOICES = (AUTO, LOCAL, "mock", "groq", "openrouter", "openai", "anthropic", "gemini", "openai_compatible", "cloudflare")
 
 # Reentrant: ``update`` holds the lock while it reads the state, and the read
 # takes it again. A plain Lock deadlocks there, silently, on the first save.

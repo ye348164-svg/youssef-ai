@@ -54,7 +54,7 @@ def test_android_live_circle_states_and_history_ui():
 def test_android_design_inspired_clean_xai_identity():
     java = (ROOT / "android-app/app/src/main/java/com/youssefai/app/"
             "MainActivity.java").read_text(encoding="utf-8")
-    for needle in ("dp(32), dp(1), BORDER", "animateScreen",
+    for needle in ("dp(999), dp(1), BORDER", "animateScreen",
                    "AlphaAnimation", "TranslateAnimation", "pulseVoiceCircle",
                    'roundButton("＋"', "Color.TRANSPARENT"):
         assert needle in java

@@ -1,4 +1,9 @@
-"""Cycle 20: email register/login + owner panel by OWNER_EMAILS email."""
+"""Cycle 20: email register/login + owner panel.
+
+Owner email is never registrable locally (an unverified local account
+must not mint the owner role); the operator names a local owner by
+OWNER_USER_IDS, and OWNER_EMAILS applies to verified Supabase identity.
+"""
 
 import uuid
 
@@ -17,9 +22,17 @@ def _register(client, email, password="password-123"):
 def test_email_register_login_and_owner_flag(client, monkeypatch):
     owner_email = _email("owner")
     monkeypatch.setenv("OWNER_EMAILS", owner_email.upper())
-    owner = _register(client, owner_email)
-    assert owner["email"] == owner_email
-    assert owner["is_owner"] is True
+    # Registering the owner's email locally is refused outright.
+    refused = client.post(
+        "/api/users/register",
+        json={"username": owner_email, "password": "password-123"})
+    assert refused.status_code == 400, refused.text
+    # A normal local account becomes owner only when the operator
+    # names its id in server config.
+    owner = _register(client, _email("boss"))
+    owner_email = owner["email"]
+    monkeypatch.setenv("OWNER_USER_IDS", str(owner["id"]))
+    assert owner["is_owner"] is False  # not owner at registration time
     # Login again with the same email (case-insensitive) keeps owner.
     r = client.post("/api/users/login",
                     json={"username": owner_email.upper(),
@@ -36,9 +49,8 @@ def test_email_register_login_and_owner_flag(client, monkeypatch):
 
 
 def test_owner_sees_all_non_owner_and_guest_do_not(client, monkeypatch):
-    owner_email = _email("boss")
-    monkeypatch.setenv("OWNER_EMAILS", owner_email)
-    owner = _register(client, owner_email)
+    owner = _register(client, _email("boss"))
+    monkeypatch.setenv("OWNER_USER_IDS", str(owner["id"]))
     regular = _register(client, _email("regular"))
     assert regular["is_owner"] is False
     guest = client.post("/api/users/guest",

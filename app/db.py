@@ -345,6 +345,10 @@ def init_db():
         # Guest onboarding from the Android app: display name + age only.
         _ensure_column(c, "users", "display_name", "display_name TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "users", "age", "age INTEGER")
+        # Verified email of a Supabase shadow account only (username
+        # sb:<uuid>); local registrations never write this column, so
+        # it can be trusted as IdP-verified identity for owner checks.
+        _ensure_column(c, "users", "email", "email TEXT NOT NULL DEFAULT ''")
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")

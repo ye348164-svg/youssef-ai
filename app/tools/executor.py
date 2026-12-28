@@ -46,6 +46,16 @@ from .registry import ToolRegistry, build_default_registry
 from ..agent.policy import ALLOW, DENY, REQUIRE_APPROVAL, PolicyEngine
 
 
+# Tools that execute caller-chosen code. On the public server these
+# are owner-only: a regular account approving its own shell command
+# is not a safety boundary. project_build is not refused whole: it
+# still creates files for anyone, but its test-execution stage is
+# skipped for non-owners (see app.tools.creation._may_execute_code).
+CODE_EXECUTION_TOOLS = frozenset({
+    "shell_run", "code_test", "project_verify",
+})
+
+
 @dataclass
 class ExecutionRequest:
     tool: str
@@ -55,6 +65,9 @@ class ExecutionRequest:
     step_id: int | None = None
     actor: str = "api"
     user_id: int | None = None
+    # Verified owner flag from the request context when the caller has
+    # one; None means "resolve from user_id" (background worker path).
+    is_owner: bool | None = None
 
 
 @dataclass
@@ -114,7 +127,8 @@ def timeout_for(tool) -> float:
     return float(ceiling)
 
 
-def _run_tool(tool, args, slot=None, seconds: float | None = None, user_id=None):
+def _run_tool(tool, args, slot=None, seconds: float | None = None, user_id=None,
+              is_owner: bool = False):
     """Run a tool with a wall-clock budget.
 
     The tool gets a deadline it can check while it works (the workspace reader
@@ -125,10 +139,12 @@ def _run_tool(tool, args, slot=None, seconds: float | None = None, user_id=None)
     box: dict = {}
 
     def worker():
+        from ..identity import set_current_owner
         from ..users import set_current_user
         from .sandbox import set_workspace_user
         set_current_user(user_id)
         set_workspace_user(user_id)
+        set_current_owner(bool(is_owner))
         set_deadline(budget)
         try:
             box["result"] = tool.run(args)
@@ -275,7 +291,35 @@ class ToolExecutor:
         set_workspace_user(request.user_id)
         set_current_user(request.user_id)
 
+    @staticmethod
+    def _code_execution_refusal(request: ExecutionRequest,
+                                tool_name: str) -> str | None:
+        """Owner-only shell/code execution on the public server."""
+        if tool_name not in CODE_EXECUTION_TOOLS:
+            return None
+        if config.AUTH_MODE != "public":
+            return None  # local single-owner machine, as before
+        if request.is_owner is True:
+            return None
+        if request.is_owner is None:
+            from ..identity import owner_by_user_id
+
+            # Background path: resolve from the stored account.
+            if owner_by_user_id(request.user_id):
+                return None
+        return ("تنفيذ الشل والكود على السيرفر العام للمالك بس؛ "
+                "حسابك يقدر يبني ويعدل ملفات من غير ما يشغل كود على السيرفر.")
+
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        if request.is_owner is None:
+            # Capture the verified-owner flag only when it belongs to
+            # this same account, before scoping switches the context.
+            from ..identity import current_is_owner
+            from ..users import current_user_id
+
+            if current_user_id() is not None \
+                    and current_user_id() == request.user_id:
+                request.is_owner = current_is_owner()
         self._scope_user(request)
         try:
             return self._execute(request)
@@ -437,6 +481,36 @@ class ToolExecutor:
                          fingerprint=fingerprint, decision=DENY, outcome="denied",
                          exit_status="refused", started=started, error=message, call_id=call_id)
             return ExecutionResult(ok=False, decision=DENY, error=message, tier=tier, call_id=call_id)
+
+        refusal = self._code_execution_refusal(request, tool_name)
+        if refusal:
+            self._record(request, tool_name=tool_name, tier=tier, args=args,
+                         fingerprint=fingerprint, decision=DENY, outcome="denied",
+                         exit_status="refused", started=started, error=refusal,
+                         call_id=call_id)
+            return ExecutionResult(ok=False, decision=DENY, error=refusal,
+                                   tier=tier, call_id=call_id,
+                                   exit_status="refused")
+
+        if tool.tier in (TIER_WRITE, TIER_DESTRUCTIVE) \
+                and tool_name != "workspace_write" \
+                and tool.sandbox != SANDBOX_NONE:
+            # One workspace, one quota: a write-shaped tool may not
+            # start when the workspace is already full. (workspace_write
+            # checks its own projected size, so shrinking a file while
+            # over quota stays possible.)
+            from .sandbox import ensure_workspace_capacity
+
+            try:
+                ensure_workspace_capacity(1)
+            except ToolError as exc:
+                self._record(request, tool_name=tool_name, tier=tier, args=args,
+                             fingerprint=fingerprint, decision=DENY,
+                             outcome="denied", exit_status="refused",
+                             started=started, error=str(exc), call_id=call_id)
+                return ExecutionResult(ok=False, decision=DENY, error=str(exc),
+                                       tier=tier, call_id=call_id,
+                                       exit_status="refused")
 
         if decision == REQUIRE_APPROVAL:
             return self._gated(request, tool, args, fingerprint, started, call_id)
@@ -630,7 +704,14 @@ class ToolExecutor:
                                    call_id=call_id, exit_status="ok")
 
         try:
-            result, timed_out = _run_tool(tool, args, slot, budget, user_id=request.user_id)
+            owner_flag = request.is_owner
+            if owner_flag is None:
+                from ..identity import owner_by_user_id
+
+                owner_flag = owner_by_user_id(request.user_id)
+            result, timed_out = _run_tool(
+                tool, args, slot, budget, user_id=request.user_id,
+                is_owner=bool(owner_flag))
         except Exception as exc:  # noqa: BLE001 - the tool raised: capture it, then fail closed
             # A tool that raises is a real tool failure and is worth learning
             # from. It is captured here and re-raised unchanged, so the caller

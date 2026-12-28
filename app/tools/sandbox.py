@@ -41,6 +41,44 @@ def workspace_user() -> int | None:
     return _WORKSPACE_USER.get()
 
 
+def workspace_quota_bytes() -> int:
+    """Total bytes one workspace may hold (env-tunable, sane default)."""
+    try:
+        value = int(os.getenv("WORKSPACE_QUOTA_BYTES", "") or 250 * 1024 * 1024)
+    except ValueError:
+        value = 250 * 1024 * 1024
+    return max(1024, value)
+
+
+def workspace_usage_bytes(root: Path | None = None) -> int:
+    """Bytes currently held by this workspace; symlinks never followed."""
+    base = root or workspace_root()
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = [d for d in dirnames
+                       if not os.path.islink(os.path.join(dirpath, d))]
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            try:
+                if not os.path.islink(path):
+                    total += os.path.getsize(path)
+            except OSError:
+                continue
+    return total
+
+
+def ensure_workspace_capacity(additional_bytes: int = 0,
+                              replacing_bytes: int = 0) -> None:
+    """Refuse a write that would push this workspace over its quota."""
+    quota = workspace_quota_bytes()
+    projected = (workspace_usage_bytes() - max(0, int(replacing_bytes))
+                 + max(0, int(additional_bytes)))
+    if projected > quota:
+        raise ToolError(
+            f"workspace quota exceeded ({projected} of {quota} bytes); "
+            "delete files before writing more")
+
+
 def workspace_root() -> Path:
     root = Path(config.WORKSPACE_DIR)
     if not root.is_absolute():

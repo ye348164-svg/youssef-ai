@@ -40,6 +40,7 @@ KEY_ENV = {
     "openai_compatible": "CLOUD_API_KEY",
     "groq": "GROQ_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "cloudflare": "CLOUDFLARE_API_TOKEN",
     "agnes": "AGNES_API_KEY",
     "magic_hour": "MAGIC_HOUR_API_KEY",
     "supabase_url": "SUPABASE_URL",
@@ -254,11 +255,32 @@ def set_many(values: dict) -> dict:
 
 def clear_key(name: str) -> dict:
     name = (name or "").strip().lower()
+    if name not in KEY_ENV:
+        raise KeyError_(f"مفيش مزوّد بالاسم ده: {name}")
     with _lock:
         _load_file()
         _keys.pop(name, None)
         _save_file()
     return describe(name)
+
+
+def clear_user_key(user_id, name: str) -> dict:
+    """Delete one user's own key. Never touches the global key."""
+    name = (name or "").strip().lower()
+    if name not in KEY_ENV:
+        raise KeyError_(f"مفيش مزوّد بالاسم ده: {name}")
+    if user_id is None:
+        raise KeyError_("لازم تكون مسجل عشان تحذف مفتاحك.")
+    with _lock:
+        _load_file()
+        own = _user_keys.get(str(user_id), {})
+        own.pop(name, None)
+        if own:
+            _user_keys[str(user_id)] = own
+        else:
+            _user_keys.pop(str(user_id), None)
+        _save_file()
+    return describe_user(user_id, name)
 
 
 def set_user_key(user_id, name: str, value: str) -> dict:

@@ -45,10 +45,10 @@ def test_blue_simple_ui_android_and_web():
             "MainActivity.java").read_text(encoding="utf-8")
     assert "#3b82f6" in web and "#a3e635" not in web
     assert "xai-blue-simple" in web
-    assert "Color.rgb(59, 130, 246)" in main
+    assert "Color.rgb(56, 150, 248)" in main
     assert "Color.rgb(170, 238, 58)" not in main
     assert 'draftVoice = "eg_male"' in main
-    assert "X AI 5.0" in main
+    assert "X AI 6.1" in main
 
 
 def test_reference_layout_drawer_starters_plus_live():
