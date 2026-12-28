@@ -23,7 +23,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Optional wake-word listener: «يوسف ايه آي» / "YOUSSEF AI".
+ * Optional wake-word listener: «إكس ايه آي» / "X AI". The old phrase
+ * «يوسف ايه آي» still works so nobody has to relearn it after the rename.
  *
  * It runs only after the user turns it on in Settings and grants the
  * microphone permission. Android shows a persistent notification while it
@@ -100,7 +101,7 @@ public class WakeWordService extends Service {
         }
         createChannel();
         Notification notification = notification(
-                "بيسمع كلمة «يوسف ايه آي» — دوس للإيقاف من الإعدادات");
+                "بيسمع كلمة «إكس ايه آي» — دوس للإيقاف من الإعدادات");
         if (Build.VERSION.SDK_INT >= 30) {
             startForeground(NOTIFICATION_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
@@ -137,7 +138,7 @@ public class WakeWordService extends Service {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager == null || manager.getNotificationChannel(CHANNEL) != null) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL, "كلمة تنبيه YOUSSEF AI",
+                CHANNEL, "كلمة تنبيه X AI",
                 NotificationManager.IMPORTANCE_LOW);
         channel.setDescription("إشعار ظاهر طول ما كلمة التنبيه شغالة");
         channel.setShowBadge(false);
@@ -162,7 +163,7 @@ public class WakeWordService extends Service {
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("YOUSSEF AI سامعك")
+                .setContentTitle("X AI سامعك")
                 .setContentText(text)
                 .setContentIntent(openPending)
                 .setOngoing(true)
@@ -252,7 +253,7 @@ public class WakeWordService extends Service {
     private void onWake(String command) {
         paused = true;
         cancelListening();
-        updateNotification("حاضر — YOUSSEF AI بيتكلم معاك دلوقتي");
+        updateNotification("حاضر — X AI بيتكلم معاك دلوقتي");
         Store.log(this, "كلمة التنبيه اتسمعت وفتحت اللايف");
         Intent open = new Intent(this, MainActivity.class)
                 .putExtra(EXTRA_WAKE, true)
@@ -283,6 +284,14 @@ public class WakeWordService extends Service {
     static String commandAfterWakePhrase(String heard) {
         List<String> tokens = tokens(heard);
         String[][] phrases = {
+                // New X AI phrase (tokens are normalised: إكس -> اكس).
+                {"اكس", "ايه", "اي"},
+                {"اكس", "اي", "اي"},
+                {"اكس", "ايه", "ايه"},
+                {"اكس", "اياي"},
+                {"اكس", "ai"},
+                {"x", "ai"},
+                // Legacy YOUSSEF AI phrase, kept for compatibility.
                 {"يوسف", "ايه", "اي"},
                 {"يوسف", "اي", "اي"},
                 {"يوسف", "ايه", "ايه"},

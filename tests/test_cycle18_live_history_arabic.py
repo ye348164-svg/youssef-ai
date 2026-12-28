@@ -42,8 +42,8 @@ def test_conversation_auto_saved_listed_and_resumable(client, monkeypatch):
 def test_android_live_circle_states_and_history_ui():
     java = (ROOT / "android-app/app/src/main/java/com/youssefai/app/"
             "MainActivity.java").read_text(encoding="utf-8")
-    for needle in ("YOUSSEF AI لايف", "pulseVoiceCircle", "ScaleAnimation",
-                   "بيسمع", "بيفكر", "بيتكلم", 'greenButton("إنهاء")',
+    for needle in ("X AI لايف", "pulseVoiceCircle", "ScaleAnimation",
+                   "بيسمع", "بيفكر", "بيتكلم", 'secondaryButton("إنهاء")',
                    "المحادثات السابقة", '"/api/conversations"',
                    "loadConversationMessages", "بتتحفظ تلقائيًا",
                    "spokenArabic", 'new Locale("ar", "EG")'):
@@ -51,12 +51,12 @@ def test_android_live_circle_states_and_history_ui():
     assert "زر حفظ" not in java.replace("مفيش زر حفظ", "")
 
 
-def test_android_design_inspired_clean_ye_identity():
+def test_android_design_inspired_clean_xai_identity():
     java = (ROOT / "android-app/app/src/main/java/com/youssefai/app/"
             "MainActivity.java").read_text(encoding="utf-8")
-    for needle in ("composerBg.setCornerRadius(dp(30))", "animateScreen",
+    for needle in ("composerBg.setCornerRadius(dp(28))", "animateScreen",
                    "AlphaAnimation", "TranslateAnimation", "pulseVoiceCircle",
-                   'attach.setText("⋮")', "Color.TRANSPARENT"):
+                   'attach.setText("+")', "Color.TRANSPARENT"):
         assert needle in java
     for forbidden in ("ChatGPT",):
         assert forbidden not in java

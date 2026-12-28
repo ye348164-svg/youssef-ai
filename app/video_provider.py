@@ -157,7 +157,7 @@ class MagicHourClient:
                 "audio": True,
                 "model": "ltx-2.5",
                 "resolution": "480p",  # Free-plan resolution.
-                "name": f"YOUSSEF AI {kind}",
+                "name": f"X AI {kind}",
             }
             return self._request("POST", "/v1/text-to-video", json=body)
         if kind == "image_to_video":
@@ -168,7 +168,7 @@ class MagicHourClient:
                 "assets": {"image_file_path": self.upload(image_path, "image")},
                 "style": {"prompt": prompt or "gentle natural motion"},
                 "model": "ltx-2.5", "resolution": "480p",
-                "name": "YOUSSEF AI image to video",
+                "name": "X AI image to video",
             }
             return self._request("POST", "/v1/image-to-video", json=body)
         if kind == "avatar":
@@ -182,7 +182,7 @@ class MagicHourClient:
                     "audio_file_path": self.upload(audio_path, "audio"),
                 },
                 "style": {"generation_mode": "realistic"},
-                "name": "YOUSSEF AI talking avatar",
+                "name": "X AI talking avatar",
             }
             return self._request("POST", "/v1/ai-talking-photo", json=body)
         if kind == "translate":
@@ -194,7 +194,7 @@ class MagicHourClient:
                 "assets": {"video_file_path": self.upload(video_path, "video")},
                 "target_language": target_language.strip(),
                 "resolution": "480p",
-                "name": "YOUSSEF AI video translation",
+                "name": "X AI video translation",
             }
             return self._request("POST", "/v1/ai-video-translator", json=body)
         raise VideoProviderError(f"unknown video kind: {kind}")

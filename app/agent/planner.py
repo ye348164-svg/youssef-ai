@@ -30,13 +30,21 @@ WRITE_WORDS = ("اكتب", "احفظ", "انشئ", "أنشئ", "سجل", "write"
 CALC_WORDS = ("احسب", "احسبلي", "كم", "calculate", "calc", "كم يساوي", "الناتج")
 SCAFFOLD_WORDS = ("اعمل مشروع", "أنشئ مشروع", "انشئ مشروع", "اعمل لعبة", "أنشئ لعبة",
                   "انشئ لعبة", "اعمل تطبيق", "أنشئ تطبيق", "انشئ تطبيق", "اعملي تطبيق",
-                  "اعملي لعبة", "create project", "new project", "scaffold",
+                  "اعملي لعبة", "اعملي مشروع", "ابني تطبيق", "ابني لعبة", "ابني مشروع",
+                  "ابنِ تطبيق", "ابنِ لعبة", "برمج تطبيق", "برمج لعبة", "اكتب كود",
+                  "create project", "new project", "scaffold", "build an app",
+                  "build a game", "build a project",
                   "make a game", "create a game", "make an app", "create an app")
+ZIP_WORDS = ("اضغط", "zip", "زيب", "سلمني المشروع", "نزل المشروع")
+VERIFY_WORDS = ("اختبر المشروع", "تحقق من المشروع", "افحص المشروع",
+                "verify project", "check the project")
 TEST_WORDS = ("شغل الاختبارات", "شغّل الاختبارات", "run tests", "run the tests", "pytest")
 CODE_SEARCH_WORDS = ("دور في الكود", "ابحث في الكود", "search code", "grep")
 MEDIA_WORDS = ("افحص الملف", "معلومات الملف", "media info", "inspect file")
 CHART_WORDS = ("رسم بياني", "رسمًا بيانيًا", "chart")
-VIDEO_WORDS = ("اعمل فيديو", "أنشئ فيديو", "انشئ فيديو", "اعملي فيديو", "make a video", "create a video", "slideshow")
+VIDEO_WORDS = ("اعمل فيديو", "أنشئ فيديو", "انشئ فيديو", "اعملي فيديو",
+               "اعمل فيديو أنمي", "فيديو أنمي", "فيديو سينمائي",
+               "make a video", "create a video", "slideshow")
 WEB_SEARCH_WORDS = ("ابحث على النت", "دور على النت", "ابحث في النت", "دور في النت",
                     "ابحث عن", "دور على", "search the web", "web search", "google")
 REMINDER_WORDS = ("فكرني", "ذكّرني", "ذكرني", "اعمل تذكير", "ضيف مهمة", "remind me")
@@ -297,7 +305,7 @@ class BasicPlanner:
                                   description="اعمل جدول CSV (محتاج موافقة)"))
         elif any(word in lowered for word in POSTER_WORDS):
             import time as _time
-            title = self._after_colon(text) or self._quoted(text) or "YOUSSEF AI"
+            title = self._after_colon(text) or self._quoted(text) or "X AI"
             steps.append(PlanStep(index=0, action="tool", tool="image_poster",
                                   args={"path": f"poster-{int(_time.time()) % 100000}.svg",
                                         "title": title[:80], "subtitle": "YE."},
@@ -306,22 +314,51 @@ class BasicPlanner:
         # Development and media: scaffold, tests, code search, media, charts.
         # These run before the generic file rules, whose keywords they share.
         dev_handled = bool(steps and steps[-1].tool in ("web_search","reminder_list","reminder_create","csv_summary","csv_create","image_poster","phone_command"))
-        if not dev_handled and any(word in lowered for word in SCAFFOLD_WORDS):
-            template = ("android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
-                        else "canvas-game" if any(w in lowered for w in ("لعبة", "game"))
-                        else "web-app" if any(w in lowered for w in ("تطبيق", "موقع", "ويب", "web app"))
-                        else "python-app")
-            name = self._quoted(text)
+        if not dev_handled and any(word in lowered for word in VERIFY_WORDS):
+            match = re.search(r"(?:مشروع|project)\s+([A-Za-z0-9][A-Za-z0-9_/-]*)", text)
+            steps.append(PlanStep(index=0, action="tool", tool="project_verify",
+                                  args={"path": match.group(1) if match else ""},
+                                  description="اختبر المشروع فعليًا (محتاج موافقة)"))
+            dev_handled = True
+        elif not dev_handled and any(word in lowered for word in ZIP_WORDS) \
+                and not any(word in lowered for word in SCAFFOLD_WORDS):
+            match = re.search(r"([A-Za-z0-9][A-Za-z0-9_-]*)", text.split("zip")[0]
+                              if "zip" in lowered else text)
+            folder = self._quoted(text) or (match.group(1) if match else "")
+            steps.append(PlanStep(index=0, action="tool", tool="workspace_zip",
+                                  args={"path": folder, "output": ""},
+                                  description=f"اضغط {folder} في ZIP للتنزيل (محتاج موافقة)"))
+            dev_handled = True
+        elif not dev_handled and any(word in lowered for word in SCAFFOLD_WORDS):
+            # Creation agent: plan -> write multi-file -> test -> fix -> ZIP.
+            # Two approval-gated steps so the user sees the build plan first
+            # and the packaging second; nothing is a one-file stub any more.
+            kind = ("android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
+                    else "python-app" if any(w in lowered for w in ("بايثون", "python"))
+                    else "game" if any(w in lowered for w in ("لعبة", "game"))
+                    else "web-app" if any(w in lowered for w in ("تطبيق", "موقع", "ويب", "web app"))
+                    else "python-app")
+            quoted = self._quoted(text)
+            name = quoted if quoted and re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_-]{0,60}", quoted) else None
             if not name:
-                match = re.search(r"(?:مشروع|لعبة|تطبيق|project|game)\s+([A-Za-z0-9][A-Za-z0-9_-]*)", text)
+                match = re.search(r"(?:مشروع|لعبة|تطبيق|project|game|app)(?:\s+[^\sA-Za-z0-9][^\s]*){0,3}\s+([A-Za-z0-9][A-Za-z0-9_-]*)", text)
                 name = match.group(1) if match else None
             if not name:
                 import time as _time
-                kind_name = "game" if "لعبة" in lowered or "game" in lowered else "app"
-                name = f"youssef-{kind_name}-{int(_time.time()) % 100000}"
-            steps.append(PlanStep(index=0, action="tool", tool="project_scaffold",
-                                  args={"name": name, "template": template},
-                                  description=f"أنشئ مشروع {name} ({template}) (محتاج موافقة)"))
+                kind_name = "game" if kind in ("game", "android-game") else "app"
+                name = f"xai-{kind_name}-{int(_time.time()) % 100000}"
+            spec = self._after_colon(text) or text
+            steps.append(PlanStep(
+                index=0, action="tool", tool="project_build",
+                args={"name": name, "kind": kind, "spec": spec[:500],
+                      "package": False},
+                description=(f"خطة وتنفيذ واختبار وإصلاح مشروع {name} ({kind}) "
+                             "متعدد الملفات (محتاج موافقة)")))
+            steps.append(PlanStep(
+                index=0, action="tool", tool="workspace_zip",
+                args={"path": name, "output": f"{name}.zip"},
+                description=f"اضغط {name} في ZIP للتسليم من الشات (محتاج موافقة)"))
             dev_handled = True
 
         elif not dev_handled and any(word in lowered for word in DEVICE_WORDS):
@@ -340,25 +377,49 @@ class BasicPlanner:
                     else "animation" if any(w in lowered for w in ("أنيميشن", "انيميشن", "animation"))
                     else None)
             images = re.findall(r"[\w\-\u0600-\u06FF]+\.(?:png|jpe?g|webp)", text, re.I)
-            if kind:
-                prompt = self._after_colon(text) or text
+            import time as _time
+            output = f"video-{int(_time.time()) % 100000}.mp4"
+            prompt = self._after_colon(text) or text
+            seconds_match = re.search(r"(\d{1,2})\s*(?:ثواني|ثانية|seconds?|sec)", lowered)
+            seconds = max(3, min(int(seconds_match.group(1)), 30)) if seconds_match else 5
+            aspect = ("16:9" if any(w in lowered for w in ("أفقي", "افقي", "يوتيوب", "16:9"))
+                      else "1:1" if any(w in lowered for w in ("مربع", "1:1"))
+                      else "9:16")
+            # Generation path: with a Magic Hour key configured (or when the
+            # user explicitly asks for the provider) the real generator runs.
+            # Without a key the same request becomes a local animated video
+            # instead of failing — and the plan says so plainly.
+            explicit_provider = any(w in lowered for w in
+                                    ("بمفتاح", "magic", "توليد حقيقي", "مزود", "provider"))
+            configured = False
+            if kind and not explicit_provider:
+                try:
+                    from ..video_provider import provider_status
+                    configured = bool(provider_status().get("configured"))
+                except Exception:
+                    configured = False
+            if kind and (configured or explicit_provider):
                 steps.append(PlanStep(index=0, action="tool", tool="video_generate",
                                       args={"kind": kind, "prompt": prompt,
-                                            "output": "video.mp4", "seconds": 5,
-                                            "aspect_ratio": "9:16"},
-                                      description=f"ولّد فيديو {kind} (محتاج موافقة، كريديت مجاني محدود)"))
-            elif images:
+                                            "output": output,
+                                            "seconds": min(seconds, 10),
+                                            "aspect_ratio": aspect},
+                                      description=(f"ولّد فيديو {kind} بمزود Magic Hour "
+                                                   "(محتاج موافقة، كريديت مجاني محدود)")))
+            elif images and not kind:
                 steps.append(PlanStep(index=0, action="tool", tool="video_slideshow",
-                                      args={"images": ",".join(images), "output": "video.mp4"},
+                                      args={"images": ",".join(images), "output": output},
                                       description="جمّع الصور في فيديو MP4 (محتاج موافقة)"))
             else:
-                import time as _time
-                output = f"video-{int(_time.time()) % 100000}.mp4"
-                prompt = self._after_colon(text) or text
+                style = kind or "social"
+                note = (f"محليًا بأسلوب {style} (مفيش مفتاح توليد مفعّل، "
+                        "فده مش توليد سينمائي حقيقي)" if kind else "محليًا")
                 steps.append(PlanStep(index=0, action="tool", tool="text_video",
                                       args={"output": output, "title": prompt[:80],
-                                            "scenes": prompt},
-                                      description="اعمل فيديو MP4 محلي على السيرفر (محتاج موافقة)"))
+                                            "scenes": prompt, "style": style,
+                                            "seconds": seconds,
+                                            "aspect_ratio": aspect},
+                                      description=f"اعمل فيديو MP4 {note} (محتاج موافقة)"))
             dev_handled = True
         elif not dev_handled and any(word in lowered for word in TEST_WORDS):
             steps.append(PlanStep(index=0, action="tool", tool="code_test",
@@ -475,7 +536,8 @@ class BasicPlanner:
                         "calculator, workspace_list, workspace_read, workspace_write, "
                         "web_search, web_fetch, memory_search, memory_save, shell_run, code_search, code_test, "
                         "project_scaffold, media_info, chart_svg, csv_create, csv_summary, text_extract, "
-                        "reminder_create, reminder_list, image_poster, text_video, phone_command."
+                        "reminder_create, reminder_list, image_poster, text_video, video_generate, "
+                        "project_build, project_verify, workspace_zip, phone_command."
                     ),
                 )
             )

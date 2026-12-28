@@ -74,6 +74,7 @@ def test_the_ollama_chat_request_is_exactly_this(monkeypatch):
             {"role": "user", "content": "عاصمة مصر؟"},
         ],
         "stream": False,
+        "options": {"temperature": 0.5, "num_predict": 384},
     }, "the Ollama request body is the wire format: changing it must be deliberate"
     # And the documented answer shape is what gets parsed.
     assert answer.text == "القاهرة."
@@ -117,6 +118,7 @@ def test_the_ollama_stream_request_is_exactly_this(monkeypatch):
             {"role": "user", "content": "عاصمة مصر؟"},
         ],
         "stream": True,
+        "options": {"temperature": 0.5, "num_predict": 384},
     }, "a streamed Ollama call is the same body with stream=true"
     assert "".join(pieces) == "القاهرة.", "each NDJSON line's message.content is the piece"
 

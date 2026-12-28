@@ -1,10 +1,13 @@
-# YOUSSEF AI Android app
+# X AI Android app
 
-Native Java app (no WebView, no external libraries), Arabic RTL, YE icon.
+Native Java app (no WebView, no external libraries), Arabic RTL.
+Visible identity is X AI (X. mark); YE stays as the small owner mark.
+The package (`com.youssefai.app`), stored session/pairing keys and the
+server URL are unchanged, so upgrading keeps the account and pairing.
 
 - First launch: name + age -> guest account on the server -> straight into chat.
 - Chat is the whole home screen: attachments + microphone + writing box +
-  round green send arrow. Phone-control pairing/permission lives in
+  round white send arrow. Phone-control pairing/permission lives in
   Settings and is only prompted when a chat request needs phone control.
 - Microphone opens a simple voice screen: live Egyptian-Arabic conversation
   (Android SpeechRecognizer `ar-EG` + Arabic TextToSpeech, mute/stop/back),

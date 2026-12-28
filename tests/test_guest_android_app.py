@@ -35,7 +35,7 @@ def test_android_app_is_native_chat_first():
     base = ROOT / "android-app" / "app" / "src" / "main"
     manifest = (base / "AndroidManifest.xml").read_text(encoding="utf-8")
     main = (base / "java/com/youssefai/app/MainActivity.java").read_text(encoding="utf-8")
-    assert "YOUSSEF AI" in manifest and "android.webkit" not in main
+    assert 'android:label="X AI"' in manifest and "android.webkit" not in main
     assert "اسمك إيه؟" in main and "سنك كام؟" in main and "ابدأ" in main
     assert "/api/users/guest" in main and "/api/chat" in main
     assert "youssef-ai-production.up.railway.app" in main

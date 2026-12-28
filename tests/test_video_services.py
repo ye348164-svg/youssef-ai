@@ -36,12 +36,17 @@ def test_preview_states_capped_free_credits():
     assert "محدود" in preview["cost_note"]
 
 
-def test_planner_routes_anime_and_cinematic():
+def test_planner_routes_anime_and_cinematic(monkeypatch):
     planner = BasicPlanner()
+    # No key configured: honest local animated video in that style.
+    monkeypatch.setattr("app.video_provider.provider_status",
+                        lambda: {"configured": False})
     steps = planner.plan("اعمل فيديو أنمي: بطل يجري في مدينة مستقبلية")
+    assert steps[0].tool == "text_video"
+    assert steps[0].args["style"] == "anime"
+    # Explicit provider request (or a configured key) uses the generator.
+    steps = planner.plan("اعمل فيديو سينمائي بمفتاح المزود: رجل في مخبز قديم")
     assert steps[0].tool == "video_generate"
-    assert steps[0].args["kind"] == "anime"
-    steps = planner.plan("اعمل فيديو سينمائي: رجل في مخبز قديم")
     assert steps[0].args["kind"] == "cinematic"
 
 

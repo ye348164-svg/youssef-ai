@@ -22,11 +22,11 @@ from . import identity, supabase_client
 from .db import connect
 
 PRIVACY_NOTICE_AR = (
-    "تنبيه خصوصية: إدارة خدمة YOUSSEF AI (صاحب المشروع) قد تطلع على "
+    "تنبيه خصوصية: إدارة خدمة X AI (صاحب المشروع يوسف) قد تطلع على "
     "حسابك ومحادثاتك لأغراض التشغيل والأمان والدعم، وكل اطلاع من "
     "الإدارة بيتسجل. ما تشاركش أسرار ما تحبش الإدارة تشوفها.")
 PRIVACY_NOTICE_EN = (
-    "Privacy notice: YOUSSEF AI service administration (the project "
+    "Privacy notice: X AI service administration (the project "
     "owner) may access your account and conversations for operation, "
     "security and support, and every admin access is logged. Do not "
     "share secrets you do not want administration to see.")
