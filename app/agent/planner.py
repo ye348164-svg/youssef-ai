@@ -529,7 +529,7 @@ class BasicPlanner:
             dev_handled = True
         elif not dev_handled and any(word in intent for word in VIDEO_WORDS):
             kind = ("anime" if any(w in lowered for w in ("أنمي", "انمي", "anime"))
-                    else "cinematic" if any(w in lowered for w in ("سينمائي", "سينماي", "واقعي", "cinematic"))
+                    else "cinematic" if any(w in lowered for w in ("سينمائي", "سينماي", "واقعي", "حقيقي", "cinematic", "realistic"))
                     else "cartoon" if any(w in lowered for w in ("كرتون", "cartoon"))
                     else "explainer" if any(w in lowered for w in ("شرح", "تعليمي", "explainer"))
                     else "social" if any(w in lowered for w in ("سوشيال", "تيك توك", "ريلز", "social"))
@@ -544,35 +544,42 @@ class BasicPlanner:
             aspect = ("16:9" if any(w in lowered for w in ("أفقي", "افقي", "يوتيوب", "16:9"))
                       else "1:1" if any(w in lowered for w in ("مربع", "1:1"))
                       else "9:16")
-            # Generation path: with a Magic Hour key configured (or when the
-            # user explicitly asks for the provider) the real generator runs.
-            # Without a key the same request becomes a local animated video
-            # instead of failing — and the plan says so plainly.
-            explicit_provider = any(w in lowered for w in
-                                    ("بمفتاح", "magic", "توليد حقيقي", "مزود", "provider"))
+            # Real kinds (cinematic/anime/...) mean real generation, never
+            # motion graphics in disguise: with an Agnes/Magic Hour key the
+            # generator runs after approval; without a key the answer is the
+            # explicit Arabic refusal.  Local motion graphics only when the
+            # user asks for it by name ("فيديو محلي").
+            explicit_local = any(w in lowered for w in
+                                 ("محلي", "موشن", "متحرك بالنص",
+                                  "motion graphics", "local video"))
             configured = False
-            if kind and not explicit_provider:
+            if kind and not explicit_local:
                 try:
                     from ..video_provider import provider_status
                     configured = bool(provider_status().get("configured"))
                 except Exception:
                     configured = False
-            if kind and (configured or explicit_provider):
+            if kind and not explicit_local and not configured:
+                from ..video_provider import NO_KEY_MESSAGE
+                steps.append(PlanStep(index=0, action="answer",
+                                      description=NO_KEY_MESSAGE))
+            elif kind and not explicit_local:
                 steps.append(PlanStep(index=0, action="tool", tool="video_generate",
                                       args={"kind": kind, "prompt": prompt,
                                             "output": output,
                                             "seconds": min(seconds, 10),
                                             "aspect_ratio": aspect},
-                                      description=(f"ولّد فيديو {kind} بمزود Magic Hour "
-                                                   "(محتاج موافقة، كريديت مجاني محدود)")))
+                                      description=(f"ولّد فيديو {kind} حقيقي بـAgnes "
+                                                   "أو Magic Hour (محتاج موافقة، "
+                                                   "حدود مجانية)")))
             elif images and not kind:
                 steps.append(PlanStep(index=0, action="tool", tool="video_slideshow",
                                       args={"images": ",".join(images), "output": output},
                                       description="جمّع الصور في فيديو MP4 محلي مباشرة"))
             else:
                 style = kind or "social"
-                note = (f"محليًا بأسلوب {style} (مفيش مفتاح توليد مفعّل، "
-                        "فده مش توليد سينمائي حقيقي)" if kind else "محليًا")
+                note = (f"محليًا بأسلوب {style} زي ما طلبت صراحة (موشن "
+                        "جرافيك، مش توليد سينمائي حقيقي)" if kind else "محليًا")
                 steps.append(PlanStep(index=0, action="tool", tool="video_create",
                                       args={"output": output, "title": prompt[:80],
                                             "scenes": prompt, "style": style,

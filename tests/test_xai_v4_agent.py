@@ -80,7 +80,13 @@ def test_game_request_is_one_direct_packaged_step():
         assert "محتاج موافقة" not in by_tool[name].description, name
     assert "محتاج موافقة" in by_tool["phone_command"].description
     # Paid/key generation and code execution keep their approval wording.
-    steps = BasicPlanner().plan("اعمل فيديو أنمي بمفتاح: بطل بيطير")
+    import app.video_provider as _vp
+    _orig = _vp.provider_status
+    _vp.provider_status = lambda: {"configured": True}
+    try:
+        steps = BasicPlanner().plan("اعمل فيديو أنمي: بطل بيطير")
+    finally:
+        _vp.provider_status = _orig
     assert steps[0].tool == "video_generate"
     assert "محتاج موافقة" in steps[0].description
     steps = BasicPlanner().plan("شغل الاختبارات")

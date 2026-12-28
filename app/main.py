@@ -931,6 +931,13 @@ def _chat_tool_route(message: str):
         return None
     tool_steps = [step for step in steps if step.action == "tool"]
     if not tool_steps:
+        # A deterministic refusal (real video without an adult key) is the
+        # answer itself; never let the model improvise around it.
+        from .video_provider import NO_KEY_MESSAGE
+        for step in steps:
+            if step.action == "answer" and step.description == NO_KEY_MESSAGE:
+                return {"answer": NO_KEY_MESSAGE, "tool": "video_generate",
+                        "task": None, "approval": None}
         return None
     task = ORCHESTRATOR.run(text)
     approval = approvals_store.pending_for_task(task["id"]) if task else None
