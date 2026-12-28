@@ -43,8 +43,8 @@ from .base import (
 )
 from .sandbox import resolve_path, scrub_environment, workspace_root
 
-KINDS = ("python-app", "web-app", "game", "android-game", "android-app",
-         "company-app")
+KINDS = ("python-app", "web-app", "game", "word-game", "android-game",
+         "android-app", "company-app")
 
 # What each kind really ships, stated in the preview and the delivery so the
 # chat answer can name concrete features instead of a vague "done".
@@ -61,14 +61,18 @@ FEATURES = {
              "قوى خاصة: درع وقلب إضافي وإبطاء أعداء",
              "مستويات صعوبة", "موسيقى ومؤثرات WebAudio",
              "أعلى ٥ نتائج محفوظة", "لمس وماوس وكيبورد وإيقاف مؤقت"],
+    "word-game": ["لعبة كلمات عربية أصلية: حرف وخانات اسم/حيوان/نبات/جماد/بلد/مهنة/أكلة",
+                  "مؤقّت وإعدادات ولاعبون ونقاط وجولات وتلميحات",
+                  "حفظ التقدم والإعدادات وأفضل نتيجة على الجهاز",
+                  "PWA قابلة للتثبيت وتعمل دون اتصال بعد أول فتح"],
     "android-game": ["لعبة أندرويد أصلية Java: لاعب ونجوم وأعداء مطاردين",
-                     "مراحل ونقاط وقلوب وأعلى نتيجة محفوظة",
-                     "صوت ToneGenerator وإيقاف تلقائي مع التطبيق",
-                     "مشروع Gradle كامل (APK محتاج Android SDK)"],
+                     "مراحل ونقاط وقلوب وأعلى نتيجة وتقدم محفوظ",
+                     "إعدادات صوت وصعوبة من شاشة البداية",
+                     "حزمة فريدة وأيقونة تكيفية وworkflow لبناء APK"],
     "android-app": ["تطبيق أندرويد أصلي Java: إضافة وإنجاز وحذف وبحث",
                     "أولويات وإحصائيات وحفظ دائم SharedPreferences",
-                    "واجهة عربية برمجية من غير مكتبات خارجية",
-                    "مشروع Gradle كامل (APK محتاج Android SDK)"],
+                    "إعدادات ثيم وترتيب وفلترة وتقدم إنجاز محفوظ",
+                    "حزمة فريدة وأيقونة تكيفية وworkflow لبناء APK"],
     "company-app": ["كل مزايا python-app", "سطح API قابل للاختبار",
                     "تقارير Markdown", "وثائق معمارية ومراجعة ذاتية",
                     "CI على GitHub Actions وMakefile وCHANGELOG"],
@@ -100,6 +104,72 @@ def _plan(kind: str) -> list[str]:
         "٥) تسليم: ضغط ZIP مع بصمة SHA-256 للتنزيل من الشات",
     ]
 
+
+
+def _package_tail(slug: str) -> str:
+    tail = re.sub(r"[^a-z0-9]", "", slug.lower()) or "app"
+    return "a" + tail if tail[0].isdigit() else tail
+
+
+def _android_icon_files(accent: str = "#2563EB") -> dict[str, str]:
+    """Text-only adaptive icon: no binary assets, so snapshot pushes and
+    generated ZIPs stay complete and the launcher icon always resolves."""
+    foreground = f'''<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="{accent}"
+        android:pathData="M24,24h60a12,12 0,0 1,12 12v36a12,12 0,0 1,-12 12H24a12,12 0,0 1,-12 -12V36a12,12 0,0 1,12 -12z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M35,35l12,15l-12,15h10l7,-9l7,9h10L57,50l12,-15H59l-7,9l-7,-9z"/>
+    <path android:fillColor="#FACC15"
+        android:pathData="M78,28l2.4,5.2l5.6,0.7l-4.1,3.9l1.1,5.6L78,40.6l-5,2.8l1.1,-5.6L70,33.9l5.6,-0.7z"/>
+</vector>
+'''
+    adaptive = '''<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+</adaptive-icon>
+'''
+    return {
+        "app/src/main/res/drawable/ic_launcher_foreground.xml": foreground,
+        "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml": adaptive,
+        "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml": adaptive,
+        "app/src/main/res/values/ic_launcher_colors.xml": (
+            '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+            '    <color name="ic_launcher_background">#0B1220</color>\n'
+            '</resources>\n'),
+    }
+
+
+def _apk_workflow(slug: str) -> str:
+    return f'''name: Build {slug} APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: {slug}-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+'''
 
 # ------------------------------------------------------------------ templates
 def _python_files(slug: str, title: str, spec: str) -> dict[str, str]:
@@ -1316,28 +1386,358 @@ requestAnimationFrame(frame);
 """,
     }
 
+def _word_game_files(slug: str, title: str, spec: str) -> dict[str, str]:
+    """Original Arabic word game PWA (categories by letter), offline-first."""
+    safe_title, safe_spec = html.escape(title), html.escape(spec[:300])
+    manifest = json.dumps({
+        "name": title, "short_name": title[:24], "lang": "ar", "dir": "rtl",
+        "display": "standalone", "orientation": "portrait", "start_url": ".",
+        "scope": ".", "background_color": "#07111f", "theme_color": "#2563eb",
+        "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml",
+                   "purpose": "any maskable"}]}, ensure_ascii=False, indent=2) + "\n"
+    return {
+        "README.md": (f"# {title}\n\n{spec or 'لعبة كلمات عربية أصلية من X AI.'}\n\n"
+                      "## المزايا\n\n" + "\n".join(f"- {f}" for f in FEATURES["word-game"]) +
+                      "\n\n## التشغيل والتثبيت\n\nافتح `index.html` من خادم محلي أو أي استضافة ثابتة، "
+                      "ثم اختر «تثبيت اللعبة» أو إضافة للشاشة الرئيسية. بعد أول فتح تعمل دون اتصال.\n"),
+        "manifest.json": manifest,
+        "icon.svg": ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+                     '<rect width="512" height="512" rx="96" fill="#07111f"/>'
+                     '<rect x="72" y="150" width="368" height="190" rx="48" fill="#2563eb"/>'
+                     '<circle cx="150" cy="368" r="42" fill="#facc15"/>'
+                     '<circle cx="362" cy="368" r="42" fill="#facc15"/>'
+                     '<rect x="118" y="205" width="72" height="64" rx="14" fill="#dbeafe"/>'
+                     '<rect x="220" y="205" width="72" height="64" rx="14" fill="#dbeafe"/>'
+                     '<rect x="322" y="205" width="72" height="64" rx="14" fill="#dbeafe"/>'
+                     '<text x="256" y="130" text-anchor="middle" font-size="72" '
+                     'font-family="Arial" font-weight="700" fill="#ffffff">كلمات</text></svg>\n'),
+        "index.html": f'''<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07111f"><title>{safe_title}</title>
+<link rel="stylesheet" href="styles.css"><link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg"></head><body><main class="app">
+<header><div><h1>🚌 {safe_title}</h1><p>{safe_spec or "حرف واحد… وخانات كتير. مين هيكمّل الأول؟"}</p></div>
+<button id="install" type="button" hidden>تثبيت اللعبة</button></header>
+<section class="panel controls" aria-label="إعدادات اللعبة">
+<label>اللاعبون <select id="players"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+<label>وقت الجولة <select id="seconds"><option value="45">45 ثانية</option><option value="60" selected>60 ثانية</option><option value="90">90 ثانية</option><option value="120">120 ثانية</option></select></label>
+<label>الجولات <select id="rounds"><option>3</option><option selected>5</option><option>8</option><option>10</option></select></label>
+<label class="check"><input id="sound" type="checkbox" checked> الصوت</label></section>
+<section class="scoreboard" id="scoreboard" aria-live="polite"></section>
+<section class="panel round"><div class="letter-box"><span>حرف الجولة</span><strong id="letter">؟</strong></div>
+<div class="round-meta"><b id="round-label">لسه ما بدأناش</b><span id="timer">60</span><div class="bar"><i id="bar"></i></div>
+<p id="turn">اختار الإعدادات ودوس ابدأ.</p></div></section>
+<form id="answers" class="answers"></form>
+<div class="actions"><button id="start" type="button">ابدأ اللعبة</button>
+<button id="hint" type="button" disabled>تلميح</button>
+<button id="finish" type="button" disabled>خلّصت / احسب</button>
+<button id="reset-progress" type="button">تصفير التقدم</button></div>
+<p id="message" class="message" aria-live="polite"></p>
+<section class="panel progress"><h2>تقدمك</h2><p id="progress">لا توجد نتائج محفوظة بعد.</p></section>
+</main><script src="words.js"></script><script src="game.js"></script></body></html>
+''',
+        "styles.css": ''':root{--bg:#07111f;--panel:#0f1d33;--line:#24466f;--text:#f8fafc;--muted:#a9bdd6;--blue:#2563eb;--yellow:#facc15;--green:#22c55e;--red:#ef4444}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#15366b,var(--bg) 58%);color:var(--text);font-family:system-ui,"Segoe UI",Tahoma,sans-serif}
+.app{max-width:900px;margin:auto;padding:20px 14px 48px}header{display:flex;justify-content:space-between;gap:14px;align-items:start}
+h1{margin:0;font-size:clamp(30px,7vw,52px)}header p{color:var(--muted);margin:6px 0 18px}
+.panel{background:rgba(15,29,51,.92);border:1px solid var(--line);border-radius:22px;padding:16px;margin:14px 0;box-shadow:0 18px 50px #0006}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}label{display:grid;gap:7px;color:var(--muted)}
+select,input[type=text]{width:100%;border:1px solid var(--line);border-radius:14px;background:#081426;color:var(--text);padding:13px;font-size:17px}
+.check{display:flex;align-items:center;gap:9px;padding-top:28px}.check input{width:22px;height:22px}
+.scoreboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.score{background:#0b1a30;border:1px solid var(--line);border-radius:18px;padding:12px;text-align:center}.score.active{outline:3px solid var(--yellow)}.score b{display:block;font-size:28px;color:var(--yellow)}
+.round{display:flex;gap:18px;align-items:center}.letter-box{min-width:132px;text-align:center;background:linear-gradient(145deg,var(--blue),#7c3aed);border-radius:24px;padding:16px}.letter-box span{display:block;color:#dbeafe}.letter-box strong{font-size:76px;line-height:1}
+.round-meta{flex:1}.round-meta #timer{float:left;font-size:42px;font-weight:900;color:var(--yellow)}.bar{height:12px;background:#081426;border-radius:99px;overflow:hidden;margin:14px 0}.bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,var(--green),var(--yellow));transition:width .25s linear}
+.answers{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.answer{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:13px}.answer small{display:block;margin-top:7px;color:var(--muted)}.answer.ok{border-color:var(--green)}.answer.bad{border-color:var(--red)}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}button{border:0;border-radius:15px;padding:13px 20px;background:var(--blue);color:white;font-size:17px;font-weight:800;cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}#finish{background:var(--green);color:#052e16}#hint{background:var(--yellow);color:#422006}#reset-progress{background:#334155}.message{min-height:28px;font-size:18px;color:var(--yellow)}
+@media(max-width:560px){.round{align-items:stretch}.letter-box{min-width:104px}.letter-box strong{font-size:58px}header{display:block}#install{margin-bottom:12px}}
+''',
+        "words.js": '''"use strict";
+window.WORD_CATEGORIES = [
+  { id: "boy", label: "اسم ولد", icon: "👦" },
+  { id: "girl", label: "اسم بنت", icon: "👧" },
+  { id: "animal", label: "حيوان", icon: "🦁" },
+  { id: "plant", label: "نبات", icon: "🌿" },
+  { id: "object", label: "جماد", icon: "🪑" },
+  { id: "country", label: "بلد أو مدينة", icon: "🌍" },
+  { id: "job", label: "مهنة", icon: "🧑‍⚕️" },
+  { id: "food", label: "أكلة", icon: "🍲" }
+];
+window.WORD_LETTERS = "ابجدهوزحطيكلمنسعفصقرشت".split("");
+window.WORD_HINTS = {
+  "ا": ["أحمد","أمل","أسد","أرز","أريكة","ألمانيا","أستاذ","أرز باللبن"],
+  "ب": ["بلال","بسمة","بطة","بطاطس","باب","باريس","بائع","بامية"],
+  "م": ["محمد","مريم","ماعز","مانجو","مكتب","مصر","مهندس","محشي"],
+  "س": ["سامي","سارة","سمكة","سبانخ","سرير","سوريا","سائق","سمك مشوي"],
+  "ن": ["نادر","نور","نمر","نعناع","نافذة","نيجيريا","نجار","نودلز"]
+};
+''',
+        "game.js": '''"use strict";
+// Original Arabic categories-by-letter game: settings, turns, timer,
+// scoring, hints, saved progress and PWA install/offline support.
+const $ = (id) => document.getElementById(id);
+const categories = window.WORD_CATEGORIES;
+let deferredInstall = null;
+let game = null;
+let timerId = null;
+let progress = loadProgress();
+
+function loadProgress() {
+  try { return JSON.parse(localStorage.getItem("xai-word-progress") || "{}"); }
+  catch (e) { return {}; }
+}
+function saveProgress() {
+  localStorage.setItem("xai-word-progress", JSON.stringify(progress));
+  renderProgress();
+}
+function saveSettings() {
+  localStorage.setItem("xai-word-settings", JSON.stringify({
+    players: $("players").value, seconds: $("seconds").value,
+    rounds: $("rounds").value, sound: $("sound").checked }));
+}
+function restoreSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("xai-word-settings") || "{}");
+    for (const id of ["players", "seconds", "rounds"]) {
+      if (saved[id]) $(id).value = saved[id];
+    }
+    if (typeof saved.sound === "boolean") $("sound").checked = saved.sound;
+  } catch (e) { /* first run */ }
+}
+function normalize(text) {
+  return String(text || "").trim().replace(/[ً-ٰٟ]/g, "")
+    .replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه")
+    .replace(/\\s+/g, " ");
+}
+function beep(freq) {
+  if (!$("sound").checked) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.frequency.value = freq; gain.gain.value = 0.05;
+    osc.connect(gain).connect(ctx.destination); osc.start();
+    osc.stop(ctx.currentTime + 0.12);
+  } catch (e) { /* sound is optional */ }
+}
+function renderAnswers() {
+  $("answers").innerHTML = categories.map((cat) => `
+    <label class="answer" data-answer="${cat.id}">${cat.icon} ${cat.label}
+      <input type="text" name="${cat.id}" autocomplete="off"
+        placeholder="كلمة تبدأ بالحرف…" disabled>
+      <small></small></label>`).join("");
+}
+function renderScores() {
+  const count = game ? game.scores.length : Number($("players").value);
+  const scores = game ? game.scores : Array(count).fill(0);
+  $("scoreboard").innerHTML = scores.map((score, i) =>
+    `<div class="score ${game && game.player === i ? "active" : ""}">
+      لاعب ${i + 1}<b>${score}</b>نقطة</div>`).join("");
+}
+function renderProgress() {
+  const games = progress.games || 0, best = progress.best || 0;
+  const rounds = progress.rounds || 0, words = progress.words || 0;
+  $("progress").textContent = games
+    ? `لعبت ${games} لعبة · ${rounds} جولة · ${words} إجابة صحيحة · أعلى مجموع ${best}.`
+    : "لا توجد نتائج محفوظة بعد.";
+}
+function setInputs(enabled) {
+  document.querySelectorAll("#answers input").forEach((input) => {
+    input.disabled = !enabled;
+    if (enabled) input.value = "";
+  });
+  $("hint").disabled = !enabled;
+  $("finish").disabled = !enabled;
+}
+function nextLetter() {
+  const used = new Set(game.usedLetters);
+  const pool = window.WORD_LETTERS.filter((letter) => !used.has(letter));
+  const letter = pool[Math.floor(Math.random() * pool.length)] || "ا";
+  game.usedLetters.push(letter);
+  return letter;
+}
+function startGame() {
+  saveSettings();
+  game = { scores: Array(Number($("players").value)).fill(0), player: 0,
+           round: 1, rounds: Number($("rounds").value),
+           seconds: Number($("seconds").value), usedLetters: [], letter: "",
+           hintsLeft: 2 };
+  $("start").textContent = "لعبة جديدة";
+  startRound();
+}
+function startRound() {
+  clearInterval(timerId);
+  game.letter = nextLetter();
+  game.left = game.seconds;
+  $("letter").textContent = game.letter;
+  $("round-label").textContent = `الجولة ${game.round} من ${game.rounds}`;
+  $("turn").textContent = `دور لاعب ${game.player + 1}: املأ الخانات قبل الوقت.`;
+  $("message").textContent = "";
+  renderAnswers(); renderScores(); setInputs(true); updateTimer();
+  const first = document.querySelector("#answers input");
+  if (first) first.focus();
+  timerId = setInterval(() => {
+    game.left -= 1; updateTimer();
+    if (game.left <= 5 && game.left > 0) beep(740);
+    if (game.left <= 0) finishRound(true);
+  }, 1000);
+  beep(660);
+}
+function updateTimer() {
+  $("timer").textContent = Math.max(game.left, 0);
+  $("bar").style.width = `${Math.max(0, game.left / game.seconds * 100)}%`;
+}
+function finishRound(timeout) {
+  if (!game || $("finish").disabled) return;
+  clearInterval(timerId); setInputs(false);
+  const seen = new Set();
+  let gained = 0, correct = 0;
+  categories.forEach((cat) => {
+    const input = document.querySelector(`[name="${cat.id}"]`);
+    const box = document.querySelector(`[data-answer="${cat.id}"]`);
+    const value = normalize(input.value);
+    const starts = value && normalize(value[0]) === normalize(game.letter);
+    const duplicate = seen.has(value);
+    const ok = Boolean(starts && value.length > 1 && !duplicate);
+    if (value) seen.add(value);
+    box.classList.add(ok ? "ok" : "bad");
+    box.querySelector("small").textContent = ok ? "+10" :
+      (!value ? "فاضية" : duplicate ? "مكررة" : "لا تبدأ بالحرف");
+    if (ok) { gained += 10; correct += 1; }
+  });
+  if (correct === categories.length) gained += 20;
+  game.scores[game.player] += gained;
+  progress.rounds = (progress.rounds || 0) + 1;
+  progress.words = (progress.words || 0) + correct;
+  saveProgress(); renderScores(); beep(correct ? 880 : 220);
+  $("message").textContent = `${timeout ? "الوقت خلص! " : ""}لاعب ${game.player + 1} كسب ${gained} نقطة.`;
+  const lastTurn = game.player === game.scores.length - 1;
+  if (game.round >= game.rounds && lastTurn) return endGame();
+  if (lastTurn) { game.round += 1; game.player = 0; }
+  else game.player += 1;
+  setTimeout(startRound, 1600);
+}
+function endGame() {
+  const best = Math.max(...game.scores);
+  const winners = game.scores.map((s, i) => s === best ? i + 1 : null)
+    .filter(Boolean).join(" و");
+  progress.games = (progress.games || 0) + 1;
+  progress.best = Math.max(progress.best || 0, best);
+  saveProgress();
+  $("round-label").textContent = "خلصت اللعبة 🏆";
+  $("turn").textContent = `الفائز: لاعب ${winners} بمجموع ${best} نقطة.`;
+  $("message").textContent = "دوس لعبة جديدة للعب مرة أخرى.";
+  beep(1046);
+}
+function useHint() {
+  if (!game || game.hintsLeft <= 0) {
+    $("message").textContent = "خلصت التلميحات في اللعبة دي.";
+    return;
+  }
+  const hints = window.WORD_HINTS[game.letter] || [];
+  const empty = categories.findIndex((cat) =>
+    !document.querySelector(`[name="${cat.id}"]`).value.trim());
+  if (empty < 0 || !hints[empty]) {
+    $("message").textContent = "مفيش تلميح جاهز للخانة دي، جرّب بنفسك.";
+    return;
+  }
+  document.querySelector(`[name="${categories[empty].id}"]`).value = hints[empty];
+  game.hintsLeft -= 1;
+  $("message").textContent = `تلميح مستخدم. فاضل ${game.hintsLeft}.`;
+}
+$("start").addEventListener("click", startGame);
+$("finish").addEventListener("click", () => finishRound(false));
+$("hint").addEventListener("click", useHint);
+$("answers").addEventListener("submit", (event) => {
+  event.preventDefault(); finishRound(false);
+});
+for (const id of ["players", "seconds", "rounds", "sound"]) {
+  $(id).addEventListener("change", () => { saveSettings(); renderScores(); });
+}
+$("reset-progress").addEventListener("click", () => {
+  progress = {}; localStorage.removeItem("xai-word-progress"); renderProgress();
+});
+addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault(); deferredInstall = event; $("install").hidden = false;
+});
+$("install").addEventListener("click", async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt(); await deferredInstall.userChoice;
+  deferredInstall = null; $("install").hidden = true;
+});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+restoreSettings(); renderAnswers(); renderScores(); renderProgress();
+''',
+        "sw.js": '''"use strict";
+const CACHE = "xai-word-game-v1";
+const ASSETS = ["./", "index.html", "styles.css", "words.js", "game.js",
+  "manifest.json", "icon.svg"];
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS))
+    .then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil(caches.keys().then((keys) => Promise.all(
+    keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+    .then(() => self.clients.claim()));
+});
+self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
+  event.respondWith(caches.match(event.request).then((cached) =>
+    cached || fetch(event.request).then((response) => {
+      const copy = response.clone();
+      caches.open(CACHE).then((cache) => cache.put(event.request, copy));
+      return response;
+    }).catch(() => caches.match("index.html"))));
+});
+''',
+    }
+
+
 
 def _android_files(slug: str, title: str, spec: str) -> dict[str, str]:
     root = Path(__file__).resolve().parents[2] / "templates" / "android-game"
     if not root.is_dir():
         raise ToolError("android-game template is missing from this deployment")
+    tail = _package_tail(slug)
+    package = f"com.xai.{tail}game"
+    java_path = f"app/src/main/java/com/xai/{tail}game/MainActivity.java"
     files = {}
     for path in sorted(root.rglob("*")):
-        if path.is_file():
-            files[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
-    # Personalise the launcher label with the requested title (XML-escaped).
+        if not path.is_file():
+            continue
+        rel = str(path.relative_to(root))
+        body = path.read_text(encoding="utf-8")
+        if rel.endswith("MainActivity.java"):
+            rel = java_path
+            body = body.replace("package com.youssefai.game;", f"package {package};")
+        files[rel] = body
     manifest = "app/src/main/AndroidManifest.xml"
-    if manifest in files:
-        files[manifest] = re.sub(
-            r'android:label="[^"]*"',
-            f'android:label="{html.escape(title[:40], quote=True)}"',
-            files[manifest], count=1)
+    files[manifest] = re.sub(
+        r'android:label="[^"]*"',
+        f'android:label="{html.escape(title[:40], quote=True)}"',
+        files[manifest], count=1)
+    gradle = "app/build.gradle"
+    files[gradle] = (files[gradle]
+                     .replace('namespace "com.youssefai.game"',
+                              f'namespace "{package}"')
+                     .replace('applicationId "com.youssefai.game"',
+                              f'applicationId "{package}"'))
+    files["settings.gradle"] = re.sub(
+        r'rootProject\.name = "[^"]*"', f'rootProject.name = "{slug}"',
+        files["settings.gradle"])
+    files.update(_android_icon_files("#16A34A"))
+    files[".github/workflows/build-apk.yml"] = _apk_workflow(slug)
     files["README.md"] = (
-        f"# {title}\n\n{spec or 'لعبة أندرويد أصلية (Java) من قالب X Ai.'}\n\n"
+        f"# {title}\n\n{spec or 'لعبة أندرويد أصلية (Java) من قالب X AI.'}\n\n"
         "## المزايا\n\n" + "\n".join(f"- {f}" for f in FEATURES["android-game"])
-        + "\n\n" + files.get("README.md", "")
-        + "\nملحوظة صريحة: ده كود مشروع أندرويد كامل، لكن بناء APK محتاج "
-          "Android SDK/Gradle على جهاز بناء؛ السيرفر ده مش بيبني APK.\n")
+        + f"\n\nاسم الحزمة `{package}`، فتتثبت جنب أي لعبة تانية من غير تعارض. "
+          "من شاشة البداية: دوس أعلى الشاشة لتبديل الصوت/الصعوبة، والتقدم "
+          "(أعلى نتيجة/مرحلة مفتوحة/عدد المباريات والفوز) محفوظ على الجهاز.\n\n"
+        "## بناء APK\n\nارفع المجلد لمستودع GitHub وشغّل workflow "
+        "**Build " + slug + " APK** من تبويب Actions، أو افتحه في Android Studio "
+        "وابنِ `assembleDebug`. الـAPK الناتج debug للتجربة على تليفونك.\n")
     return files
 
 
@@ -1347,9 +1747,7 @@ def _android_app_files(slug: str, title: str, spec: str) -> dict[str, str]:
     Generated per project: the package and launcher label carry the slug and
     title, so two delivered apps install side by side instead of colliding.
     """
-    pkg_tail = re.sub(r"[^a-z0-9]", "", slug.lower()) or "app"
-    if pkg_tail[0].isdigit():
-        pkg_tail = "a" + pkg_tail
+    pkg_tail = _package_tail(slug)
     package = f"com.xai.{pkg_tail}"
     java_path = f"app/src/main/java/com/xai/{pkg_tail}/MainActivity.java"
     label = html.escape(title[:40], quote=True)
@@ -1405,18 +1803,28 @@ public class MainActivity extends Activity {
     private EditText input;
     private EditText search;
     private Button priorityButton;
+    private Button settingsButton;
     private int nextPriority = 0;
+    private boolean darkTheme = true;
+    private int sortMode = 0; // 0 newest, 1 priority, 2 title
+    private int filterMode = 0; // 0 all, 1 open, 2 done
     private SharedPreferences prefs;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("xai-tasks", MODE_PRIVATE);
+        darkTheme = prefs.getBoolean("setting-dark-theme", true);
+        sortMode = prefs.getInt("setting-sort-mode", 0);
+        filterMode = prefs.getInt("setting-filter-mode", 0);
+        prefs.edit().putInt("progress-sessions",
+                prefs.getInt("progress-sessions", 0) + 1).apply();
         load();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(36, 36, 36, 36);
-        root.setBackgroundColor(Color.rgb(10, 10, 12));
+        root.setBackgroundColor(darkTheme
+                ? Color.rgb(10, 10, 12) : Color.rgb(248, 250, 252));
 
         TextView heading = new TextView(this);
         heading.setText("__TITLE__");
@@ -1425,9 +1833,14 @@ public class MainActivity extends Activity {
         root.addView(heading);
 
         stats = new TextView(this);
-        stats.setTextColor(Color.rgb(220, 220, 230));
+        stats.setTextColor(darkTheme
+                ? Color.rgb(220, 220, 230) : Color.rgb(30, 41, 59));
         stats.setTextSize(16f);
         root.addView(stats);
+        settingsButton = new Button(this);
+        settingsButton.setText(settingsLabel());
+        settingsButton.setOnClickListener(v -> cycleSettings());
+        root.addView(settingsButton);
 
         LinearLayout addRow = new LinearLayout(this);
         addRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1471,6 +1884,10 @@ public class MainActivity extends Activity {
         list.setOnItemClickListener((parent, view, position, id) -> {
             Task task = visibleTasks().get(position);
             task.done = !task.done;
+            if (task.done) {
+                prefs.edit().putInt("progress-completed-total",
+                        prefs.getInt("progress-completed-total", 0) + 1).apply();
+            }
             save();
             refresh();
         });
@@ -1495,14 +1912,48 @@ public class MainActivity extends Activity {
         refresh();
     }
 
+    private String settingsLabel() {
+        String[] sorts = {"الأحدث", "الأولوية", "الاسم"};
+        String[] filters = {"الكل", "المفتوح", "المنجز"};
+        return "الإعدادات: " + (darkTheme ? "غامق" : "فاتح")
+                + " · ترتيب " + sorts[sortMode]
+                + " · عرض " + filters[filterMode] + " (دوس للتبديل)";
+    }
+
+    private void cycleSettings() {
+        // One reachable settings control cycles theme, then sort, then filter.
+        int step = prefs.getInt("setting-cycle-step", 0);
+        if (step == 0) darkTheme = !darkTheme;
+        else if (step == 1) sortMode = (sortMode + 1) % 3;
+        else filterMode = (filterMode + 1) % 3;
+        prefs.edit()
+                .putBoolean("setting-dark-theme", darkTheme)
+                .putInt("setting-sort-mode", sortMode)
+                .putInt("setting-filter-mode", filterMode)
+                .putInt("setting-cycle-step", (step + 1) % 3)
+                .apply();
+        settingsButton.setText(settingsLabel());
+        Toast.makeText(this, "اتحفظت الإعدادات؛ الثيم يظهر كاملًا عند إعادة الفتح",
+                Toast.LENGTH_SHORT).show();
+        refresh();
+    }
+
     private List<Task> visibleTasks() {
         String query = search == null ? ""
                 : search.getText().toString().trim();
         List<Task> visible = new ArrayList<>();
         for (Task task : tasks) {
-            if (query.isEmpty() || task.title.contains(query)) {
+            boolean filterOk = filterMode == 0
+                    || (filterMode == 1 && !task.done)
+                    || (filterMode == 2 && task.done);
+            if (filterOk && (query.isEmpty() || task.title.contains(query))) {
                 visible.add(task);
             }
+        }
+        if (sortMode == 1) {
+            visible.sort((a, b) -> Integer.compare(a.priority, b.priority));
+        } else if (sortMode == 2) {
+            visible.sort((a, b) -> a.title.compareTo(b.title));
         }
         return visible;
     }
@@ -1525,8 +1976,11 @@ public class MainActivity extends Activity {
         if (adapter != null) adapter.notifyDataSetChanged();
         int done = 0;
         for (Task task : tasks) if (task.done) done++;
+        int percent = tasks.isEmpty() ? 0 : done * 100 / tasks.size();
         stats.setText("الكل " + tasks.size() + " · خلص " + done
-                + " · مفتوح " + (tasks.size() - done));
+                + " · مفتوح " + (tasks.size() - done)
+                + " · تقدم " + percent + "%"
+                + " · إنجاز محفوظ " + prefs.getInt("progress-completed-total", 0));
     }
 
     // Persistence: one line per task, "done|priority|title" with the title
@@ -1569,10 +2023,10 @@ public class MainActivity extends Activity {
             f"# {title}\n\n{spec or 'تطبيق مهام أندرويد أصلي (Java) من X Ai.'}\n\n"
             "## المزايا\n\n" + "\n".join(f"- {f}" for f in FEATURES["android-app"]) +
             "\n\n## البناء\n\nافتح المجلد في Android Studio وابنِ `assembleDebug`، "
-            "أو ارفعه على GitHub وشغّل workflow بناء APK. "
+            "أو ارفعه على GitHub وشغّل workflow **Build " + slug + " APK** "
+            "من تبويب Actions. "
             f"اسم الحزمة `{package}` فبيتثبّت جنب أي تطبيق تاني من غير تعارض.\n\n"
-            "ملحوظة صريحة: ده كود مشروع أندرويد كامل، لكن بناء APK محتاج "
-            "Android SDK/Gradle على جهاز بناء؛ السيرفر ده مش بيبني APK.\n"
+            "الإعدادات (ثيم/ترتيب/فلترة) وتقدم الإنجاز محفوظة على الجهاز.\n"
             "اتعمل واتختبر (فحص بنية ومانيفست) بواسطة X Ai.\n"),
         "settings.gradle": (
             "pluginManagement { repositories { google(); mavenCentral(); "
@@ -1596,6 +2050,9 @@ public class MainActivity extends Activity {
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
             f'    <application android:label="{label}" '
+            'android:icon="@mipmap/ic_launcher" '
+            'android:roundIcon="@mipmap/ic_launcher_round" '
+            'android:supportsRtl="true" '
             'android:theme="@android:style/Theme.Material.NoActionBar">\n'
             '        <activity android:name=".MainActivity" android:exported="true">\n'
             "            <intent-filter>\n"
@@ -1604,6 +2061,8 @@ public class MainActivity extends Activity {
             "            </intent-filter>\n"
             "        </activity>\n    </application>\n</manifest>\n"),
         java_path: java,
+        ".github/workflows/build-apk.yml": _apk_workflow(slug),
+        **_android_icon_files("#2563EB"),
     }
 
 
@@ -1761,7 +2220,8 @@ def _files_for(slug: str, kind: str, spec: str) -> tuple[str, dict[str, str]]:
         raise ToolError(f"kind must be one of {list(KINDS)}")
     title = _title(slug, spec)
     builder = {"python-app": _python_files, "web-app": _web_files,
-               "game": _game_files, "android-game": _android_files,
+               "game": _game_files, "word-game": _word_game_files,
+               "android-game": _android_files,
                "android-app": _android_app_files,
                "company-app": _company_files}[kind]
     return title, builder(slug, title, (spec or "").strip()[:500])
@@ -1889,15 +2349,29 @@ def _verify_folder(folder: Path) -> dict:
                 "android-game-features",
                 all(hook in java_text for hook in
                     ("score", "level", "lives", "SharedPreferences",
-                     "ToneGenerator", "onTouchEvent", "onDraw")),
-                "مراحل ونقاط وقلوب وحفظ وصوت ولمس ورسم"))
+                     "ToneGenerator", "onTouchEvent", "onDraw",
+                     "setting-sound", "setting-difficulty",
+                     "progress-unlocked-level")),
+                "مراحل ونقاط وقلوب وإعدادات وتقدم وصوت ولمس ورسم"))
         if "ListView" in java_text:
             checks.append(_check(
                 "android-app-features",
                 all(hook in java_text for hook in
                     ("ListView", "SharedPreferences", "setOnItemClickListener",
-                     "setOnItemLongClickListener", "TextWatcher")),
-                "قائمة وإنجاز وحذف مطوّل وبحث وحفظ دائم"))
+                     "setOnItemLongClickListener", "TextWatcher",
+                     "cycleSettings", "progress-completed-total")),
+                "قائمة وإنجاز وحذف مطوّل وبحث وإعدادات وتقدم محفوظ"))
+        manifest_text = manifest_path.read_text(encoding="utf-8", errors="replace")
+        workflow = folder / ".github/workflows/build-apk.yml"
+        checks.append(_check(
+            "android-icon-workflow",
+            "@mipmap/ic_launcher" in manifest_text
+            and (folder / "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml").is_file()
+            and (folder / "app/src/main/res/drawable/ic_launcher_foreground.xml").is_file()
+            and workflow.is_file()
+            and "assembleDebug" in workflow.read_text(encoding="utf-8", errors="replace")
+            and "upload-artifact" in workflow.read_text(encoding="utf-8", errors="replace"),
+            "أيقونة تكيفية + workflow يبني ويرفع APK"))
     # Self-checks that catch a pretty-but-broken delivery before the ZIP:
     # structured files must parse, styles must balance, and no template
     # placeholder may survive into what the user downloads.
@@ -1937,7 +2411,7 @@ def _verify_folder(folder: Path) -> dict:
     js_text = " ".join(p.read_text(encoding="utf-8", errors="replace")
                        for p in files if p.suffix == ".js")
     names = {p.name for p in files}
-    if (folder / "index.html").is_file() and "canvas" not in \
+    if (folder / "index.html").is_file() and "words.js" not in names and "canvas" not in \
             (folder / "index.html").read_text(encoding="utf-8", errors="replace"):
         hooks = ["localStorage", "addEventListener", "render"]
         detail = "حفظ محلي + تفاعل + إعادة رسم"
@@ -1947,7 +2421,18 @@ def _verify_folder(folder: Path) -> dict:
             detail += " + PWA دون اتصال + استيراد + تراجع + ثيم + ترتيب/فلترة"
         checks.append(_check("web-app-features",
                              all(hook in js_text for hook in hooks), detail))
-    if "game.js" in names:
+    if "words.js" in names:
+        hooks = ["WORD_CATEGORIES", "beforeinstallprompt", "serviceWorker",
+                 "localStorage", "finishRound", "useHint", "saveProgress"]
+        sw_text = (folder / "sw.js").read_text(encoding="utf-8", errors="replace") \
+            if (folder / "sw.js").is_file() else ""
+        checks.append(_check(
+            "word-game-features",
+            all(hook in js_text for hook in hooks)
+            and "caches.open" in sw_text and "addAll" in sw_text
+            and (folder / "manifest.json").is_file(),
+            "خانات وحرف ومؤقّت ونقاط وتلميح وتقدم + PWA دون اتصال"))
+    if "game.js" in names and "words.js" not in names:
         hooks = ["requestAnimationFrame", "pointermove", "localStorage",
                  "lives", "level", "togglePause"]
         detail = "حلقة لعب + لمس + حفظ الأعلى + قلوب ومستويات وإيقاف"
@@ -2112,13 +2597,14 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
                         for c in result["checks"] if not c["ok"])
             + f" (folder {slug} kept for inspection, no ZIP delivered)")
     entry = {"python-app": "main.py", "company-app": "main.py", "web-app": "index.html",
-             "game": "index.html",
+             "game": "index.html", "word-game": "index.html",
              "android-game": "app/src/main/AndroidManifest.xml",
              "android-app": "app/src/main/AndroidManifest.xml"}[kind]
     run = {"python-app": f"python3 {slug}/main.py list",
            "company-app": f"python3 {slug}/main.py list",
            "web-app": f"افتح {slug}/index.html في المتصفح",
            "game": f"افتح {slug}/index.html والعب",
+           "word-game": f"افتح {slug}/index.html وثبّتها كـPWA للعمل دون اتصال",
            "android-game": "ابنِ بـAndroid Studio/Gradle (APK محتاج SDK)",
            "android-app": "ابنِ بـAndroid Studio/Gradle (APK محتاج SDK)"}[kind]
     output = {
@@ -2145,9 +2631,9 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
 CREATION_TOOLS = [
     Tool(name="project_build",
          description=("ابنِ مشروعًا كاملًا متعدد الملفات: تخطيط وكتابة واختبار "
-                      "وإصلاح وتسليم ZIP (بايثون/ويب PWA/لعبة بمراحل وقوى/"
+                      "وإصلاح وتسليم ZIP (بايثون/ويب PWA/لعبة كلمات/لعبة بمراحل وقوى/"
                       "تطبيق أو لعبة أندرويد/نسخة شركة)."),
-         params={"name": "اسم المشروع", "kind": "python-app أو web-app أو game أو android-game أو android-app أو company-app",
+         params={"name": "اسم المشروع", "kind": "python-app أو web-app أو game أو word-game أو android-game أو android-app أو company-app",
                  "spec": "وصف المشروع المطلوب", "package": "اعمل ZIP للتسليم"},
          func=project_build, tier=TIER_WRITE, sandbox=SANDBOX_PROCESS,
          timeout=180, dry_run=preview_build),
