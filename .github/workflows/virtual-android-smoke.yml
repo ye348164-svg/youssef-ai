@@ -6,26 +6,53 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: virtual-android-smoke
+  cancel-in-progress: true
+
 jobs:
   android-emulator-smoke:
     name: Boot Android Emulator and capture evidence
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Check out X AI
         uses: actions/checkout@v4
 
-      - name: Start temporary Google Play Android Emulator
+      - name: Enable KVM hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Prepare evidence folder
+        run: |
+          mkdir -p artifacts/virtual-android-smoke
+          {
+            echo "status=BOOT_NOT_COMPLETED"
+            echo "note=Replaced with status=PASS by scripts/virtual_android_ci_smoke.sh after a real boot."
+            echo "kvm_device=$(ls -l /dev/kvm 2>/dev/null || echo missing)"
+            echo "runner=$(uname -a)"
+          } > artifacts/virtual-android-smoke/RESULT.txt
+
+      - name: Start temporary Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
-          target: google_apis_playstore
+          api-level: 34
+          target: google_apis
           arch: x86_64
-          profile: pixel_2
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disk-size: 4096M
+          emulator-boot-timeout: 900
           disable-animations: true
           emulator-options: >-
-            -no-window -gpu swiftshader_indirect -noaudio
-            -no-boot-anim -camera-back none
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio
+            -no-boot-anim -camera-back none -camera-front none
           script: bash scripts/virtual_android_ci_smoke.sh
 
       - name: Upload emulator evidence
