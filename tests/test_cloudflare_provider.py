@@ -7,9 +7,9 @@ What is proven here, with an httpx MockTransport instead of a real Worker:
 * in ``auto`` it is tried before Ollama, and choosing it puts it first;
 * the wire is the OpenAI chat shape the Worker accepts, token in the
   Authorization header, streaming included;
-* in Cloudflare mode the keyless tail (Kilo/Pollinations) is OFF by default
-  and only an explicit KEYLESS_FALLBACK_ENABLED=1 turns it back on, while
-  outside Cloudflare mode the old keyless default is unchanged;
+* the keyless tail (Kilo/Pollinations) is OFF by default everywhere —
+  default routing is Cloudflare/Workers AI and Ollama only — and only an
+  explicit KEYLESS_FALLBACK_ENABLED=1 turns it on;
 * the token never appears in a status payload, only its hint.
 """
 
@@ -98,11 +98,11 @@ def test_explicit_keyless_opt_in_reenables_the_tail_in_cloudflare_mode(
     assert providers.chain() == ["cloudflare", "ollama", "kilo", "pollinations"]
 
 
-def test_keyless_default_is_unchanged_outside_cloudflare_mode(cloudflare):
+def test_keyless_off_by_default_outside_cloudflare_mode_too(cloudflare):
     keys.clear_key("cloudflare")
     assert not providers.cloudflare_mode()
-    assert providers.keyless_enabled()
-    assert providers.chain() == ["ollama", "kilo", "pollinations"]
+    assert not providers.keyless_enabled()
+    assert providers.chain() == ["ollama"]
 
 
 def test_choosing_cloudflare_alone_also_closes_keyless_by_default(

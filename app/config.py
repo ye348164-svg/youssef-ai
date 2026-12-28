@@ -61,16 +61,14 @@ OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/ap
 # Worker (https://<worker>.workers.dev/v1). Empty means not configured, and
 # an unconfigured provider is never contacted. See cloudflare/control-worker.
 CLOUDFLARE_BASE_URL = os.getenv("CLOUDFLARE_BASE_URL", "").rstrip("/")
-# Keyless free fallback (docs/free-providers.md): no account, key or card.
-# It is tried only after every keyed provider and the local model, and can be
-# turned off entirely with KEYLESS_FALLBACK_ENABLED=0.
-# The explicit flag matters: in Cloudflare mode the keyless tail is OFF by
-# default, so "the operator never said" must not read as "on". Only an
-# explicit KEYLESS_FALLBACK_ENABLED=1 turns it back on there. Everywhere
-# else the old default (on unless turned off) is unchanged.
+# Keyless free fallback (docs/free-providers.md): OFF by default.
+# Default routing is Cloudflare/Workers AI (our control Worker) and local
+# Ollama only; no third-party external provider is contacted silently.
+# Keyed providers run only when the operator explicitly entered a key,
+# and the keyless tail only with explicit KEYLESS_FALLBACK_ENABLED=1.
 _keyless_raw = os.getenv("KEYLESS_FALLBACK_ENABLED", "").strip()
 KEYLESS_FALLBACK_EXPLICIT = bool(_keyless_raw)
-KEYLESS_FALLBACK_ENABLED = _keyless_raw.lower() not in {"0", "false", "no"}
+KEYLESS_FALLBACK_ENABLED = _keyless_raw.lower() in {"1", "true", "yes", "on"}
 KILO_BASE_URL = os.getenv("KILO_BASE_URL", "https://ai-gateway.kilo.ai/api/v1").rstrip("/")
 POLLINATIONS_BASE_URL = os.getenv(
     "POLLINATIONS_BASE_URL", "https://text.pollinations.ai"

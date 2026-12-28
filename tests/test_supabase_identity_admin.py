@@ -205,7 +205,7 @@ def test_owner_panel_owner_only(client, monkeypatch):
         f"/api/admin/users/{regular['id']}/conversations",
         headers=owner_h).json()
     assert any(cv["id"] == conv_id for cv in convs["conversations"])
-    msgs = client.get(f"/api/admin/conversations/{conv_id}/messages",
+    msgs = client.get(f"/api/admin/conversations/{conv_id}/messages?reason=support",
                       headers=owner_h).json()
     assert msgs["messages"][0]["content"] == "رسالة اختبار"
     # The regular user still cannot read it through the admin route.
@@ -217,7 +217,7 @@ def test_owner_panel_owner_only(client, monkeypatch):
     with _connect() as c:
         rows = c.execute(
             "SELECT action, detail FROM audit_log WHERE action LIKE "
-            "'owner_%'").fetchall() if _has_table(c, "audit_log") else []
+            "'admin_%'").fetchall() if _has_table(c, "audit_log") else []
     if rows:
         blob = json.dumps([dict(r) for r in rows], ensure_ascii=False)
         assert "رسالة اختبار" not in blob

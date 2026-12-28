@@ -31,7 +31,9 @@ LOCAL = "local"
 # model is the fallback, not the first pick, when a key exists. Cloudflare
 # (our control Worker) is in this list, so in auto it is always tried before
 # Ollama; choosing it explicitly puts it first of all.
-AUTO_ORDER = ("groq", "openrouter", "gemini", "openai", "anthropic", "openai_compatible", "cloudflare")
+# Cloudflare/Workers AI first, then Ollama (added by providers.chain),
+# then keyed providers the operator explicitly configured with a key.
+AUTO_ORDER = ("cloudflare", "groq", "openrouter", "gemini", "openai", "anthropic", "openai_compatible")
 
 # Where each provider's address and default model live in ``config``. Read
 # through these names rather than copied at import, so a test (or an operator)

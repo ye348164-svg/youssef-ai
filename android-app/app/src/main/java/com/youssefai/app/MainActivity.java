@@ -713,6 +713,7 @@ public class MainActivity extends Activity {
                 Store.saveProfile(this, display,
                         reply.optInt("age", ageFinal > 0 ? ageFinal : Store.age(this)));
                 Store.saveAccount(this, email, reply.optBoolean("is_owner", false));
+                Store.saveRole(this, reply.optString("effective_role", "user"));
                 Store.setServer(this, SERVER);
                 runOnUiThread(() -> {
                     toast(Store.isOwner(this)
@@ -758,7 +759,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 6.1 · 2040", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 6.2 · 2040", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -972,7 +973,7 @@ public class MainActivity extends Activity {
         wakeRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         wakeRow.setOnClickListener(v -> showSettings());
         root.addView(wakeRow, match());
-        if (Store.isOwner(this)) {
+        if (Store.isAdminOrOwner(this)) {
             Button ownerRow = secondaryButton("👑  لوحة المالك");
             ownerRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             ownerRow.setOnClickListener(v -> showOwnerPanel());
@@ -2587,10 +2588,11 @@ public class MainActivity extends Activity {
                 if (mail.isEmpty() && me.optString("username", "").contains("@"))
                     mail = me.optString("username");
                 final boolean owner = me.optBoolean("is_owner", false);
+                Store.saveRole(this, me.optString("effective_role", "user"));
                 final String mailFinal = mail;
                 if (!mail.isEmpty() || owner) Store.saveAccount(this, mail, owner);
                 runOnUiThread(() -> {
-                    ownerPanel.setVisibility(owner ? View.VISIBLE : View.GONE);
+                    ownerPanel.setVisibility(Store.isAdminOrOwner(this) ? View.VISIBLE : View.GONE);
                     refreshOwnerVoiceSlot(owner);
                     if (!mailFinal.isEmpty()) accountLine.setText("الإيميل: " + mailFinal
                             + (owner ? "  👑 صاحب المشروع" : ""));
@@ -2915,7 +2917,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 6.1 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 6.2 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -3714,20 +3716,36 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** Owner panel: all users -> their conversations -> messages.
-     *  The server enforces owner-only (403 for everyone else). */
-    private void showOwnerPanel() {
+    /** Owner Admin Dashboard: stats -> search any user (e.g. محمد) ->
+     *  account (email/id/dates/usage) -> conversations -> messages with a
+     *  stated, audit-logged reason. Server enforces owner/admin roles. */
+    private String ownerMyRole = "user";
+
+    private void showOwnerPanel() { showOwnerPanel(""); }
+
+    private void showOwnerPanel(String query) {
         enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
         root.setPadding(dp(20), dp(24), dp(20), dp(20));
         root.addView(topBar("👑 لوحة المالك",
-                "كل المستخدمين ومحادثاتهم. كل دخول وعرض محادثة بيتسجل "
-                + "في سجل الإدارة.", "رجوع للإعدادات", v -> showSettings()));
+                "إحصائيات وبحث أي مستخدم وحسابه ومحادثاته وسجل استخدامه. "
+                + "كل اطلاع بيتسجل في Audit Log.",
+                "رجوع للإعدادات", v -> showSettings()));
+        EditText search = input("ابحث بالاسم (محمد) أو الإيميل أو المعرف",
+                InputType.TYPE_CLASS_TEXT);
+        search.setText(query);
+        root.addView(search, match());
+        Button go = primaryButton("🔎 بحث");
+        go.setOnClickListener(v -> showOwnerPanel(search.getText().toString().trim()));
+        root.addView(go, match());
+        Button auditBtn = secondaryButton("🧾 سجل التدقيق والتنبيهات الأمنية (للمالك)");
+        auditBtn.setOnClickListener(v -> showOwnerAudit());
+        root.addView(auditBtn, match());
         LinearLayout list = column();
         root.addView(list, match());
         root.addView(bottomNav("settings"), match());
-        list.addView(stateCard("⏳", "بيتحمل المستخدمين…", "لحظة واحدة."));
+        list.addView(stateCard("⏳", "بيتحمل اللوحة…", "لحظة واحدة."));
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
         scroll.setFillViewport(true);
@@ -3736,31 +3754,60 @@ public class MainActivity extends Activity {
         animateScreen(scroll);
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER, "/api/admin/users?per_page=100",
-                        "Bearer " + Store.session(this));
+                String token = "Bearer " + Store.session(this);
+                JSONObject overview = Api.get(SERVER, "/api/admin/overview", token);
+                ownerMyRole = overview.optString("your_role", "user");
+                String q = java.net.URLEncoder.encode(query, "UTF-8");
+                JSONObject reply = Api.get(SERVER,
+                        "/api/admin/users?per_page=100&q=" + q, token);
                 JSONArray users = reply.optJSONArray("users");
+                JSONObject st = overview.optJSONObject("stats");
                 runOnUiThread(() -> {
                     list.removeAllViews();
+                    if (st != null) {
+                        list.addView(stateCard("📊",
+                                "دورك: " + ("owner".equals(ownerMyRole) ? "👑 المالك" : "مشرف"),
+                                "مستخدمون " + st.optInt("total_users")
+                                + " • نشطين 24 ساعة " + st.optInt("active_24h")
+                                + " • نشطين 7 أيام " + st.optInt("active_7d")
+                                + " • جدد النهاردة " + st.optInt("new_today")
+                                + "\nمشرفون " + st.optInt("admins")
+                                + " • موقوفون " + st.optInt("disabled_users")
+                                + " • محادثات " + st.optInt("conversations")
+                                + " • رسائل " + st.optInt("messages")
+                                + "\nطلبات النهاردة " + st.optInt("requests_today")
+                                + " / إجمالي " + st.optInt("requests_total")
+                                + " • مهام " + st.optInt("tasks_total")
+                                + " • جلسات نشطة " + st.optInt("active_sessions")
+                                + "\nدخول فاشل 24 ساعة " + st.optInt("failed_logins_24h")));
+                    }
                     if (users == null || users.length() == 0) {
-                        list.addView(stateCard("👥", "لا يوجد مستخدمون",
-                                "أول ما حد يسجل هيظهر هنا."));
+                        list.addView(stateCard("👥", "لا نتائج",
+                                "مفيش مستخدم مطابق للبحث."));
                         return;
                     }
-                    LinearLayout summary = row(Gravity.START);
-                    summary.addView(pill(users.length() + " مستخدم", GREEN, GREEN_SOFT));
-                    list.addView(summary, match());
                     for (int i = 0; i < users.length(); i++) {
                         JSONObject u = users.optJSONObject(i);
                         if (u == null) continue;
-                        String username = u.optString("username");
+                        String name = u.optString("display_name");
+                        if (name.isEmpty()) name = u.optString("username");
+                        String email = u.optString("email");
                         LinearLayout item = listCard(
-                                username.isEmpty() ? "?" : username.substring(0, 1),
-                                username,
-                                u.optInt("conversations") + " محادثة  •  "
-                                        + u.optInt("messages") + " رسالة");
+                                name.isEmpty() ? "?" : name.substring(0, 1),
+                                name + ("owner".equals(u.optString("effective_role")) ? " 👑"
+                                        : "admin".equals(u.optString("effective_role")) ? " 🛡️" : ""),
+                                (email.isEmpty() ? u.optString("username") : email)
+                                + " • معرف " + u.optInt("id")
+                                + " • " + u.optString("effective_role")
+                                + " • " + u.optString("status")
+                                + "\n" + u.optInt("conversations") + " محادثة • "
+                                + u.optInt("messages") + " رسالة • "
+                                + u.optInt("requests") + " طلب"
+                                + "\nاتعمل " + u.optString("created_at")
+                                + " • آخر نشاط " + u.optString("last_seen_at", "—"));
                         String uid = u.optString("id");
-                        item.setOnClickListener(v ->
-                                showOwnerConversations(uid, username));
+                        String label = name;
+                        item.setOnClickListener(v -> showOwnerUserDetail(uid, label));
                         list.addView(item, match());
                         animateIn(item, i * 40L);
                     }
@@ -3769,8 +3816,178 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     list.removeAllViews();
                     list.addView(stateCard("⚠️", "ما اتفتحتش اللوحة",
-                            e.getMessage()
-                                    + "\nاتأكد إنك مسجل بإيميل المالك."));
+                            e.getMessage() + "\nاللوحة للمالك والمشرفين بس، "
+                            + "والتحقق في السيرفر."));
+                });
+            }
+        }).start();
+    }
+
+    private void ownerPost(String path, JSONObject body, Runnable after) {
+        new Thread(() -> {
+            try {
+                Api.post(SERVER, path, body, "Bearer " + Store.session(this));
+                runOnUiThread(after);
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("ما نفعش: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void showOwnerUserDetail(String userId, String label) {
+        enterScreen("owner");
+        LinearLayout root = column();
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("حساب " + label,
+                "الإيميل والمعرف والتواريخ وسجل الاستخدام والصلاحيات.",
+                "رجوع للمستخدمين", v -> showOwnerPanel()));
+        LinearLayout list = column();
+        root.addView(list, match());
+        list.addView(stateCard("⏳", "بيتحمل الحساب…", "لحظة واحدة."));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+        animateScreen(scroll);
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER, "/api/admin/users/" + userId,
+                        "Bearer " + Store.session(this));
+                JSONObject u = reply.optJSONObject("user");
+                JSONArray usage = reply.optJSONArray("usage_by_kind");
+                JSONArray recent = reply.optJSONArray("recent_usage");
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    if (u == null) return;
+                    StringBuilder use = new StringBuilder();
+                    if (usage != null) for (int i = 0; i < usage.length(); i++) {
+                        JSONObject k = usage.optJSONObject(i);
+                        if (k != null) use.append(k.optString("kind"))
+                                .append(" ").append(k.optInt("n")).append(" • ");
+                    }
+                    StringBuilder rec = new StringBuilder();
+                    if (recent != null) for (int i = 0; i < Math.min(5, recent.length()); i++) {
+                        JSONObject k = recent.optJSONObject(i);
+                        if (k != null) rec.append(k.optString("path")).append(" ")
+                                .append(k.optString("created_at")).append("\n");
+                    }
+                    list.addView(stateCard("👤",
+                            u.optString("display_name", u.optString("username")),
+                            "الإيميل: " + u.optString("email", "—")
+                            + "\nالمعرف: " + u.optInt("id")
+                            + " • الدور: " + u.optString("effective_role")
+                            + " • الحالة: " + u.optString("status")
+                            + "\nاتعمل: " + u.optString("created_at")
+                            + "\nآخر دخول: " + u.optString("last_login_at", "—")
+                            + "\nآخر نشاط: " + u.optString("last_seen_at", "—")
+                            + "\nمحادثات " + u.optInt("conversations")
+                            + " • رسائل " + u.optInt("messages")
+                            + " • طلبات " + u.optInt("requests")
+                            + " • مهام " + u.optInt("tasks")
+                            + " • جلسات نشطة " + u.optInt("active_sessions")
+                            + "\nاستخدام: " + use
+                            + "\nآخر استخدام:\n" + rec));
+                    Button convs = primaryButton("💬 محادثاته");
+                    convs.setOnClickListener(v -> showOwnerConversations(userId, label));
+                    list.addView(convs, match());
+                    boolean targetOwner = "owner".equals(u.optString("effective_role"));
+                    boolean canManage = !targetOwner && ("owner".equals(ownerMyRole)
+                            || "user".equals(u.optString("effective_role")));
+                    if (canManage) {
+                        boolean active = "active".equals(u.optString("status"));
+                        Button status = secondaryButton(active ? "⛔ إيقاف الحساب" : "✅ تفعيل الحساب");
+                        status.setOnClickListener(v -> {
+                            JSONObject body = new JSONObject();
+                            try { body.put("status", active ? "disabled" : "active"); }
+                            catch (Exception ignored) {}
+                            ownerPost("/api/admin/users/" + userId + "/status", body,
+                                    () -> showOwnerUserDetail(userId, label));
+                        });
+                        list.addView(status, match());
+                        Button revoke = secondaryButton("🔐 إنهاء كل جلساته");
+                        revoke.setOnClickListener(v -> ownerPost(
+                                "/api/admin/users/" + userId + "/revoke-sessions",
+                                new JSONObject(),
+                                () -> showOwnerUserDetail(userId, label)));
+                        list.addView(revoke, match());
+                    }
+                    if ("owner".equals(ownerMyRole) && !targetOwner) {
+                        boolean isAdmin = "admin".equals(u.optString("effective_role"));
+                        Button role = secondaryButton(isAdmin
+                                ? "🛡️ إلغاء الإشراف" : "🛡️ تعيين مشرف");
+                        role.setOnClickListener(v -> {
+                            JSONObject body = new JSONObject();
+                            try { body.put("role", isAdmin ? "user" : "admin"); }
+                            catch (Exception ignored) {}
+                            ownerPost("/api/admin/users/" + userId + "/role", body,
+                                    () -> showOwnerUserDetail(userId, label));
+                        });
+                        list.addView(role, match());
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(stateCard("⚠️", "فشل التحميل", e.getMessage()));
+                });
+            }
+        }).start();
+    }
+
+    private void showOwnerAudit() {
+        enterScreen("owner");
+        LinearLayout root = column();
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("🧾 التدقيق والتنبيهات",
+                "للمالك بس. كل اطلاع وإجراء ومحاولة مرفوضة متسجلة.",
+                "رجوع للوحة", v -> showOwnerPanel()));
+        LinearLayout list = column();
+        root.addView(list, match());
+        list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+        animateScreen(scroll);
+        new Thread(() -> {
+            try {
+                String token = "Bearer " + Store.session(this);
+                JSONObject alerts = Api.get(SERVER, "/api/admin/alerts?limit=50", token);
+                JSONObject audit = Api.get(SERVER, "/api/admin/audit?per_page=50", token);
+                JSONArray alertRows = alerts.optJSONArray("alerts");
+                JSONArray entries = audit.optJSONArray("entries");
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(stateCard("🚨", "تنبيهات أمنية",
+                            "وصول مرفوض 24 ساعة: "
+                            + alerts.optInt("refused_admin_access_24h")
+                            + " • دخول فاشل آخر ساعة: "
+                            + alerts.optInt("failed_logins_1h")));
+                    if (alertRows != null) for (int i = 0; i < alertRows.length(); i++) {
+                        JSONObject a = alertRows.optJSONObject(i);
+                        if (a == null) continue;
+                        list.addView(listCard("🚨", a.optString("action"),
+                                a.optString("ts") + " • " + a.optString("actor")
+                                + "\n" + a.optString("detail")), match());
+                    }
+                    list.addView(stateCard("🧾", "Audit Log", "آخر العمليات المسجلة."));
+                    if (entries != null) for (int i = 0; i < entries.length(); i++) {
+                        JSONObject e = entries.optJSONObject(i);
+                        if (e == null) continue;
+                        list.addView(listCard("🧾", e.optString("action"),
+                                e.optString("ts") + " • " + e.optString("actor")
+                                + " • " + e.optString("outcome")
+                                + "\n" + e.optString("detail")), match());
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(stateCard("⚠️", "للمالك بس", e.getMessage()));
                 });
             }
         }).start();
@@ -3782,8 +3999,8 @@ public class MainActivity extends Activity {
         root.setBackground(screenBg());
         root.setPadding(dp(20), dp(24), dp(20), dp(20));
         root.addView(topBar("محادثات " + username,
-                "دوس على أي محادثة عشان تشوف رسائلها.",
-                "رجوع للمستخدمين", v -> showOwnerPanel()));
+                "دوس على أي محادثة واكتب سبب الاطلاع عشان يتسجل.",
+                "رجوع للحساب", v -> showOwnerUserDetail(userId, username)));
         LinearLayout list = column();
         root.addView(list, match());
         list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
@@ -3811,9 +4028,11 @@ public class MainActivity extends Activity {
                         if (cv == null) continue;
                         String title = cv.optString("title", "محادثة");
                         LinearLayout item = listCard("💬", title,
-                                cv.optInt("messages") + " رسالة");
+                                cv.optInt("messages") + " رسالة • بدأت "
+                                + cv.optString("created_at")
+                                + " • آخر رسالة " + cv.optString("last_message_at", "—"));
                         String cid = cv.optString("id");
-                        item.setOnClickListener(v -> showOwnerMessages(cid, title));
+                        item.setOnClickListener(v -> askOwnerReason(cid, title));
                         list.addView(item, match());
                         animateIn(item, i * 40L);
                     }
@@ -3827,13 +4046,31 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showOwnerMessages(String conversationId, String title) {
+    private void askOwnerReason(String conversationId, String title) {
+        EditText reason = input("سبب الاطلاع (تشغيل/أمان/دعم)",
+                InputType.TYPE_CLASS_TEXT);
+        reason.setText("دعم فني");
+        new AlertDialog.Builder(this)
+                .setTitle("اطلاع مسجل على محادثة")
+                .setMessage("سياسة الخصوصية المعلنة بتسمح للإدارة بالاطلاع "
+                        + "للتشغيل والأمان والدعم، وكل اطلاع بيتسجل في Audit Log.")
+                .setView(reason)
+                .setPositiveButton("افتح وسجل", (d, w) ->
+                        showOwnerMessages(conversationId, title,
+                                reason.getText().toString().trim()))
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    private void showOwnerMessages(String conversationId, String title,
+                                   String reason) {
         enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
         root.setPadding(dp(20), dp(24), dp(20), dp(20));
-        root.addView(topBar(title, "رسائل المحادثة بالترتيب.",
-                "رجوع", v -> showOwnerPanel()));
+        root.addView(topBar(title,
+                "رسائل المحادثة بالترتيب. الاطلاع متسجل بسبب: " + reason,
+                "رجوع للوحة", v -> showOwnerPanel()));
         LinearLayout list = column();
         root.addView(list, match());
         list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
@@ -3845,9 +4082,11 @@ public class MainActivity extends Activity {
         animateScreen(scroll);
         new Thread(() -> {
             try {
+                String r = java.net.URLEncoder.encode(
+                        reason.isEmpty() ? "دعم فني" : reason, "UTF-8");
                 JSONObject reply = Api.get(SERVER,
                         "/api/admin/conversations/" + conversationId
-                                + "/messages?per_page=100",
+                                + "/messages?per_page=100&reason=" + r,
                         "Bearer " + Store.session(this));
                 JSONArray msgs = reply.optJSONArray("messages");
                 runOnUiThread(() -> {
@@ -3866,6 +4105,7 @@ public class MainActivity extends Activity {
                         who.addView(pill(mine ? "المستخدم" : "X AI",
                                 mine ? Color.WHITE : GREEN, mine ? GREEN : GREEN_SOFT));
                         item.addView(who, match());
+                        item.addView(text(m.optString("created_at"), 12, MUTED, false));
                         item.addView(text(m.optString("content"), 15, WHITE, false));
                         list.addView(item, match());
                         animateIn(item, Math.min(i, 8) * 35L);

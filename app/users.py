@@ -34,13 +34,41 @@ def _normalize(username: str) -> str:
     return name.lower() if "@" in name else name
 
 
-def _public(row_id, username, token, display_name=None, age=None):
+class AccountDisabled(PermissionError):
+    """Correct password, but the owner/admin disabled this account."""
+
+
+def _public(row_id, username, token, display_name=None, age=None,
+            role="user", status="active"):
     from . import identity
     user = {"id": row_id, "username": username,
             "email": username if "@" in username else None,
-            "display_name": display_name, "age": age, "token": token}
+            "display_name": display_name, "age": age, "token": token,
+            "role": role, "status": status}
     user["is_owner"] = identity.is_owner(user)
+    user["effective_role"] = identity.effective_role(user)
+    # Declared privacy policy, shown to every account at entry.
+    from .admin import PRIVACY_NOTICE_AR, PRIVACY_NOTICE_EN
+    user["privacy_notice_ar"] = PRIVACY_NOTICE_AR
+    user["privacy_notice_en"] = PRIVACY_NOTICE_EN
     return user
+
+
+def _touch(user_id: int, *, login: bool = False) -> None:
+    try:
+        with connect() as c:
+            if login:
+                c.execute("UPDATE users SET last_login_at=CURRENT_TIMESTAMP,"
+                          " last_seen_at=CURRENT_TIMESTAMP WHERE id=?",
+                          (user_id,))
+            else:
+                # Throttled: at most one write per minute per user.
+                c.execute("UPDATE users SET last_seen_at=CURRENT_TIMESTAMP"
+                          " WHERE id=? AND (last_seen_at IS NULL OR"
+                          " last_seen_at < datetime('now','-60 seconds'))",
+                          (user_id,))
+    except Exception:
+        pass  # activity stamp must never break auth
 SESSION_DAYS = 30
 
 
@@ -85,8 +113,9 @@ def register(username: str, password: str, display_name: str = "",
         if existing:
             raise ValueError("username is already taken")
         cur = c.execute(
-            "INSERT INTO users(username, password_hash, salt, display_name, age)"
-            " VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO users(username, password_hash, salt, display_name, age,"
+            " last_login_at, last_seen_at)"
+            " VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
             (name, _hash_password(password, salt), salt.hex(),
              " ".join((display_name or "").split())[:60],
              age if isinstance(age, int) and 5 <= age <= 120 else None),
@@ -110,8 +139,12 @@ def login(username: str, password: str) -> dict | None:
     candidate = _hash_password(password or "", bytes.fromhex(row["salt"]))
     if not hmac.compare_digest(candidate, row["password_hash"]):
         return None
+    if str(row["status"] or "active") != "active":
+        raise AccountDisabled("الحساب ده موقوف من الإدارة")
+    _touch(row["id"], login=True)
     return _public(row["id"], row["username"], _issue_session(row["id"]),
-                   row["display_name"], row["age"])
+                   row["display_name"], row["age"],
+                   role=row["role"] or "user", status=row["status"] or "active")
 
 
 def _issue_session(user_id: int) -> str:
@@ -131,11 +164,20 @@ def resolve_token(token: str | None) -> dict | None:
     digest = hashlib.sha256(token.encode()).hexdigest()
     with connect() as c:
         row = c.execute(
-            "SELECT u.id, u.username, u.display_name, u.age FROM user_sessions s JOIN users u ON u.id=s.user_id "
-            "WHERE s.token_hash=? AND s.expires_at>?",
+            "SELECT u.id, u.username, u.display_name, u.age, u.email,"
+            " u.role, u.status FROM user_sessions s"
+            " JOIN users u ON u.id=s.user_id "
+            "WHERE s.token_hash=? AND s.expires_at>?"
+            " AND COALESCE(u.status,'active')='active'",
             (digest, int(time.time())),
         ).fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    _touch(row["id"])
+    user = dict(row)
+    if not user.get("email") and "@" in (user.get("username") or ""):
+        user["email"] = user["username"]
+    return user
 
 
 def logout(token: str | None) -> bool:
@@ -190,11 +232,14 @@ def guest(display_name: str, age: int) -> dict:
     salt = secrets.token_bytes(16)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO users(username, password_hash, salt, display_name, age)"
-            " VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO users(username, password_hash, salt, display_name, age,"
+            " last_login_at, last_seen_at)"
+            " VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
             (username, _hash_password(secrets.token_urlsafe(32), salt),
              salt.hex(), name, age),
         )
         user_id = cur.lastrowid
-    return {"id": user_id, "username": username, "display_name": name,
-            "age": age, "guest": True, "token": _issue_session(user_id)}
+    out = _public(user_id, username, _issue_session(user_id), name, age)
+    out["guest"] = True
+    out["email"] = None
+    return out

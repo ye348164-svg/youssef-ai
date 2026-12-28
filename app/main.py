@@ -91,6 +91,9 @@ async def _set_user_context(request: Request):
     # Owner role comes only from the authenticated account matching
     # server config (OWNER_EMAILS / OWNER_USER_IDS), never from chat text.
     _identity.set_current_owner(_identity.is_owner(user))
+    if user:
+        from . import usage as _usage
+        _usage.record(user["id"], request.method, request.url.path)
     return user
 
 
@@ -115,8 +118,10 @@ def _supabase_shadow_user(request: Request) -> dict | None:
         return None
     username = f"sb:{remote['id']}"
     with connect() as c:
-        row = c.execute("SELECT id, username FROM users WHERE username=?",
-                        (username,)).fetchone()
+        row = c.execute("SELECT id, username, role, status FROM users"
+                        " WHERE username=?", (username,)).fetchone()
+        if row is not None and str(row["status"] or "active") != "active":
+            return None  # disabled by owner/admin: no session at all
         if row is None:
             cur = c.execute(
                 "INSERT INTO users(username, password_hash, salt, email) "
@@ -126,7 +131,8 @@ def _supabase_shadow_user(request: Request) -> dict | None:
             return {"id": cur.lastrowid, "username": remote.get("email") or username,
                     "email": remote.get("email", ""), "supabase_id": remote["id"]}
         # Keep the IdP-verified email current for background owner checks.
-        c.execute("UPDATE users SET email=? WHERE id=?",
+        c.execute("UPDATE users SET email=?,"
+                  " last_seen_at=CURRENT_TIMESTAMP WHERE id=?",
                   ((remote.get("email") or "").strip().lower(), row["id"]))
     return {"id": row["id"], "username": remote.get("email") or username,
             "email": remote.get("email", ""), "supabase_id": remote["id"]}
@@ -379,7 +385,10 @@ def users_login(body: UserInput, request: Request):
     if supa is not None:
         rate_limit.clear("login_failure_account", account)
         return supa
-    result = users_store.login(body.username, body.password)
+    try:
+        result = users_store.login(body.username, body.password)
+    except users_store.AccountDisabled as exc:
+        raise HTTPException(403, str(exc))
     if result is None:
         _failed()
         raise HTTPException(401, "اسم المستخدم أو كلمة المرور غلط")
@@ -402,7 +411,8 @@ def users_me(request: Request):
     user = users_store.user_from_request(request) or _supabase_shadow_user(request)
     if user is None:
         raise HTTPException(401, "login required")
-    return {**user, "is_owner": _identity.is_owner(user)}
+    return {**user, "is_owner": _identity.is_owner(user),
+            "effective_role": _identity.effective_role(user)}
 
 
 @app.get("/api/identity")
@@ -415,43 +425,116 @@ def identity(request: Request):
     return _identity.identity_payload(user)
 
 
-# --- Owner/admin panel (verified owner only; everyone else 403) -------
-def _owner_or_403(request: Request) -> dict:
+# --- Owner Admin Dashboard (server-verified roles; else 403 + audit) --
+def _admin_actor_or_403(request: Request, *, owner_only: bool = False) -> dict:
     from . import admin as admin_store
     from . import users as users_store
 
     user = users_store.user_from_request(request) or _supabase_shadow_user(request)
     try:
-        return admin_store.require_owner(user)
-    except admin_store.NotOwner:
-        raise HTTPException(403, "owner only")
+        if owner_only:
+            return admin_store.require_owner(user)
+        return admin_store.require_admin(user)
+    except (admin_store.NotOwner, admin_store.NotAdmin):
+        # Direct-API attempts by regular/anonymous users are refused AND
+        # recorded as a security event for the owner.
+        client = request.client.host if request.client else ""
+        admin_store.audit_refused(user, request.url.path, client)
+        raise HTTPException(403, "owner/admin only")
 
 
 def _admin_call(fn):
+    from . import admin as admin_store
     from . import supabase_client
 
     try:
         return fn()
     except LookupError as exc:
         raise HTTPException(404, str(exc))
+    except (admin_store.ForbiddenAction, admin_store.NotOwner,
+            admin_store.NotAdmin) as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     except supabase_client.SupabaseNotConfigured as exc:
         raise HTTPException(503, str(exc))
     except supabase_client.SupabaseError as exc:
         raise HTTPException(exc.status, exc.message)
 
 
+@app.get("/api/admin/overview")
+def admin_overview(request: Request):
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request)
+    return _admin_call(lambda: admin_store.overview(actor))
+
+
 @app.get("/api/admin/users")
 def admin_users(request: Request, q: str = "", page: int = 1,
                 per_page: int = 50, sort: str = "created_at",
-                source: str = "local"):
+                role: str = "", status: str = "", source: str = "local"):
     from . import admin as admin_store
 
-    owner = _owner_or_403(request)
+    actor = _admin_actor_or_403(request)
     if source == "supabase":
         return _admin_call(lambda: admin_store.supabase_users(
-            owner, page=page, per_page=per_page))
+            actor, page=page, per_page=per_page))
     return _admin_call(lambda: admin_store.list_users(
-        owner, q=q, page=page, per_page=per_page, sort=sort))
+        actor, q=q, page=page, per_page=per_page, sort=sort,
+        role=role, status=status))
+
+
+@app.get("/api/admin/users/{user_id}")
+def admin_user_detail(user_id: str, request: Request):
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request)
+    if not user_id.isdigit():
+        raise HTTPException(404, "user not found")
+    return _admin_call(lambda: admin_store.user_detail(actor, int(user_id)))
+
+
+class AdminRoleInput(BaseModel):
+    role: str
+
+
+class AdminStatusInput(BaseModel):
+    status: str
+
+
+@app.post("/api/admin/users/{user_id}/role")
+def admin_set_role(user_id: str, body: AdminRoleInput, request: Request):
+    """Owner only: grant/revoke admin. Owner role is config-fixed."""
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request, owner_only=True)
+    if not user_id.isdigit():
+        raise HTTPException(404, "user not found")
+    return _admin_call(lambda: admin_store.set_role(
+        actor, int(user_id), body.role))
+
+
+@app.post("/api/admin/users/{user_id}/status")
+def admin_set_status(user_id: str, body: AdminStatusInput, request: Request):
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request)
+    if not user_id.isdigit():
+        raise HTTPException(404, "user not found")
+    return _admin_call(lambda: admin_store.set_status(
+        actor, int(user_id), body.status))
+
+
+@app.post("/api/admin/users/{user_id}/revoke-sessions")
+def admin_revoke_sessions(user_id: str, request: Request):
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request)
+    if not user_id.isdigit():
+        raise HTTPException(404, "user not found")
+    return _admin_call(lambda: admin_store.revoke_sessions(
+        actor, int(user_id)))
 
 
 @app.get("/api/admin/users/{user_id}/conversations")
@@ -460,30 +543,66 @@ def admin_user_conversations(user_id: str, request: Request, q: str = "",
                              source: str = "local"):
     from . import admin as admin_store
 
-    owner = _owner_or_403(request)
+    actor = _admin_actor_or_403(request)
     if source == "supabase":
         return _admin_call(lambda: admin_store.supabase_user_conversations(
-            owner, user_id, page=page, per_page=per_page))
+            actor, user_id, page=page, per_page=per_page))
     if not user_id.isdigit():
         raise HTTPException(404, "user not found")
     return _admin_call(lambda: admin_store.user_conversations(
-        owner, int(user_id), q=q, page=page, per_page=per_page))
+        actor, int(user_id), q=q, page=page, per_page=per_page))
 
 
 @app.get("/api/admin/conversations/{conversation_id}/messages")
 def admin_conversation_messages(conversation_id: str, request: Request,
                                 page: int = 1, per_page: int = 100,
-                                source: str = "local"):
+                                reason: str = "", source: str = "local"):
     from . import admin as admin_store
 
-    owner = _owner_or_403(request)
+    actor = _admin_actor_or_403(request)
     if source == "supabase":
         return _admin_call(lambda: admin_store.supabase_conversation_messages(
-            owner, conversation_id, page=page, per_page=per_page))
+            actor, conversation_id, page=page, per_page=per_page,
+            reason=reason))
     if not conversation_id.isdigit():
         raise HTTPException(404, "conversation not found")
     return _admin_call(lambda: admin_store.conversation_messages(
-        owner, int(conversation_id), page=page, per_page=per_page))
+        actor, int(conversation_id), page=page, per_page=per_page,
+        reason=reason))
+
+
+@app.get("/api/admin/audit")
+def admin_audit(request: Request, page: int = 1, per_page: int = 50,
+                q: str = ""):
+    """Owner only: the audit log itself (admins cannot read it)."""
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request, owner_only=True)
+    return _admin_call(lambda: admin_store.audit_log(
+        actor, page=page, per_page=per_page, q=q))
+
+
+@app.get("/api/admin/alerts")
+def admin_alerts(request: Request, limit: int = 50):
+    """Owner only: security alerts."""
+    from . import admin as admin_store
+
+    actor = _admin_actor_or_403(request, owner_only=True)
+    return _admin_call(lambda: admin_store.security_alerts(
+        actor, limit=limit))
+
+
+@app.get("/api/privacy")
+def privacy_policy():
+    """Declared privacy policy: admin access authority + audit logging."""
+    from . import admin as admin_store
+
+    return {"privacy_notice_ar": admin_store.PRIVACY_NOTICE_AR,
+            "privacy_notice_en": admin_store.PRIVACY_NOTICE_EN,
+            "admin_access": "owner and owner-appointed admins, for "
+                            "operation, security and support",
+            "every_admin_access_logged": True,
+            "message_content_requires_reason": True}
 
 
 # --- Supabase (optional data layer; honest 503 when unconfigured) -----

@@ -129,6 +129,7 @@ def identity_payload(user: dict | None = None) -> dict:
         "answer_ar": "أنا X AI، اللي عملني يوسف وهو صاحب المشروع ومالكه.",
         "answer_en": "I am X AI. I was created by Youssef, who owns this project.",
         "you_are_verified_owner": owner,
+        "role": effective_role(user),
         "privacy_notice_ar": (
             "تنبيه خصوصية: إدارة خدمة X AI (صاحب المشروع يوسف) قد "
             "تطلع على حسابك ومحادثاتك لأغراض التشغيل والأمان والدعم، "
@@ -151,3 +152,22 @@ def owner_prompt_note() -> str:
         return ""
     return ("المستخدم الحالي حسابه موثّق من إعدادات السيرفر إنه يوسف، "
             "صاحب X AI ومالكه واللي عملك. خاطبه باحترام كصاحب المشروع.")
+
+
+def effective_role(user: dict | None) -> str:
+    """owner (server config, immutable) > admin (stored, owner-granted) > user.
+
+    A stored role value is only honoured when it came from the database
+    row the server loaded for an authenticated session; callers must not
+    pass client-supplied dicts. ``app.admin`` re-loads the row itself.
+    """
+    if is_owner(user):
+        return "owner"
+    if user and str(user.get("role") or "").strip().lower() == "admin" \
+            and str(user.get("status") or "active") == "active":
+        return "admin"
+    return "user"
+
+
+def is_admin(user: dict | None) -> bool:
+    return effective_role(user) in {"owner", "admin"}
