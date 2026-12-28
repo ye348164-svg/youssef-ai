@@ -74,3 +74,23 @@ signal, not a guarantee that the game launches or performs well. The default
 x86_64 image may not support the game's ARM64 native code. Do not automate
 competitive online matches, bypass anti-cheat, or automate actions prohibited
 by the game's rules. Account login remains a user-performed action on-device.
+
+
+## Temporary CI smoke test (not a persistent phone)
+
+The manual GitHub Actions workflow
+`.github/workflows/virtual-android-smoke.yml` starts a temporary API 35
+Google Play x86_64 emulator, waits for Android boot, and uploads boot evidence
+(screen capture, device properties, package list, and disk information).
+Run it from the repository's **Actions** tab using **Virtual Android smoke
+test (temporary CI)**.
+
+This test does **not** create a phone that stays online after the workflow
+ends. It also does not install or launch eFootball, sign into a game account,
+prove ARM64 native compatibility, or validate Play Integrity. The x86_64
+Google Play image may still be incompatible with eFootball. A successful CI
+boot is only proof that Android can boot on that temporary runner.
+
+The workflow requires the repository to allow GitHub Actions and the
+`reactivecircus/android-emulator-runner` action. It uses no account passwords
+or API secrets. Evidence is retained as a workflow artifact for seven days.
