@@ -167,7 +167,8 @@ def run(user_id, *, action=None, intent="", target="auto", args=None,
                      "step": "start_session+navigate", "url": url}]
             session = vr.start_session(
                 user_id, terminal_allowed=owner_or_local,
-                x11_allowed=owner_or_local)
+                x11_allowed=owner_or_local,
+                browser_allowed=owner_or_local)
             live = vr.get_session(user_id, session["id"])
             browser = live.navigate(url)
             result = {"session_id": session["id"], "browser": {
@@ -175,7 +176,9 @@ def run(user_id, *, action=None, intent="", target="auto", args=None,
                     "text_excerpt": browser["text"][:500]}}
             steps.append({
                 "step": "navigate",
-                "status": "done" if browser["fetched"] else "blocked",
+                "status": "done" if (browser["fetched"]
+                                     or browser.get("gui_running"))
+                          else "blocked",
                 "proof": (f"HTTP {browser['status']}, "
                           f"{len(browser['text'])} chars fetched"
                           if browser["fetched"] else
@@ -186,7 +189,8 @@ def run(user_id, *, action=None, intent="", target="auto", args=None,
                      "step": "terminal_input"}]
             session = vr.start_session(
                 user_id, terminal_allowed=owner_or_local,
-                x11_allowed=owner_or_local)
+                x11_allowed=owner_or_local,
+                browser_allowed=owner_or_local)
             live = vr.get_session(user_id, session["id"])
             live.terminal_write(str(args.get("text") or ""))
             time.sleep(0.3)
@@ -199,7 +203,8 @@ def run(user_id, *, action=None, intent="", target="auto", args=None,
             plan = [{"device": "virtual_computer", "step": "frame"}]
             session = vr.start_session(
                 user_id, terminal_allowed=owner_or_local,
-                x11_allowed=owner_or_local)
+                x11_allowed=owner_or_local,
+                browser_allowed=owner_or_local)
             live = vr.get_session(user_id, session["id"])
             frame = live.render()
             result = {"session_id": session["id"],

@@ -8,12 +8,13 @@ What is real here (stdlib only, free, no paid service):
   PNG-encoded with zlib. Clicking the taskbar switches views; typing
   goes to the terminal PTY or the browser address bar. It is a real,
   viewable, interactive screen — of this session, not a stock image.
-* **X11 framebuffer** — when ``Xvfb`` + ``ffmpeg`` (x11grab) exist and
-  ``VIRTUAL_X11_ENABLED=1``, a real X server is started per session and
-  its actual screen is captured to PNG. The terminal gets ``DISPLAY``
-  set, so GUI programs the owner launches really appear in that frame.
-  Mouse/keyboard injection into X itself is NOT implemented (no
-  xdotool/XTEST client); input goes through the terminal/framebuffer.
+* **X11 + Chromium GUI** — when ``Xvfb`` + ``ffmpeg`` (x11grab) +
+  Chromium + ``xdotool`` exist and the X11/browser opt-ins are set, a
+  real X server and a real Chromium window run per owner session.
+  The actual screen is captured to PNG and mouse/keyboard input is
+  injected into X with xdotool, so clicking/typing in the frame
+  really drives the browser. GUI navigation only accepts public
+  http(s) hosts (resolved addresses must be globally routable).
 * **Terminal** — a real PTY running ``/bin/sh`` in the user's isolated
   workspace, scrubbed environment, rlimits. Interactive shell is code
   execution, so it is double-gated: ``VIRTUAL_TERMINAL_ENABLED=1``
@@ -39,17 +40,20 @@ What is real here (stdlib only, free, no paid service):
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import platform
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import threading
 import time
 import uuid
 import zlib
+from urllib.parse import urlparse
 from pathlib import Path
 
 from . import config
@@ -138,6 +142,13 @@ def probe() -> dict:
     ffmpeg = _which("ffmpeg")
     browser = _which("chromium", "chromium-browser", "google-chrome",
                      "google-chrome-stable", "firefox")
+    chromium = _which("chromium", "chromium-browser", "google-chrome",
+                      "google-chrome-stable")
+    xdotool = _which("xdotool")
+    docker = _which("docker", "podman")
+    waydroid = _which("waydroid")
+    binder = any(os.path.exists(x) for x in
+                 ("/dev/binder", "/dev/binderfs/binder"))
     adb = _which("adb")
     emulator = _which("emulator")
     java = _which("java")
@@ -204,9 +215,11 @@ def probe() -> dict:
                              ["Xvfb and/or ffmpeg not installed"]) +
                             ([] if config.VIRTUAL_X11_ENABLED else
                              ["VIRTUAL_X11_ENABLED=1 not set"]),
-                "input_injection": False,
-                "input_note": "view + DISPLAY for terminal-launched GUI "
-                              "apps; no XTEST mouse/key injection",
+                "input_injection": bool(xdotool),
+                "xdotool": xdotool,
+                "input_note": ("xdotool mouse/key injection into X"
+                               if xdotool else
+                               "xdotool not installed: X is view-only"),
             },
             "terminal_pty": {
                 "enabled": bool(config.VIRTUAL_TERMINAL_ENABLED),
@@ -217,7 +230,13 @@ def probe() -> dict:
             },
             "browser": {
                 "rendering_binary": browser,
-                "layout_rendering": bool(browser),
+                "chromium_binary": chromium,
+                "gui_enabled": bool(config.VIRTUAL_BROWSER_ENABLED),
+                "gui_interactive": bool(chromium and xdotool and xvfb
+                                        and ffmpeg),
+                "gui_gate": "VIRTUAL_BROWSER_ENABLED=1 AND "
+                            "VIRTUAL_X11_ENABLED=1 AND owner-or-local",
+                "layout_rendering": bool(chromium),
                 "fetch_and_text": bool(
                     config.WEB_ACCESS_ENABLED
                     or config.external_service_enabled("web")),
@@ -227,13 +246,31 @@ def probe() -> dict:
                             ([] if (config.WEB_ACCESS_ENABLED
                                     or config.external_service_enabled("web"))
                              else ["WEB_ACCESS_ENABLED=1 not set: "
-                                   "navigation records state only"]),
+                                   "navigation records state only"]) +
+                            ([] if xdotool else
+                             ["xdotool not installed: GUI input "
+                              "injection unavailable"]) +
+                            ([] if config.VIRTUAL_BROWSER_ENABLED else
+                             ["VIRTUAL_BROWSER_ENABLED=1 not set"]),
             },
         },
         "virtual_phone_android": {
             "possible": android_possible,
             "enabled": bool(config.VIRTUAL_ANDROID_ENABLED),
             "adb": adb, "emulator": emulator, "java": java,
+            "container_runtime": docker, "waydroid": waydroid,
+            "binder_device": binder,
+            "alternative_runtimes": {
+                "redroid": {
+                    "possible": bool(docker and binder and adb),
+                    "note": "needs a privileged container + binder "
+                            "kernel support; image is never pulled "
+                            "silently (large download, operator opt-in)"},
+                "waydroid": {
+                    "possible": bool(waydroid and binder),
+                    "note": "needs binder/ashmem kernel modules; "
+                            "not available on ordinary free hosting"},
+            },
             "sdk": sdk or None, "system_images": system_images,
             "avds": avds, "kvm": kvm,
             "blockers": android_blockers +
@@ -347,11 +384,16 @@ class ComputerSession:
         # browser
         self.browser = {"url": "", "title": "", "text": "",
                         "status": None, "fetched": False,
-                        "history": [], "error": None, "address_bar": ""}
+                        "history": [], "error": None, "address_bar": "",
+                        "gui_running": False}
         # x11
         self.xvfb_proc = None
         self.display = None
         self.x11_error = None
+        # chromium GUI
+        self.browser_proc = None
+        self.browser_error = None
+        self.gui_allowed = False
 
     # ---------------------------------------------------------- terminal
     def start_terminal(self):
@@ -473,6 +515,157 @@ class ComputerSession:
                           [result.stderr.decode("utf-8", "replace")[:300]])
         return result.stdout
 
+
+    # ------------------------------------------------------- chromium GUI
+    def _xdotool(self, *args, timeout=10):
+        tool = shutil.which("xdotool")
+        if not tool or self.display is None:
+            raise Blocked("GUI input injection unavailable",
+                          ["xdotool and a running X11 display required"])
+        env = dict(os.environ, DISPLAY=f":{self.display}")
+        result = subprocess.run([tool, *args], capture_output=True,
+                                timeout=timeout, env=env)
+        if result.returncode != 0:
+            raise Blocked("xdotool input failed",
+                          [result.stderr.decode("utf-8", "replace")[:300]])
+        return result
+
+    @staticmethod
+    def validate_public_url(url: str) -> str:
+        """GUI browser may only reach public http(s) hosts.
+
+        Every resolved address must be globally routable, so the
+        virtual computer cannot be used to reach loopback/LAN/cloud
+        metadata services. (Redirects inside Chromium remain a
+        residual risk; GUI is owner-or-local gated for that reason.)
+        """
+        from . import virtual_devices as vd
+        try:
+            clean = vd._validate_url(url)
+        except vd.VirtualDeviceError as exc:
+            raise Blocked(str(exc), [str(exc)])
+        host = urlparse(clean).hostname or ""
+        if host.lower() in ("localhost",) or host.endswith(".local"):
+            raise Blocked("GUI browser refuses local hosts", [host])
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            literal = None
+        if literal is not None and not literal.is_global:
+            raise Blocked("GUI browser refuses non-public addresses",
+                          [host])
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError as exc:
+            raise Blocked("GUI browser cannot resolve host",
+                          [f"{host}: {exc}"])
+        addresses = {info[4][0] for info in infos}
+        if not addresses:
+            raise Blocked("GUI browser cannot resolve host", [host])
+        for address in addresses:
+            ip = ipaddress.ip_address(address)
+            if not ip.is_global:
+                raise Blocked(
+                    "GUI browser refuses non-public addresses",
+                    [f"{host} resolves to {address}"])
+        return clean
+
+    def start_browser_gui(self, url: str = "about:blank") -> dict:
+        if not self.gui_allowed:
+            raise Blocked("Chromium GUI is owner-or-local only",
+                          ["regular public accounts get the fetched "
+                           "text browser, never a GUI process"])
+        if not config.VIRTUAL_BROWSER_ENABLED:
+            raise Blocked("Chromium GUI not enabled",
+                          ["VIRTUAL_BROWSER_ENABLED=1 not set"])
+        if not config.VIRTUAL_X11_ENABLED:
+            raise Blocked("Chromium GUI needs X11",
+                          ["VIRTUAL_X11_ENABLED=1 not set"])
+        chromium = _which("chromium", "chromium-browser",
+                          "google-chrome", "google-chrome-stable")
+        if not chromium or not shutil.which("xdotool"):
+            raise Blocked("Chromium GUI binaries missing",
+                          probe()["virtual_computer"]["browser"]
+                          ["blockers"])
+        if self.display is None or not self.xvfb_proc \
+                or self.xvfb_proc.poll() is not None:
+            self.start_x11()
+        if url != "about:blank":
+            url = self.validate_public_url(url)
+        if self.browser_proc and self.browser_proc.poll() is None:
+            if url != "about:blank":
+                self._xdotool("key", "ctrl+l")
+                self._xdotool("type", "--delay", "0", "--", url)
+                self._xdotool("key", "Return")
+                self.browser.update(url=url, address_bar=url)
+            return self.state()
+        profile = self.workspace / ".xai-browser-profile"
+        if profile.is_symlink():
+            raise Blocked("browser profile is a symlink; refusing", [])
+        profile.mkdir(parents=True, exist_ok=True)
+        home = self.workspace / ".xai-home"
+        home.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, DISPLAY=f":{self.display}",
+                   HOME=str(home))
+        self.browser_proc = subprocess.Popen(
+            [chromium, "--no-sandbox", "--disable-dev-shm-usage",
+             "--disable-gpu", "--no-first-run",
+             "--disable-extensions", "--mute-audio",
+             f"--window-size={self.fb.width},{self.fb.height}",
+             "--start-maximized",
+             f"--user-data-dir={profile}", url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=env, start_new_session=True)
+        self.view = "browser"
+        if url != "about:blank":
+            self.browser.update(url=url, address_bar=url)
+        self.browser_error = None
+        return self.state()
+
+    def gui_input(self, event: dict) -> dict:
+        """Inject a real mouse/key event into the Chromium window."""
+        if not self.browser_proc or self.browser_proc.poll() is not None:
+            raise Blocked("Chromium GUI is not running",
+                          [self.browser_error or
+                           "start it via browser/start (owner-or-local)"])
+        kind = str(event.get("type") or "")
+        self.last_seen = time.time()
+        if kind in ("mouse_move", "click", "right_click", "double_click"):
+            x = max(0, min(int(event.get("x", 0)), self.fb.width - 1))
+            y = max(0, min(int(event.get("y", 0)), self.fb.height - 1))
+            self.mouse = {"x": x, "y": y}
+            self._xdotool("mousemove", str(x), str(y))
+            if kind != "mouse_move":
+                button = "3" if kind == "right_click" else "1"
+                args = ["click"]
+                if kind == "double_click":
+                    args += ["--repeat", "2"]
+                self._xdotool(*args, button)
+        elif kind == "scroll":
+            delta = int(event.get("y", 0) or 0)
+            button = "5" if delta >= 0 else "4"
+            for _ in range(max(1, min(abs(delta) // 120 or 1, 10))):
+                self._xdotool("click", button)
+        elif kind == "text":
+            self._xdotool("type", "--delay", "0", "--",
+                          str(event.get("text") or "")[:4096])
+        elif kind == "key":
+            key = str(event.get("key") or "")
+            mapping = {"Enter": "Return", "Backspace": "BackSpace",
+                       "Tab": "Tab", "Escape": "Escape",
+                       "ArrowUp": "Up", "ArrowDown": "Down",
+                       "ArrowRight": "Right", "ArrowLeft": "Left",
+                       "ctrl+l": "ctrl+l", "ctrl+t": "ctrl+t",
+                       "ctrl+w": "ctrl+w", "ctrl+r": "ctrl+r",
+                       "alt+Left": "alt+Left", "alt+Right": "alt+Right"}
+            if key not in mapping and len(key) != 1:
+                raise RuntimeError_(f"unsupported GUI key: {key}")
+            self._xdotool("key", mapping.get(key, key))
+        else:
+            raise RuntimeError_(f"unknown GUI input type: {kind}")
+        return {"ok": True, "view": self.view, "mouse": self.mouse,
+                "browser_url": self.browser["url"]}
+
     # ----------------------------------------------------------- browser
     def navigate(self, url: str, fetch: bool = True) -> dict:
         from . import virtual_devices as vd
@@ -483,6 +676,13 @@ class ComputerSession:
         self.browser.update(url=clean, address_bar=clean, error=None,
                             fetched=False, title="", text="", status=None)
         self.view = "browser"
+        if self.gui_allowed and config.VIRTUAL_BROWSER_ENABLED:
+            try:
+                self.start_browser_gui(clean)
+                self.browser["gui_running"] = True
+            except Blocked as exc:
+                self.browser_error = "; ".join(exc.blockers)
+                self.browser["gui_running"] = False
         if fetch:
             from .tools.base import ToolError
             from .tools.web import fetch_url
@@ -634,12 +834,19 @@ class ComputerSession:
                         if k != "text"} | {
                             "text_chars": len(self.browser["text"])},
             "x11": {"display": self.display, "error": self.x11_error},
+            "chromium_gui": {
+                "running": bool(self.browser_proc
+                                and self.browser_proc.poll() is None),
+                "pid": self.browser_proc.pid if self.browser_proc else None,
+                "error": self.browser_error,
+                "frame_source": "x11",
+            },
             "framebuffer": "software (real session state); "
                            "?source=x11 for the X server frame",
         }
 
     def close(self):
-        for proc in (self.term_proc, self.xvfb_proc):
+        for proc in (self.browser_proc, self.term_proc, self.xvfb_proc):
             if proc and proc.poll() is None:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -669,7 +876,8 @@ def _reap():
 
 
 def start_session(user_id, *, width=DEFAULT_WIDTH, height=DEFAULT_HEIGHT,
-                  terminal_allowed=False, x11_allowed=False) -> dict:
+                  terminal_allowed=False, x11_allowed=False,
+                  browser_allowed=False) -> dict:
     """Start (or reuse the caller's live) virtual-computer session.
 
     ``terminal_allowed``/``x11_allowed`` are decided by the route
@@ -682,6 +890,7 @@ def start_session(user_id, *, width=DEFAULT_WIDTH, height=DEFAULT_HEIGHT,
         for s in _SESSIONS.values():
             if s.user_id == str(user_id):
                 s.last_seen = time.time()
+                s.gui_allowed = bool(browser_allowed)
                 return s.state() | {"reused": True}
         if len(_SESSIONS) >= MAX_SESSIONS_GLOBAL:
             raise Blocked(
@@ -689,6 +898,7 @@ def start_session(user_id, *, width=DEFAULT_WIDTH, height=DEFAULT_HEIGHT,
                 [f"max {MAX_SESSIONS_GLOBAL} concurrent sessions "
                  "(free-tier RAM); close one or wait for TTL"])
         session = ComputerSession(user_id, width, height, workspace_root())
+        session.gui_allowed = bool(browser_allowed)
         _SESSIONS[session.id] = session
     if x11_allowed and config.VIRTUAL_X11_ENABLED:
         try:
@@ -765,6 +975,11 @@ def android_status() -> dict:
 
 
 def android_start(avd: str | None = None) -> dict:
+    status = android_status()
+    if [d for d in status["devices"] if d["state"] == "device"]:
+        return status | {"reused": True,
+                         "note": "an adb Android device/emulator is "
+                                 "already ready; screenshot/input use it"}
     info = probe()["virtual_phone_android"]
     if not config.VIRTUAL_ANDROID_ENABLED:
         raise Blocked("virtual Android not enabled",

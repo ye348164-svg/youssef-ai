@@ -1,4 +1,4 @@
-"""v7.5: real virtual computer, Android probe, unified agent, eFootball."""
+"""v7.6: real virtual computer, Android probe, unified agent, eFootball."""
 
 import shutil
 import struct

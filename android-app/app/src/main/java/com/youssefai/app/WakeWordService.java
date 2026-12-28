@@ -249,6 +249,13 @@ public class WakeWordService extends Service {
     private void startListening() {
         if (destroyed || paused || listening
                 || !Store.wakeWordEnabled(this)) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            Store.log(this, "كلمة التنبيه وقفت: إذن المايك اتسحب");
+            Store.setWakeWordEnabled(this, false);
+            shutdown();
+            return;
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Store.log(this, "كلمة التنبيه وقفت: التعرف على الصوت مش متاح");
             Store.setWakeWordEnabled(this, false);
@@ -256,7 +263,18 @@ public class WakeWordService extends Service {
             return;
         }
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            // Prefer the on-device recognizer (Android 13+) when the
+            // device offers one: wake audio then stays on the phone
+            // and listening survives weak/no network. Fall back to
+            // the platform speech service, whose privacy rules the
+            // settings screen already discloses.
+            if (Build.VERSION.SDK_INT >= 33
+                    && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                recognizer = SpeechRecognizer
+                        .createOnDeviceSpeechRecognizer(this);
+            } else {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            }
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {}
                 @Override public void onBeginningOfSpeech() {}
@@ -279,7 +297,12 @@ public class WakeWordService extends Service {
                             || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                         errorStreak = 0;
                         delay = 300;
-                    } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                    } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                            || error == SpeechRecognizer.ERROR_CLIENT) {
+                        // A wedged recognizer instance never recovers
+                        // on some OEM builds; destroy it so the next
+                        // restart builds a fresh one.
+                        destroyRecognizer();
                         errorStreak++;
                         delay = Math.min(6000, 1200L * errorStreak);
                     } else {
@@ -322,6 +345,14 @@ public class WakeWordService extends Service {
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        intent.putExtra(RecognizerIntent
+                .EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200);
+        intent.putExtra(RecognizerIntent
+                .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900);
+        intent.putExtra(RecognizerIntent
+                .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                650);
         try {
             listening = true;
             recognizer.startListening(intent);
