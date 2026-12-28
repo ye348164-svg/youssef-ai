@@ -72,6 +72,11 @@ public class MainActivity extends Activity {
         private boolean gameOver = false;
         private boolean won = false;
         private boolean started = false;
+        private boolean soundOn;
+        private int difficulty; // 0 easy, 1 normal, 2 hard
+        private int unlockedLevel;
+        private int gamesPlayed;
+        private int wins;
 
         private final Runnable loop = new Runnable() {
             @Override public void run() {
@@ -90,6 +95,11 @@ public class MainActivity extends Activity {
             super(context);
             prefs = context.getSharedPreferences("xai-game", MODE_PRIVATE);
             best = prefs.getInt("best", 0);
+            soundOn = prefs.getBoolean("setting-sound", true);
+            difficulty = prefs.getInt("setting-difficulty", 1);
+            unlockedLevel = Math.max(1, prefs.getInt("progress-unlocked-level", 1));
+            gamesPlayed = prefs.getInt("progress-games-played", 0);
+            wins = prefs.getInt("progress-wins", 0);
             ToneGenerator created;
             try {
                 created = new ToneGenerator(AudioManager.STREAM_MUSIC, 55);
@@ -101,7 +111,22 @@ public class MainActivity extends Activity {
         }
 
         private void beep(int tone, int ms) {
-            if (tones != null) tones.startTone(tone, ms);
+            if (soundOn && tones != null) tones.startTone(tone, ms);
+        }
+
+        private String difficultyLabel() {
+            return difficulty == 0 ? "سهلة" : difficulty == 2 ? "صعبة" : "عادية";
+        }
+
+        private void saveSettingsProgress() {
+            prefs.edit()
+                    .putBoolean("setting-sound", soundOn)
+                    .putInt("setting-difficulty", difficulty)
+                    .putInt("progress-unlocked-level", unlockedLevel)
+                    .putInt("progress-games-played", gamesPlayed)
+                    .putInt("progress-wins", wins)
+                    .putInt("best", best)
+                    .apply();
         }
 
         private float place(float radius, float span) {
@@ -116,7 +141,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 4 + level; i++) {
                 stars.add(new Body(place(36, width), 220 + place(36, height - 260), 30));
             }
-            float speed = 130f + level * 42f;
+            float speed = (130f + level * 42f) * (difficulty == 0 ? 0.8f : difficulty == 2 ? 1.25f : 1f);
             for (int i = 0; i < Math.min(2 + level, 8); i++) {
                 Body enemy = new Body(place(44, width), 220 + place(44, height - 260), 40);
                 if (player != null
@@ -136,7 +161,7 @@ public class MainActivity extends Activity {
                     Math.max(getHeight(), 720) / 2f, 42);
             score = 0;
             level = 1;
-            lives = 3;
+            lives = difficulty == 0 ? 4 : difficulty == 2 ? 2 : 3;
             combo = 0;
             invincibleUntil = 0;
             shieldUntil = 0;
@@ -159,6 +184,8 @@ public class MainActivity extends Activity {
         }
 
         private void startGame() {
+            gamesPlayed++;
+            saveSettingsProgress();
             reset();
             started = true;
             playing = true;
@@ -174,10 +201,10 @@ public class MainActivity extends Activity {
             gameOver = true;
             playing = false;
             handler.removeCallbacks(loop);
-            if (score > best) {
-                best = score;
-                prefs.edit().putInt("best", best).apply();
-            }
+            if (score > best) best = score;
+            if (victory) wins++;
+            unlockedLevel = Math.max(unlockedLevel, level);
+            saveSettingsProgress();
             beep(victory ? ToneGenerator.TONE_PROP_ACK
                     : ToneGenerator.TONE_PROP_NACK, 320);
             invalidate();
@@ -206,6 +233,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 level++;
+                unlockedLevel = Math.max(unlockedLevel, level);
+                saveSettingsProgress();
                 setupLevel();
                 beep(ToneGenerator.TONE_PROP_ACK, 160);
                 return;
@@ -243,7 +272,7 @@ public class MainActivity extends Activity {
             }
             if (score > best) {
                 best = score;
-                prefs.edit().putInt("best", best).apply();
+                saveSettingsProgress();
             }
         }
 
@@ -272,6 +301,18 @@ public class MainActivity extends Activity {
                         ? "حرّك صباعك: اجمع النجوم واهرب من الحمر"
                         : "نقاطك " + score + " · دوس عشان تلعب تاني";
                 canvas.drawText(hint, getWidth() / 2f, getHeight() / 2f + 20, paint);
+                paint.setTextSize(38f);
+                paint.setColor(Color.rgb(250, 204, 21));
+                canvas.drawText("الصوت: " + (soundOn ? "شغال" : "مقفول")
+                        + " · الصعوبة: " + difficultyLabel(),
+                        getWidth() / 2f, getHeight() / 2f + 105, paint);
+                paint.setColor(Color.rgb(190, 210, 235));
+                canvas.drawText("تقدم محفوظ: مرحلة " + unlockedLevel
+                        + " · مباريات " + gamesPlayed + " · فوز " + wins,
+                        getWidth() / 2f, getHeight() / 2f + 165, paint);
+                paint.setTextSize(34f);
+                canvas.drawText("دوس أعلى الشاشة يمين للصوت وشمال للصعوبة",
+                        getWidth() / 2f, getHeight() / 2f + 225, paint);
                 paint.setTextAlign(Paint.Align.LEFT);
                 return;
             }
@@ -321,6 +362,17 @@ public class MainActivity extends Activity {
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action = event.getAction();
             if (action == MotionEvent.ACTION_DOWN && (!started || gameOver)) {
+                if (event.getY() < 190) {
+                    if (event.getX() > getWidth() / 2f) {
+                        soundOn = !soundOn;
+                    } else {
+                        difficulty = (difficulty + 1) % 3;
+                    }
+                    saveSettingsProgress();
+                    beep(ToneGenerator.TONE_PROP_BEEP, 70);
+                    invalidate();
+                    return true;
+                }
                 startGame();
                 return true;
             }

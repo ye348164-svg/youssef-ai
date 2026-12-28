@@ -494,7 +494,10 @@ class BasicPlanner:
             # in ONE direct step (package=True). Splitting build and ZIP
             # into two approval stops was the live failure: the user saw a
             # raw JSON preview with package_zip=false and nothing was made.
-            kind = ("company-app" if any(w in lowered for w in ("شركة", "شركه", "company", "مشروع كبير", "كود كبير"))
+            kind = ("word-game" if any(w in lowered for w in (
+                        "أتوبيس كومبل", "اتوبيس كومبل", "لعبة كلمات", "لعبه كلمات",
+                        "word game", "خانات وحرف"))
+                    else "company-app" if any(w in lowered for w in ("شركة", "شركه", "company", "مشروع كبير", "كود كبير"))
                     else "android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android")) and any(w in lowered for w in ("لعبة", "لعبه", "game"))
                     else "android-app" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
                     else "python-app" if any(w in lowered for w in ("بايثون", "python"))
@@ -509,7 +512,7 @@ class BasicPlanner:
                 name = match.group(1) if match else None
             if not name:
                 import time as _time
-                kind_name = "game" if kind in ("game", "android-game") else "app"
+                kind_name = "game" if kind in ("game", "word-game", "android-game") else "app"
                 name = f"xai-{kind_name}-{int(_time.time() * 1000) % 100000000}"
             spec = self._after_colon(text) or text
             steps.append(PlanStep(
