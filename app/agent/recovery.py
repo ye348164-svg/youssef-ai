@@ -33,6 +33,18 @@ def reconcile() -> dict:
                 "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('running','awaiting_approval')",
                 (step["task_id"],),
             )
+        # A tool job left 'running' by a crash: its approval may already
+        # be spent and the effect unknown, so it fails closed instead of
+        # staying 'running' forever (or being retried blindly).
+        jobs = c.execute(
+            "SELECT id FROM tool_jobs WHERE status='running'").fetchall()
+        for job in jobs:
+            c.execute(
+                "UPDATE tool_jobs SET status='failed', ok=0, "
+                "error='the process stopped while this job was running; "
+                "whether it took effect is unknown', "
+                "finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status='running'", (job["id"],))
         executions = c.execute("SELECT approval_id FROM executions WHERE status='started'").fetchall()
         for execution in executions:
             c.execute(
@@ -48,7 +60,8 @@ def reconcile() -> dict:
             outcome="unresolved",
             detail=f"{len(steps)} step(s) were still running when the process stopped",
         )
-    return {"steps": len(steps), "executions": len(executions)}
+    return {"steps": len(steps), "executions": len(executions),
+            "jobs": len(jobs)}
 
 
 def requeue_orphans() -> int:

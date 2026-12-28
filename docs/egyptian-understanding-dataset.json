@@ -1,0 +1,1122 @@
+{
+  "cases": [
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "عايز أعمل لعبة حلوة أوي",
+          "من غير شرح طويل"
+        ],
+        "constraints_contains": [
+          "من غير شرح طويل"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "constraint"
+        ]
+      },
+      "id": "slang-01",
+      "input": "عايز أعمل لعبة حلوة أوي بس من غير شرح طويل"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "ادخل في الخلاصة على طول",
+          "قولي"
+        ],
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "id": "slang-02",
+      "input": "بص، هات من الآخر وقولي الخلاصة"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "مش فاهم الدرس ده خالص",
+          "فهمني خطوة خطوة"
+        ],
+        "references_contains": [
+          "ده"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "reference"
+        ]
+      },
+      "id": "slang-03",
+      "input": "أنا مش فاهم الدرس ده خالص، فهمني واحدة واحدة"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "طب كمّل وبعدين"
+        ],
+        "intent": "continuation",
+        "references_contains": [
+          "وبعدين"
+        ],
+        "signals": [
+          "reference",
+          "long_context"
+        ]
+      },
+      "history": [
+        {
+          "content": "اعمل لعبة نجوم فيها 3 مراحل",
+          "role": "user"
+        },
+        {
+          "content": "تمام، عملت لعبة النجوم بتلات مراحل",
+          "role": "assistant"
+        }
+      ],
+      "id": "slang-04",
+      "input": "طب كمل وبعدين"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "معلش نسيت الكلام"
+        ],
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "id": "slang-05",
+      "input": "معلش وقع مني الكلام، قوله تاني"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "الدنيا ملخبطة",
+          "على طول"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "constraint"
+        ]
+      },
+      "id": "slang-06",
+      "input": "الدنيا بايظة والموبايل بيهنج على طول"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "عايز أروح المدرسة بكره بدري أوي"
+        ],
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "id": "slang-07",
+      "input": "عاوز أروح المدرسة بكره بدري أوي"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "مش فاهم أو مش مقتنع الموضوع ده",
+          "اشرحه"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "reference",
+          "ambiguous"
+        ]
+      },
+      "id": "slang-08",
+      "input": "مش جاي معايا الموضوع ده، اشرحه ببساطة"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "انتبه",
+          "متغيرش الاسم خالص"
+        ],
+        "constraints_contains": [
+          "متغيرش"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "constraint"
+        ]
+      },
+      "id": "slang-09",
+      "input": "خد بالك، متغيرش الاسم خالص"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "يلا بينا نخلص الشغل ده بسرعة"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "reference"
+        ]
+      },
+      "id": "slang-10",
+      "input": "يلا بينا نخلص الشغل ده في السريع"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "مش قادر أركز",
+          "لخّصلي اللي فات"
+        ],
+        "references_contains": [
+          "اللي فات"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "reference"
+        ]
+      },
+      "id": "slang-11",
+      "input": "أنا دماغي فصلت، لخصلي اللي فات"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "شكرًا على شغلك",
+          "الشغل ده حلو أوي"
+        ],
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "id": "slang-12",
+      "input": "تسلم ايدك، الشغل ده حلو أوي"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "عايز حاجة سريعة بسيطة للعشا"
+        ],
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "id": "slang-13",
+      "input": "عايز حاجة على الماشي للعشا"
+    },
+    {
+      "category": "slang",
+      "expect": {
+        "canonical_contains": [
+          "غيرت رأيي",
+          "لوني المفضل أزرق مش أخضر"
+        ],
+        "intent": "correction",
+        "signals": [
+          "egyptian_slang",
+          "correction",
+          "negation"
+        ]
+      },
+      "id": "slang-14",
+      "input": "لأ غيرت رأيي، لوني المفضل أزرق مش أخضر"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "إنت مين ومين اللي عملك"
+        ],
+        "fast_contains": "أنا X AI",
+        "fast_tool": "identity",
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-01",
+      "input": "enta meen w meen elly 3amalak?"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "أنا ساكن في حدايق حلوان وبحب اللون الأخضر"
+        ],
+        "signals": [
+          "franco_arabic",
+          "egyptian_slang"
+        ]
+      },
+      "id": "franco-02",
+      "input": "ana saken fe Hadayek Helwan w ba7eb el lon el akhdar"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "احسب 12 في 3"
+        ],
+        "fast_contains": "36",
+        "fast_tool": "calculator",
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-03",
+      "input": "e7seb 12 fe 3"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "تقدر تعمل إيه"
+        ],
+        "fast_contains": "أتكلم مصري",
+        "fast_tool": "capabilities",
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-04",
+      "input": "te2dar te3mel eh?"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "الساعة كام دلوقتي"
+        ],
+        "fast_contains": "بتوقيت القاهرة",
+        "fast_tool": "utility",
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-05",
+      "input": "elsa3a kam delwa2ty?"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "صباح الخير",
+          "إزيك النهارده"
+        ],
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-06",
+      "input": "saba7 el kheir, ezayak enharda?"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "عايز أعمل لعبة حلوة أوي بس من غير شرح طويل"
+        ],
+        "signals": [
+          "franco_arabic",
+          "constraint"
+        ]
+      },
+      "id": "franco-07",
+      "input": "3ayez a3mel game 7elwa awi bas men gheer shar7 taweel"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "مش فاهم الدرس ده خالص",
+          "فهمني واحدة واحدة"
+        ],
+        "signals": [
+          "franco_arabic",
+          "reference"
+        ]
+      },
+      "id": "franco-08",
+      "input": "mesh fahem el dars da khales, fahmny wa7da wa7da"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "أنا مش عارف أعمل إيه دلوقتي"
+        ],
+        "signals": [
+          "franco_arabic",
+          "negation"
+        ]
+      },
+      "id": "franco-09",
+      "input": "ana mesh 3aref a3mel eh delwa2ty"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "اعمل التطبيق ومتغيرش الاسم"
+        ],
+        "constraints_contains": [
+          "متغيرش"
+        ],
+        "signals": [
+          "franco_arabic",
+          "technical",
+          "constraint"
+        ]
+      },
+      "id": "franco-10",
+      "input": "e3mel el app w matghayarsh el esm"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "اشرحلي الموضوع بالتفصيل ومتستعجلش"
+        ],
+        "signals": [
+          "franco_arabic",
+          "constraint"
+        ]
+      },
+      "id": "franco-11",
+      "input": "eshra7ly el mawdoo3 beltafsil w matesta3gelsh"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "أنا عمري 15 سنة وهدفي أتعلم برمجة"
+        ],
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-12",
+      "input": "ana 3omry 15 sana w hadafy at3alem barmaga"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "بكره عندي امتحان رياضيات ولازم أذاكر"
+        ],
+        "signals": [
+          "franco_arabic",
+          "constraint"
+        ]
+      },
+      "id": "franco-13",
+      "input": "bokra 3andy emte7an riyadeyat w lazem azaker"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "حوّل 2 كيلو ل جرام"
+        ],
+        "fast_contains": "2000",
+        "fast_tool": "utility",
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-14",
+      "input": "7awel 2 kilo le gram"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "احسب خمسة في ستة واحسب 10 ناقص 4"
+        ],
+        "fast_contains": "30",
+        "fast_tool": "calculator",
+        "signals": [
+          "franco_arabic"
+        ]
+      },
+      "id": "franco-15",
+      "input": "e7seb khamsa fe setta w e7seb 10 na2es 4"
+    },
+    {
+      "category": "franco",
+      "expect": {
+        "canonical_contains": [
+          "أنا بحب الشاي بالنعناع ومبحبش القهوة"
+        ],
+        "signals": [
+          "franco_arabic",
+          "egyptian_slang"
+        ]
+      },
+      "id": "franco-16",
+      "input": "ana ba7eb el shay bel ne3na3 w maba7ebsh el 2ahwa"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "عايز اعمل لعبة حلوة أوي"
+        ],
+        "signals": [
+          "spelling_variant",
+          "egyptian_slang"
+        ]
+      },
+      "id": "spelling-01",
+      "input": "عايذ اعمل لعبه حلوه اوي"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "أنا ساكن في حدايق حلوان وبحب اللون الأخضر"
+        ],
+        "signals": [
+          "spelling_variant"
+        ]
+      },
+      "id": "spelling-02",
+      "input": "انا ساكن فى حدايق حلوان وبحب اللون الاخضر"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "إزيك عامل إيه أخبارك إيه النهارده"
+        ],
+        "intent": "question",
+        "signals": [
+          "spelling_variant",
+          "egyptian_slang"
+        ]
+      },
+      "id": "spelling-03",
+      "input": "ازيك عامل ايه اخبارك ايه النهارده؟"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "شكرًا ليك إن شاء الله هخلص بكره"
+        ],
+        "signals": [
+          "spelling_variant"
+        ]
+      },
+      "id": "spelling-04",
+      "input": "شكرن ليك انشاء الله هخلص بكرا"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "المدرسة بعيدة والمشكلة إن الطريق زحمة"
+        ],
+        "signals": [
+          "spelling_variant"
+        ]
+      },
+      "id": "spelling-05",
+      "input": "المدرسه بعيده والمشكله ان الطريق زحمه"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "عايز اعمل برنامج يذاكر معايا"
+        ],
+        "signals": [
+          "spelling_variant"
+        ]
+      },
+      "id": "spelling-06",
+      "input": "عايزاعمل برنامج يزاكر معايا"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "أنا مش عارف إزاي اعمل كده"
+        ],
+        "signals": [
+          "spelling_variant",
+          "negation"
+        ]
+      },
+      "id": "spelling-07",
+      "input": "انا مشعارف ازاي اعمل كدا"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "الحمد لله خلصت المذاكرة ودلوقتي هرتاح"
+        ],
+        "signals": [
+          "spelling_variant"
+        ]
+      },
+      "id": "spelling-08",
+      "input": "الحمدلله خلصت المزاكره ودلوقتى هرتاح"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "عايز اشرح الدرس",
+          "بكره الصبح"
+        ],
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "id": "spelling-09",
+      "input": "عاوز اشرح الدرس لصحبي بكرا الصبح"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "الصورة دي حلوة أوي والنسخة الجديدة أحسن"
+        ],
+        "signals": [
+          "spelling_variant",
+          "reference"
+        ]
+      },
+      "id": "spelling-10",
+      "input": "الصوره دي حلوه اوووي والنسخه الجديده احسن"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "بس أنا عايز الإجابة بسرعة من غير تفاصيل كتير"
+        ],
+        "signals": [
+          "spelling_variant",
+          "constraint"
+        ]
+      },
+      "id": "spelling-11",
+      "input": "لاكن انا عايز الاجابه بسرعه من غير تفاصيل كتير"
+    },
+    {
+      "category": "spelling",
+      "expect": {
+        "canonical_contains": [
+          "امبارح روحت الجامعة وقابلت صحبي هناك"
+        ],
+        "signals": [
+          "spelling_variant"
+        ]
+      },
+      "id": "spelling-12",
+      "input": "امبارح روحت الجامعه وقابلت صحبي هناك"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "الـ backend والـ API",
+          "من غير ما تغير اسم الدالة"
+        ],
+        "protected": [
+          "`get_user_name`"
+        ],
+        "signals": [
+          "technical",
+          "protected_span",
+          "constraint"
+        ]
+      },
+      "id": "technical-01",
+      "input": "اشرح لي الـ backend والـ API من غير ما تغير اسم الدالة `get_user_name`"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "deploy",
+          "Railway",
+          "error 500",
+          "token"
+        ],
+        "signals": [
+          "technical",
+          "constraint",
+          "reference"
+        ]
+      },
+      "id": "technical-02",
+      "input": "الـ deploy وقع على Railway وطلع error 500، صلحه من غير ما تغير الـ token"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "تطبيق Android",
+          "Kotlin",
+          "SDK35"
+        ],
+        "protected": [
+          "SDK35"
+        ],
+        "signals": [
+          "technical",
+          "protected_span"
+        ]
+      },
+      "id": "technical-03",
+      "input": "عايز أعمل ابلكيشن اندرويد بـ Kotlin ويشتغل على SDK35"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "شوف الرابط ده",
+          "https://example.com/path?a=1"
+        ],
+        "protected": [
+          "https://example.com/path?a=1"
+        ],
+        "signals": [
+          "technical",
+          "protected_span"
+        ]
+      },
+      "id": "technical-04",
+      "input": "شوف اللينك ده https://example.com/path?a=1 وقولي بيقول إيه"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "crash (بيقع)",
+          "```print(\"hi\")```"
+        ],
+        "protected": [
+          "```print(\"hi\")```"
+        ],
+        "signals": [
+          "technical",
+          "protected_span"
+        ]
+      },
+      "id": "technical-05",
+      "input": "الكود ده بيطلع كراش: ```print(\"hi\")``` اشرح السبب"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "user_name",
+          "app.py",
+          "متغيرش الـ API"
+        ],
+        "protected": [
+          "user_name",
+          "app.py"
+        ],
+        "signals": [
+          "technical",
+          "protected_span",
+          "constraint"
+        ]
+      },
+      "id": "technical-06",
+      "input": "غير اسم المتغير user_name في ملف app.py بس متغيرش الـ API"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "اعمل التطبيق بالـ API ومتغيرش `user_name`"
+        ],
+        "protected": [
+          "`user_name`"
+        ],
+        "signals": [
+          "franco_arabic",
+          "technical",
+          "protected_span"
+        ]
+      },
+      "id": "technical-07",
+      "input": "e3mel el app bel API w matghayarsh `user_name`"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "database",
+          "query",
+          "index"
+        ],
+        "signals": [
+          "technical"
+        ]
+      },
+      "id": "technical-08",
+      "input": "الـ database بطيئة والـ query بتاخد وقت، راجع الـ index"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "test@example.com",
+          "متغيرش العنوان"
+        ],
+        "protected": [
+          "test@example.com"
+        ],
+        "signals": [
+          "protected_span",
+          "constraint"
+        ]
+      },
+      "id": "technical-09",
+      "input": "ابعت الإيميل على test@example.com ومتغيرش العنوان"
+    },
+    {
+      "category": "technical",
+      "expect": {
+        "canonical_contains": [
+          "اعمل لعبة stars4-abc ومتغيرش الاسم «Stars Quest»"
+        ],
+        "protected": [
+          "stars4-abc",
+          "«Stars Quest»"
+        ],
+        "signals": [
+          "protected_span",
+          "constraint"
+        ]
+      },
+      "id": "technical-10",
+      "input": "اعمل لعبة stars4-abc ومتغيرش الاسم «Stars Quest»"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "طب كمّل ده بنفس الطريقة"
+        ],
+        "references_contains": [
+          "ده",
+          "بنفس الطريقة"
+        ],
+        "signals": [
+          "reference",
+          "long_context"
+        ]
+      },
+      "history": [
+        {
+          "content": "اعمل لعبة نجوم فيها 3 مراحل",
+          "role": "user"
+        },
+        {
+          "content": "تمام، عملت لعبة النجوم بتلات مراحل",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-01",
+      "input": "طب كمل ده بنفس الطريقة وزود مرحلة"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "فاكر اسمي إيه ولوني المفضل إيه"
+        ],
+        "intent": "question",
+        "signals": [
+          "egyptian_slang"
+        ]
+      },
+      "history": [
+        {
+          "content": "اسمي يوسف ولوني المفضل أخضر",
+          "role": "user"
+        },
+        {
+          "content": "تمام يا يوسف",
+          "role": "assistant"
+        },
+        {
+          "content": "لأ غيرت رأيي، لوني المفضل أزرق",
+          "role": "user"
+        },
+        {
+          "content": "ماشي، بقى أزرق",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-02",
+      "input": "فاكر اسمي إيه ولوني المفضل إيه؟"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "تلخص الخطة في 3 نقط بس",
+          "«Stars Quest»",
+          "متزودش مراحل جديدة"
+        ],
+        "constraints_contains": [
+          "بس",
+          "من غير",
+          "متزودش"
+        ],
+        "protected": [
+          "«Stars Quest»"
+        ],
+        "signals": [
+          "long_message",
+          "protected_span",
+          "constraint"
+        ]
+      },
+      "id": "long-03",
+      "input": "أنا بشتغل على مشروع لعبة من فترة طويلة وكل مرة بنغير حاجة صغيرة في الشكل أو في المراحل وبعدين نرجع نراجع اللي عملناه من الأول عشان نتأكد إن مفيش حاجة باظت، واتكلمنا قبل كده عن الألوان وعن الصوت وعن طريقة اللعب وعن أسماء المراحل وعن سرعة الحركة وعن شكل الزرار اللي بيبدأ اللعبة، وكل ده كان كلام كتير ومحتاج يتلخص من غير ما نضيع أهم حاجة اتفقنا عليها ومن غير ما نبدأ من الصفر تاني. في الآخر عايزك تلخص الخطة في 3 نقط بس من غير ما تغير اسم اللعبة «Stars Quest» ومتزودش مراحل جديدة."
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "طب وبعدين نعمل إيه في اللي فات"
+        ],
+        "references_contains": [
+          "اللي فات"
+        ],
+        "signals": [
+          "reference",
+          "long_context"
+        ]
+      },
+      "history": [
+        {
+          "content": "عايز أعمل تطبيق مذاكرة",
+          "role": "user"
+        },
+        {
+          "content": "تمام، نبدأ بالشاشة الرئيسية",
+          "role": "assistant"
+        },
+        {
+          "content": "خلي اللون أخضر",
+          "role": "user"
+        },
+        {
+          "content": "ماشي، بقى أخضر",
+          "role": "assistant"
+        },
+        {
+          "content": "وزود زرار للمراجعة",
+          "role": "user"
+        },
+        {
+          "content": "اتعمل زرار المراجعة",
+          "role": "assistant"
+        },
+        {
+          "content": "وخلي الخط كبير شوية",
+          "role": "user"
+        },
+        {
+          "content": "كبرت الخط",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-04",
+      "input": "طب وبعدين نعمل إيه في اللي فات؟"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "غيرت رأيي",
+          "لوني المفضل أزرق",
+          "افتكر ده على طول"
+        ],
+        "intent": "correction",
+        "signals": [
+          "correction",
+          "reference"
+        ]
+      },
+      "history": [
+        {
+          "content": "لوني المفضل أخضر",
+          "role": "user"
+        },
+        {
+          "content": "تمام، أخضر",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-05",
+      "input": "لأ غيرت رأيي، لوني المفضل أزرق، وافتكر ده على طول"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "امسحه دلوقتي"
+        ],
+        "needs_clarification": true,
+        "signals": [
+          "reference",
+          "ambiguous"
+        ]
+      },
+      "id": "long-06",
+      "input": "امسحه دلوقتي"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "امسحه بس متغيرش الباقي"
+        ],
+        "needs_clarification": false,
+        "signals": [
+          "reference",
+          "long_context",
+          "constraint"
+        ]
+      },
+      "history": [
+        {
+          "content": "اعمل ملف اسمه notes.txt فيه الخطة",
+          "role": "user"
+        },
+        {
+          "content": "تمام، عملت notes.txt",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-07",
+      "input": "امسحه بس متغيرش الباقي"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "صلّحه بنفس الطريقة",
+          "`get_user_name`",
+          "الـ API",
+          "خطوة خطوة"
+        ],
+        "protected": [
+          "`get_user_name`"
+        ],
+        "signals": [
+          "reference",
+          "technical",
+          "protected_span",
+          "constraint"
+        ]
+      },
+      "history": [
+        {
+          "content": "الـ API بيقع لما أنادي get_user_name",
+          "role": "user"
+        },
+        {
+          "content": "شفت المشكلة في الـ backend",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-08",
+      "input": "طب صلحه بنفس الطريقة ومتغيرش `get_user_name` ولا الـ API، واشرح اللي عملته خطوة خطوة"
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "اشرح الدرس",
+          "لخّصه في سطرين",
+          "مثال واحد بس",
+          "متزودش شرح طويل",
+          "«الكسور»"
+        ],
+        "constraints_contains": [
+          "بس",
+          "متزودش"
+        ],
+        "protected": [
+          "«الكسور»"
+        ],
+        "signals": [
+          "egyptian_slang",
+          "constraint",
+          "protected_span"
+        ]
+      },
+      "id": "long-09",
+      "input": "عايز 3 حاجات: اشرح الدرس، ولخصه في سطرين، واعمل مثال واحد بس. متزودش شرح طويل ومتغيرش اسم الدرس «الكسور»."
+    },
+    {
+      "category": "long",
+      "expect": {
+        "canonical_contains": [
+          "طب كمّل ده بنفس الطريقة ومتغيرش الاسم"
+        ],
+        "references_contains": [
+          "ده",
+          "بنفس الطريقة"
+        ],
+        "signals": [
+          "franco_arabic",
+          "reference",
+          "long_context",
+          "constraint"
+        ]
+      },
+      "history": [
+        {
+          "content": "اعمل لعبة نجوم اسمها Stars Quest",
+          "role": "user"
+        },
+        {
+          "content": "تمام، عملت لعبة النجوم",
+          "role": "assistant"
+        }
+      ],
+      "id": "long-10",
+      "input": "tab kamel da benafs el taree2a w matghayarsh el esm"
+    }
+  ],
+  "description": "Deterministic evaluation cases for app.egyptian: Egyptian slang, Franco-Arabic, spelling variants, technical speech and long context. Each case states the meaning the layer must recover; protected spans must survive byte-for-byte and the original user turn is never rewritten.",
+  "name": "X AI Egyptian Arabic understanding dataset",
+  "schema": {
+    "category": "slang | franco | spelling | technical | long",
+    "expect.canonical_contains": "fragments the clear-Egyptian canonical form must contain",
+    "expect.constraints_contains": "optional constraints that must be surfaced",
+    "expect.fast_contains": "optional fragment the fast-path answer must contain",
+    "expect.fast_tool": "optional deterministic fast-path tool that must answer",
+    "expect.intent": "optional primary intent",
+    "expect.needs_clarification": "optional clarification flag",
+    "expect.protected": "spans that must appear verbatim in canonical and in protected",
+    "expect.references_contains": "optional context references that must be surfaced",
+    "expect.signals": "signals analyze() must report (subset match)",
+    "history": "optional earlier turns [{role, content}] for reference cases",
+    "id": "stable case id, prefixed by category",
+    "input": "the user message exactly as typed"
+  },
+  "version": 1
+}

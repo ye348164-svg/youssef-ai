@@ -296,8 +296,12 @@ class PairingAuthMiddleware(BaseHTTPMiddleware):
             # Phone poll/ack authenticate with the device token inside the
             # endpoint; without this the paired phone could never receive
             # commands in public mode.
-            open_public = ("/", "/api/health", "/static",
+            # Refresh is authenticated by the refresh token in its body:
+            # requiring a still-valid access token first would make an
+            # expired session unrefreshable. Privacy is a public notice.
+            open_public = ("/", "/api/health", "/static", "/api/privacy",
                            "/api/users/register", "/api/users/login", "/api/users/guest",
+                           "/api/supabase/auth/refresh",
                            "/api/phone/pair", "/api/phone/poll", "/api/phone/ack")
             if any(path == p or path.startswith(p + "/") for p in open_public):
                 return await call_next(request)

@@ -22,7 +22,7 @@ def test_android_visible_identity_is_x_ai_with_small_ye_owner_mark():
     assert 'android:label="X AI تحكم بإذنك"' in manifest
     assert 'text("X AI", 48' in main
     assert "YE علامة صاحب المشروع" in main
-    assert "X AI 7.3 · YE" in main
+    assert "X AI 7.4 · YE" in main
     assert "اسأل X AI…" in main
     assert "X AI لايف" in main
     # No old visible name left in the app sources (the TTS cleanup that
@@ -57,7 +57,8 @@ def test_wake_word_new_phrase_and_legacy_phrase_both_work():
     assert '{"x", "ai"}' in wake
     assert '{"يوسف", "ايه", "اي"}' in wake  # legacy, kept on purpose
     assert 'CHANNEL = "youssef-wake-word"' in wake  # channel id unchanged
-    assert '"X AI سامعك"' in wake
+    assert '"X AI: المايك شغال لكلمة التنبيه"' in wake
+    assert '"إيقاف كلمة التنبيه"' in wake
 
 
 def test_android_clean_design_system():

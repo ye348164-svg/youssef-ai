@@ -48,6 +48,9 @@ LIMITS = {
     # capped per client so probing the dashboard cannot flood the
     # hash-chained log (the 403 is never capped, only the record).
     "admin_refused_audit": ("RATE_LIMIT_ADMIN_REFUSED_AUDIT", 120, 3600),
+    # Supabase refresh is open in public mode (refresh token is the
+    # credential); bound it per client like the other auth endpoints.
+    "supabase_refresh": ("RATE_LIMIT_SUPABASE_REFRESH", 60, 3600),
 }
 
 

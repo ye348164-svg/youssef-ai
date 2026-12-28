@@ -341,12 +341,31 @@ public class MainActivity extends Activity {
     @Override public void onConfigurationChanged(
             android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // fontScale/density are in configChanges, so Android does
+        // not recreate us: every programmatic dp/sp view would keep
+        // the old size until the next navigation. Rebuild the
+        // current screen (draft saved first) so a system font-size
+        // or display-size change applies immediately.
+        boolean metricsChanged = newConfig.fontScale != lastFontScale
+                || (newConfig.densityDpi != 0
+                        && newConfig.densityDpi != lastDensityDpi);
+        lastFontScale = newConfig.fontScale;
+        if (newConfig.densityDpi != 0) {
+            lastDensityDpi = newConfig.densityDpi;
+        }
+        boolean paletteChanged = false;
         if ("system".equals(themeMode)) {
             boolean light = systemLightTheme();
             if (light != lightTheme) {
                 applyThemePalette(light);
-                reshowCurrentScreen();
+                paletteChanged = true;
             }
+        }
+        if (metricsChanged || paletteChanged) {
+            if (chatInput != null) {
+                Store.saveDraft(this, chatInput.getText().toString());
+            }
+            reshowCurrentScreen();
         }
     }
 
@@ -387,6 +406,23 @@ public class MainActivity extends Activity {
     // into whatever screen the user has since opened.
     private int screenGeneration;
     private boolean reducedMotion;
+    // Last seen font scale / density: configChanges keeps the
+    // activity alive for these, so onConfigurationChanged must
+    // rebuild the programmatic views itself (see below).
+    private float lastFontScale = 1f;
+    private int lastDensityDpi;
+    // The in-flight user turn, so leaving and returning to chat
+    // mid-reply (or a theme/font rebuild) re-shows it instead of
+    // a reply floating with no question above it.
+    private String pendingUserText = "";
+    // TalkBack announcement de-dup keys (digits stripped): the
+    // per-second thinking/recording ticker must not be read aloud
+    // every second.
+    private String lastTypingAnnounce = "";
+    private String lastVoiceAnnounce = "";
+    private String lastVoiceState = "";
+    private String typingBlinkPhase = "";
+    private Runnable conversationSearchTask;
     private boolean sessionChecked;
     private boolean authBusy;
     private String lastFailedMessage = "";
@@ -514,6 +550,8 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         loadTheme();
+        lastFontScale = getResources().getConfiguration().fontScale;
+        lastDensityDpi = getResources().getConfiguration().densityDpi;
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         // Edge-to-edge (required look on Android 15 / target 35, and the
         // same insets handling keeps target 34 correct): transparent bars,
@@ -615,8 +653,12 @@ public class MainActivity extends Activity {
     private void enterScreen(String screen) {
         screenGeneration++;
         if (!"agent".equals(screen)) stopAgentAutoRefresh();
-        if (!navigatingBack && !screen.equals(currentScreen)
-                && !"welcome".equals(screen)) {
+        if ("chat".equals(screen) || "welcome".equals(screen)) {
+            // Roots: Back from chat leaves the app, so a history of
+            // drawer/settings/chat loops must not pile up and then
+            // resurface one stale screen at a time.
+            backStack.clear();
+        } else if (!navigatingBack && !screen.equals(currentScreen)) {
             backStack.add(currentScreen);
             if (backStack.size() > 20) backStack.remove(0);
         }
@@ -728,15 +770,15 @@ public class MainActivity extends Activity {
         String text;
         int color;
         if (!isOnline()) {
-            text = "● من غير نت · X AI 7.3"
+            text = "● من غير نت · X AI 7.4"
                     + (pending > 0 ? " · " + pending + " في الانتظار" : "");
             color = AMBER;
         } else if (isMeteredOrWeak()) {
-            text = "● نت ضعيف/محدود · X AI 7.3"
+            text = "● نت ضعيف/محدود · X AI 7.4"
                     + (pending > 0 ? " · بنبعت المحفوظ…" : "");
             color = AMBER;
         } else {
-            text = "● متصل · X AI 7.3";
+            text = "● متصل · X AI 7.4";
             color = GREEN;
         }
         if (lastModelLabel.isEmpty()) {
@@ -917,6 +959,7 @@ public class MainActivity extends Activity {
                 / getResources().getDisplayMetrics().density < 640
                 ? 104 : 144;
         FrameLayout heroIcon = new FrameLayout(this);
+        decorative(heroIcon);
         View glow = new View(this);
         glow.setBackground(gradient(new int[]{GREEN_SOFT, BG2, BG},
                 GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
@@ -942,11 +985,12 @@ public class MainActivity extends Activity {
         pulseView(heroIcon, 1.04f, 1800);
 
         TextView wordmark = text("X AI", 48, WHITE, true);
+        heading(wordmark);
         wordmark.setGravity(Gravity.CENTER);
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 7.3 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 7.4 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -963,7 +1007,12 @@ public class MainActivity extends Activity {
         features.addView(pill("🎙 لايف مصري", WHITE, CARD));
         features.addView(spacer(dp(8)));
         features.addView(pill("🎮 إنشاء", WHITE, CARD));
-        root.addView(features, match());
+        // Pills must scroll, not clip, on narrow screens / big fonts.
+        android.widget.HorizontalScrollView featuresScroll =
+                new android.widget.HorizontalScrollView(this);
+        featuresScroll.setHorizontalScrollBarEnabled(false);
+        featuresScroll.addView(features);
+        root.addView(featuresScroll, match());
 
         if (server().isEmpty()) {
             root.addView(endpointCard(true), match());
@@ -985,6 +1034,9 @@ public class MainActivity extends Activity {
         quick.addView(start, match());
         TextView error = text("", 14, DANGER, false);
         error.setGravity(Gravity.CENTER);
+        // Validation/auth errors must reach TalkBack, not just eyes.
+        error.setAccessibilityLiveRegion(
+                View.ACCESSIBILITY_LIVE_REGION_POLITE);
         quick.addView(error, match());
         root.addView(quick, match());
 
@@ -1163,7 +1215,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         row.addView(spacer(dp(8)));
         Button eye = roundButton("👁", WHITE, CARD2, 17);
-        eye.setContentDescription("إظهار أو إخفاء كلمة السر");
+        eye.setContentDescription("إظهار كلمة السر");
         eye.setOnClickListener(v -> {
             boolean hidden = (field.getInputType()
                     & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0
@@ -1176,6 +1228,9 @@ public class MainActivity extends Activity {
                             : InputType.TYPE_TEXT_VARIATION_PASSWORD));
             field.setSelection(field.getText().length());
             eye.setText(hidden ? "🙈" : "👁");
+            eye.setSelected(hidden);
+            eye.setContentDescription(hidden
+                    ? "إخفاء كلمة السر" : "إظهار كلمة السر");
         });
         row.addView(eye, new LinearLayout.LayoutParams(dp(48), dp(48)));
         return row;
@@ -1309,6 +1364,7 @@ public class MainActivity extends Activity {
         LinearLayout header = row(Gravity.CENTER_VERTICAL);
         header.setPadding(sidePadding(14), dp(10), sidePadding(14), dp(8));
         FrameLayout avatar = new FrameLayout(this);
+        decorative(avatar);
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
         avatar.addView(icon, new FrameLayout.LayoutParams(dp(42), dp(42)));
@@ -1323,11 +1379,15 @@ public class MainActivity extends Activity {
         LinearLayout titleBox = column();
         titleBox.setPadding(dp(10), 0, dp(10), 0);
         TextView title = text("X AI", 20, WHITE, true);
+        heading(title);
         title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        chatSubtitle = text("● متصل · X AI 7.3", 12, GREEN, true);
+        chatSubtitle = text("● متصل · X AI 7.4", 12, GREEN, true);
         chatSubtitle.setSingleLine(true);
+        chatSubtitle.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
         chatSubtitle.setPadding(0, 0, 0, 0);
         chatSubtitle.setAccessibilityLiveRegion(
                 View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -1340,6 +1400,7 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(dp(48), dp(48)));
         Button newChat = iconButton("＋", "محادثة جديدة");
         newChat.setOnClickListener(v -> {
+            if (!canSwitchConversation()) return;
             Store.setConversationId(this, 0);
             showChat();
         });
@@ -1389,8 +1450,16 @@ public class MainActivity extends Activity {
 
         typing = pill("", MUTED, SURFACE);
         typing.setVisibility(View.GONE);
+        // Long status text wraps instead of clipping at big font
+        // sizes; announcements are de-duped in setTyping (the
+        // per-second ticker is not read aloud every second).
+        typing.setSingleLine(false);
+        typing.setMaxLines(3);
+        typing.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        typing.setMinHeight(dp(48));
+        typing.setFocusable(true);
         typing.setAccessibilityLiveRegion(
-                View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                View.ACCESSIBILITY_LIVE_REGION_NONE);
         typing.setOnClickListener(v -> {
             // Tapping the pending/offline status retries right now.
             if (OfflineCache.pendingCount(this) > 0) {
@@ -1487,6 +1556,24 @@ public class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable t) {}
         });
+        chatInput.setOnKeyListener((v, keyCode, event) -> {
+            // Hardware keyboard: Ctrl/Cmd+Enter sends, plain Enter
+            // still inserts a newline in the multiline composer.
+            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                    && keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                    && (event.isCtrlPressed() || event.isMetaPressed())) {
+                if (!sending) sendMessage();
+                return true;
+            }
+            return false;
+        });
+        chatInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND && !sending) {
+                sendMessage();
+                return true;
+            }
+            return false;
+        });
         bar.addView(send, new LinearLayout.LayoutParams(dp(52), dp(52)));
         refreshComposerAction();
         root.addView(bar);
@@ -1506,8 +1593,13 @@ public class MainActivity extends Activity {
                     + "اسألني أي حاجة، أو اختار بداية سريعة:", false);
             addSuggestionChips();
         }
+        if (sending && !pendingUserText.isEmpty()) {
+            // Returned/rebuilt mid-reply: the question is not in the
+            // cached history yet, so put it back above the reply.
+            addBubble(pendingUserText, true);
+        }
         int pendingCount = OfflineCache.pendingCount(this);
-        if (pendingCount > 0) {
+        if (pendingCount > 0 && !sending) {
             setTyping("⏳ عندك " + pendingCount
                     + " رسالة محفوظة، هتتبعت لما النت يرجع. دوس هنا للمحاولة دلوقتي.");
         }
@@ -1525,6 +1617,7 @@ public class MainActivity extends Activity {
             composerSend.setText(glyph);
             composerSend.setContentDescription(sending ? "وقف الرد"
                     : hasContent ? "ابعت" : "محادثة لايف");
+            if (reducedMotion) return;
             composerSend.animate().scaleX(1.14f).scaleY(1.14f)
                     .setDuration(110)
                     .withEndAction(() -> composerSend.animate()
@@ -1579,7 +1672,7 @@ public class MainActivity extends Activity {
     private Button toolChip(String label, Runnable action) {
         Button chip = secondaryButton(label);
         chip.setTextSize(13);
-        chip.setMinHeight(dp(44));
+        chip.setMinHeight(dp(48));
         chip.setPadding(dp(14), dp(8), dp(14), dp(8));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1628,6 +1721,7 @@ public class MainActivity extends Activity {
         if (!sending) return;
         chatGeneration++;
         sending = false;
+        pendingUserText = "";
         Api.StreamHandle handle = activeStream;
         activeStream = null;
         if (handle != null) handle.cancel();
@@ -1635,6 +1729,15 @@ public class MainActivity extends Activity {
         refreshComposerAction();
         updateConnectionSubtitle();
         toast("وقفنا الرد. اللي وصل لحد دلوقتي محفوظ قدامك.");
+    }
+
+    /** Switching/new conversation mid-reply would paint the reply
+     *  into the wrong conversation and steal its id back. Block the
+     *  switch honestly; stopping the reply is one tap away. */
+    private boolean canSwitchConversation() {
+        if (!sending) return true;
+        toast("استنى الرد الحالي يخلص أو وقّفه الأول، وبعدين بدّل المحادثة.");
+        return false;
     }
 
     /** Side drawer: images/library/customize/projects/control/explore,
@@ -1647,6 +1750,7 @@ public class MainActivity extends Activity {
         root.setPadding(sidePadding(18), dp(20), sidePadding(18), dp(18));
         LinearLayout head = row(Gravity.CENTER_VERTICAL);
         TextView title = text("X AI", 26, WHITE, true);
+        heading(title);
         head.addView(title, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         Button close = iconButton("✕", "اقفل القائمة");
@@ -1655,6 +1759,7 @@ public class MainActivity extends Activity {
         root.addView(head, match());
         Button fresh = primaryButton("＋  محادثة جديدة");
         fresh.setOnClickListener(v -> {
+            if (!canSwitchConversation()) return;
             Store.setConversationId(this, 0);
             showChat();
         });
@@ -1676,6 +1781,7 @@ public class MainActivity extends Activity {
                 else if ("تخصيص".equals(item[1])
                         || "تحكم".equals(item[1])) showSettings();
                 else {
+                    if (!canSwitchConversation()) return;
                     Store.setConversationId(this, 0);
                     showChat();
                     sendChatMessage(item[2], false);
@@ -1736,6 +1842,7 @@ public class MainActivity extends Activity {
                 Button conv = secondaryButton("💬  " + convTitle);
                 conv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 conv.setOnClickListener(v -> {
+                    if (!canSwitchConversation()) return;
                     Store.setConversationId(this, cid);
                     showChat();
                 });
@@ -1750,11 +1857,14 @@ public class MainActivity extends Activity {
         scroll.setBackgroundColor(BG);
         scroll.addView(root);
         setContentView(scroll);
-        // Drawer slides in from the start edge, then rows stagger.
-        root.setTranslationX(dp(56));
-        root.setAlpha(0f);
-        root.animate().translationX(0f).alpha(1f).setDuration(300)
-                .setInterpolator(new DecelerateInterpolator()).start();
+        // Drawer slides in from the start edge, then rows stagger
+        // (never for reduced-motion / battery-saver users).
+        if (!reducedMotion) {
+            root.setTranslationX(dp(56));
+            root.setAlpha(0f);
+            root.animate().translationX(0f).alpha(1f).setDuration(300)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        }
         stagger(root);
     }
 
@@ -1836,6 +1946,7 @@ public class MainActivity extends Activity {
         LinearLayout actions = row(Gravity.CENTER);
         Button fresh = primaryButton("＋ محادثة جديدة");
         fresh.setOnClickListener(v -> {
+            if (!canSwitchConversation()) return;
             Store.setConversationId(this, 0);
             showChat();
         });
@@ -1871,9 +1982,19 @@ public class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence t, int a,
                     int b, int c) {
                 conversationQuery = t.toString().trim();
-                if (latest[0] != null) {
-                    renderConversationRows(list, latest[0], fromCache[0]);
+                // Debounce: rebuilding up to 60 rows on every
+                // keystroke is the jank, filtering itself is cheap.
+                if (conversationSearchTask != null) {
+                    uiHandler.removeCallbacks(conversationSearchTask);
                 }
+                conversationSearchTask = () -> {
+                    if (latest[0] != null
+                            && "conversations".equals(currentScreen)) {
+                        renderConversationRows(list, latest[0],
+                                fromCache[0]);
+                    }
+                };
+                uiHandler.postDelayed(conversationSearchTask, 180);
             }
             @Override public void afterTextChanged(Editable t) {}
         });
@@ -1950,8 +2071,12 @@ public class MainActivity extends Activity {
             LinearLayout item = listCard(isCurrent ? "●" : "💬",
                     (isCurrent ? "الحالية · " : "") + title,
                     friendlyWhen(row.optString("last_at", "")));
-            item.setContentDescription("محادثة " + title);
+            String when = friendlyWhen(row.optString("last_at", ""));
+            item.setContentDescription("محادثة " + title
+                    + (isCurrent ? "، المحادثة الحالية" : "")
+                    + (when.isEmpty() ? "" : "، " + when));
             item.setOnClickListener(v -> {
+                if (!canSwitchConversation()) return;
                 Store.setConversationId(this, id);
                 showChat();
             });
@@ -1970,7 +2095,7 @@ public class MainActivity extends Activity {
             rowWrap.addView(menu,
                     new LinearLayout.LayoutParams(dp(48), dp(48)));
             list.addView(rowWrap, match());
-            if (i < 8) animateIn(item, i * 35L);
+            if (i < 8 && query.isEmpty()) animateIn(item, i * 35L);
         }
         if (matched.size() > shown) {
             Button more = secondaryButton("عرض الباقي ("
@@ -1990,12 +2115,16 @@ public class MainActivity extends Activity {
                 .setTitle(title)
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
+                        if (!canSwitchConversation()) return;
                         Store.setConversationId(this, id);
                         showChat();
                     } else if (which == 1) {
                         renameConversationDialog(id, title, list, rows,
                                 fromCache);
                     } else {
+                        // Deleting mid-reply would let the finishing
+                        // stream resurrect the deleted conversation.
+                        if (!canSwitchConversation()) return;
                         confirmAction("حذف المحادثة؟",
                                 "«" + title + "» وكل رسايلها هيتمسحوا "
                                         + "من السيرفر ومن التليفون، "
@@ -2089,52 +2218,7 @@ public class MainActivity extends Activity {
             return;
         }
         int from = Math.max(0, rows.length() - 40);
-        if (from > 0) {
-            final int olderFrom = Math.max(0, from - 40);
-            Button older = secondaryButton("↑ عرض رسائل أقدم ("
-                    + from + ")");
-            older.setOnClickListener(v -> {
-                messages.removeView(older);
-                int insertAt = 0;
-                for (int i = olderFrom; i < from; i++) {
-                    JSONObject row = rows.optJSONObject(i);
-                    if (row == null) continue;
-                    String content = row.optString("content", "");
-                    if (!content.isEmpty()) {
-                        addBubbleAt(content,
-                                "user".equals(row.optString("role", "")),
-                                insertAt++, false,
-                                row.optString("provider", ""),
-                                row.optString("model", ""));
-                    }
-                }
-                if (olderFrom > 0) {
-                    // Re-arm for the next older slice.
-                    final int nextFrom = olderFrom;
-                    Button again = secondaryButton("↑ عرض رسائل أقدم ("
-                            + nextFrom + ")");
-                    again.setOnClickListener(v2 -> {
-                        messages.removeView(again);
-                        int at = 0;
-                        int start = Math.max(0, nextFrom - 40);
-                        for (int i = start; i < nextFrom; i++) {
-                            JSONObject row = rows.optJSONObject(i);
-                            if (row == null) continue;
-                            String content = row.optString("content", "");
-                            if (!content.isEmpty()) {
-                                addBubbleAt(content, "user".equals(
-                                        row.optString("role", "")),
-                                        at++, false,
-                                        row.optString("provider", ""),
-                                        row.optString("model", ""));
-                            }
-                        }
-                    });
-                    messages.addView(again, 0, match());
-                }
-            });
-            messages.addView(older, match());
-        }
+        if (from > 0) addOlderButton(rows, from);
         for (int i = from; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
@@ -2149,6 +2233,46 @@ public class MainActivity extends Activity {
         scrollChatToBottom(false);
     }
 
+    /** "Older messages" button that re-arms for every older slice
+     *  (the old two-level chain stranded everything past 120
+     *  messages) and keeps the reading position while prepending. */
+    private void addOlderButton(JSONArray rows, int from) {
+        Button older = secondaryButton("↑ عرض رسائل أقدم ("
+                + from + ")");
+        older.setOnClickListener(v -> {
+            int olderFrom = Math.max(0, from - 40);
+            View child = chatScroll == null ? null
+                    : chatScroll.getChildAt(0);
+            int heightBefore = child == null ? 0 : child.getHeight();
+            int scrollBefore = chatScroll == null ? 0
+                    : chatScroll.getScrollY();
+            messages.removeView(older);
+            int insertAt = 0;
+            for (int i = olderFrom; i < from; i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row == null) continue;
+                String content = row.optString("content", "");
+                if (!content.isEmpty()) {
+                    addBubbleAt(content,
+                            "user".equals(row.optString("role", "")),
+                            insertAt++, false,
+                            row.optString("provider", ""),
+                            row.optString("model", ""));
+                }
+            }
+            if (olderFrom > 0) addOlderButton(rows, olderFrom);
+            if (chatScroll != null && child != null) {
+                // Prepending grows content above the viewport;
+                // shift scroll by the same amount so the message
+                // being read does not jump away.
+                chatScroll.post(() -> chatScroll.scrollTo(0,
+                        scrollBefore + Math.max(0,
+                                child.getHeight() - heightBefore)));
+            }
+        });
+        messages.addView(older, 0, match());
+    }
+
     private void loadConversationMessages(long conversationId) {
         final int generation = screenGeneration;
         final String loadSession = Store.session(this);
@@ -2157,8 +2281,10 @@ public class MainActivity extends Activity {
                 OfflineCache.messagesSignature(cached);
         if (cached != null && cached.length() > 0) {
             renderMessageRows(cached);
-            setTyping("دي نسخة محفوظة على التليفون، بنحدّثها…");
-        } else {
+            if (!sending) {
+                setTyping("دي نسخة محفوظة على التليفون، بنحدّثها…");
+            }
+        } else if (!sending) {
             setTyping("بفتح محادثتك المحفوظة…");
         }
         io(() -> {
@@ -2176,18 +2302,23 @@ public class MainActivity extends Activity {
                     }
                     // Re-render only when content actually changed;
                     // an identical refresh must not rebuild bubbles
-                    // or lose the user's scroll position.
-                    if (!OfflineCache.messagesSignature(rows)
+                    // or lose the user's scroll position. Never
+                    // re-render mid-reply: it would wipe the turn
+                    // the user just sent (history is already cached
+                    // and shows on the next open).
+                    if (!sending && !OfflineCache.messagesSignature(rows)
                             .equals(cachedSignature)) {
                         renderMessageRows(rows);
                     }
-                    setTyping("");
+                    if (!sending) setTyping("");
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (generation != screenGeneration
                             || !"chat".equals(currentScreen)) return;
-                    if (cached != null && cached.length() > 0) {
+                    if (sending) {
+                        // The live turn owns the status/bubbles now.
+                    } else if (cached != null && cached.length() > 0) {
                         setTyping("📴 مفيش نت — دي المحادثة المحفوظة على التليفون.");
                     } else {
                         setTyping("");
@@ -2235,7 +2366,13 @@ public class MainActivity extends Activity {
         Store.clearAttachmentDraft(this);
         refreshAttachmentPreview();
         sending = true;
-        addBubble("📎 " + name + (message.isEmpty() ? "" : "\n" + message), true);
+        // Generation token: «وقف الانتظار» during the upload bumps
+        // chatGeneration; without this the upload finished anyway
+        // and sent the message the user had just stopped.
+        final int uploadGeneration = chatGeneration;
+        pendingUserText = "📎 " + name
+                + (message.isEmpty() ? "" : "\n" + message);
+        addBubble(pendingUserText, true);
         refreshComposerAction();
         setTyping("برفع المرفق…");
         io(() -> {
@@ -2257,8 +2394,12 @@ public class MainActivity extends Activity {
                             int percent = total <= 0 ? 0
                                     : (int) Math.min(100,
                                             sent * 100 / total);
-                            runOnUiThread(() -> setTyping(
-                                    "برفع المرفق… " + percent + "%"));
+                            runOnUiThread(() -> {
+                                if (uploadGeneration == chatGeneration) {
+                                    setTyping("برفع المرفق… "
+                                            + percent + "%");
+                                }
+                            });
                         });
                 String note = uploaded.optString("message", "");
                 String prompt = (effectiveMessage.isEmpty()
@@ -2270,16 +2411,47 @@ public class MainActivity extends Activity {
                         + " | الحجم: " + uploaded.optLong("size", 0) + " بايت]"
                         + (note.isEmpty() ? "" : "\n" + note);
                 runOnUiThread(() -> {
+                    if (uploadGeneration != chatGeneration) {
+                        // User stopped while uploading: do not send.
+                        // Put the attachment back for a one-tap retry.
+                        if (attachmentUri == null
+                                && sessionStill(uploadSession)) {
+                            attachmentUri = uri;
+                            attachmentName = name;
+                            attachmentType = type;
+                            attachmentSize = size;
+                            persistAttachmentDraft();
+                            refreshAttachmentPreview();
+                        }
+                        return;
+                    }
                     setTyping("");
                     sending = false;
-                    if (!sessionStill(uploadSession)) return;
+                    if (!sessionStill(uploadSession)) {
+                        pendingUserText = "";
+                        return;
+                    }
                     if (!note.isEmpty()) addBubble(note, false);
                     sendChatMessage(prompt, false, false);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (uploadGeneration != chatGeneration) {
+                        if (attachmentUri == null
+                                && sessionStill(uploadSession)) {
+                            attachmentUri = uri;
+                            attachmentName = name;
+                            attachmentType = type;
+                            attachmentSize = size;
+                            persistAttachmentDraft();
+                            refreshAttachmentPreview();
+                        }
+                        return;
+                    }
                     setTyping("");
                     sending = false;
+                    pendingUserText = "";
+                    refreshComposerAction();
                     // Keep the attachment ready so one tap resends it
                     // when the connection is back — unless the user
                     // already picked a new one, or switched account,
@@ -2502,6 +2674,7 @@ public class MainActivity extends Activity {
         attachmentPreview.setElevation(0);
         if (attachmentType.startsWith("image/")) {
             ImageView thumb = new ImageView(this);
+            decorative(thumb);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             attachmentPreview.addView(thumb,
                     new LinearLayout.LayoutParams(dp(56), dp(56)));
@@ -2534,6 +2707,7 @@ public class MainActivity extends Activity {
         LinearLayout labels = column();
         TextView label = text(icon + attachmentName, 15, WHITE, true);
         label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         label.setPadding(0, 0, 0, 0);
         labels.addView(label);
         TextView sub = text("جاهز للإرسال" + size + " · دوس ✕ للإلغاء", 12, GREEN, false);
@@ -2736,6 +2910,7 @@ public class MainActivity extends Activity {
         sending = true;
         refreshComposerAction();
         final int generation = ++chatGeneration;
+        if (showUserBubble) pendingUserText = message;
         if (!voiceMode && showUserBubble) addBubble(message, true);
         if (needsPhoneControl(message) && !Store.paired(this)) {
             String warning = "عشان أنفذ ده على تليفونك محتاج إذن التحكم مرة واحدة. "
@@ -2756,6 +2931,7 @@ public class MainActivity extends Activity {
                 scrollChatToBottom(true);
             }
             sending = false;
+            pendingUserText = "";
             refreshComposerAction();
             return;
         }
@@ -2812,6 +2988,7 @@ public class MainActivity extends Activity {
     private void finishSending(int generation) {
         if (generation != chatGeneration) return;
         sending = false;
+        pendingUserText = "";
         activeStream = null;
         setTyping("");
         refreshComposerAction();
@@ -2861,8 +3038,17 @@ public class MainActivity extends Activity {
                         final String snapshot = streamed.toString();
                         runOnUiThread(() -> {
                             if (generation != chatGeneration
-                                    || voiceMode) return;
-                            if (streamMsg[0] == null) {
+                                    || voiceMode
+                                    || !"chat".equals(currentScreen)) {
+                                return;
+                            }
+                            // After leaving/returning mid-stream the
+                            // old bubble sits in a detached hierarchy;
+                            // painting it would lose the reply.
+                            if (streamMsg[0] == null
+                                    || streamMsg[0].wrap == null
+                                    || streamMsg[0].wrap.getParent()
+                                            != messages) {
                                 streamMsg[0] = addBubble(snapshot, false);
                             } else {
                                 streamMsg[0].text = snapshot;
@@ -2910,8 +3096,13 @@ public class MainActivity extends Activity {
                         if (speakReply && !answer.isEmpty()) {
                             speak(shown, liveConversation);
                         }
-                    } else if (!answer.isEmpty()) {
-                        if (streamMsg[0] == null) {
+                    } else if (!answer.isEmpty()
+                            && "chat".equals(currentScreen)) {
+                        boolean wasNearBottom = chatNearBottom();
+                        if (streamMsg[0] == null
+                                || streamMsg[0].wrap == null
+                                || streamMsg[0].wrap.getParent()
+                                        != messages) {
                             streamMsg[0] = addBubble(answer, false);
                         } else {
                             streamMsg[0].text = answer;
@@ -2931,7 +3122,11 @@ public class MainActivity extends Activity {
                         uiHandler.postDelayed(() -> {
                             if (generation == chatGeneration) setTyping("");
                         }, 2500);
-                        scrollChatToBottom(true);
+                        // Do not yank a reader who scrolled up.
+                        if (wasNearBottom) scrollChatToBottom(true);
+                    } else if (!answer.isEmpty()) {
+                        // Finished while on another screen: already
+                        // cached above, shows when chat reopens.
                     } else {
                         addBubble(streamError[0].isEmpty()
                                 ? "السيرفر ما ردش بنص. دوس ↻ إعادة توليد."
@@ -2964,8 +3159,12 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (generation != chatGeneration) return;
                     String partial = streamed.toString();
-                    if (!partial.isEmpty() && streamMsg[0] == null
-                            && !voiceMode) {
+                    if (!partial.isEmpty() && !voiceMode
+                            && "chat".equals(currentScreen)
+                            && (streamMsg[0] == null
+                                    || streamMsg[0].wrap == null
+                                    || streamMsg[0].wrap.getParent()
+                                            != messages)) {
                         streamMsg[0] = addBubble(partial, false);
                     }
                     String shown = queued
@@ -3124,8 +3323,11 @@ public class MainActivity extends Activity {
         msg.model = model == null ? "" : model;
         LinearLayout wrap = column();
         msg.wrap = wrap;
+        boolean nearBottomBefore = chatNearBottom();
         if (!mine) {
             LinearLayout who = row(Gravity.CENTER_VERTICAL);
+            // Decorative: the bubble itself is labelled «X AI: …».
+            decorative(who);
             TextView mark = text("X", 12, Color.WHITE, true);
             mark.setGravity(Gravity.CENTER);
             mark.setPadding(0, 0, 0, 0);
@@ -3137,6 +3339,8 @@ public class MainActivity extends Activity {
             name.setPadding(0, dp(4), 0, dp(2));
             name.setLetterSpacing(0.08f);
             who.addView(name);
+            decorative(mark);
+            decorative(name);
             wrap.addView(who);
         }
         TextView bubble = text("", 16, mine ? Color.WHITE : WHITE, false);
@@ -3159,6 +3363,9 @@ public class MainActivity extends Activity {
         }
         bubble.setContentDescription((mine ? "رسالتك: " : "X AI: ")
                 + msg.text);
+        // Long-press actions must be reachable by keyboard/TalkBack
+        // focus, not only by touch.
+        bubble.setFocusable(true);
         bubble.setOnLongClickListener(v -> {
             showMessageActions(msg);
             return true;
@@ -3168,8 +3375,16 @@ public class MainActivity extends Activity {
         msg.meta.setPadding(dp(4), dp(2), dp(4), 0);
         wrap.addView(msg.meta);
         refreshBubbleMeta(msg);
-        msg.actions = messageActionRow(msg);
-        wrap.addView(msg.actions);
+        // Only messages that can be among the newest four get an
+        // action row built at all; older ones use long-press.
+        // Building 4 buttons x 40 history bubbles is pure scroll
+        // weight on a mid-range phone.
+        boolean appending = index < 0
+                || index >= messages.getChildCount();
+        if (appending || index >= chatMsgs.size() - 3) {
+            msg.actions = messageActionRow(msg);
+            wrap.addView(msg.actions);
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -3183,20 +3398,23 @@ public class MainActivity extends Activity {
             messages.addView(wrap, index, params);
             chatMsgs.add(Math.min(index, chatMsgs.size()), msg);
         }
-        // Only the newest few messages keep visible action rows;
-        // older ones use long-press. Hundreds of chip buttons are
-        // what makes a long chat scroll badly on a mid-range phone.
+        // Only the newest few messages keep action rows at all;
+        // older rows are removed from the hierarchy (rebuilt on
+        // demand by refreshMessageActions), not just hidden.
         for (int i = 0; i < chatMsgs.size(); i++) {
             ChatMsg other = chatMsgs.get(i);
-            if (other.actions != null) {
-                other.actions.setVisibility(
-                        i >= chatMsgs.size() - 4
-                                ? View.VISIBLE : View.GONE);
+            if (other.actions != null && i < chatMsgs.size() - 4) {
+                if (other.wrap != null) {
+                    other.wrap.removeView(other.actions);
+                }
+                other.actions = null;
             }
         }
         if (animate) {
             animateIn(wrap, 0);
-            scrollChatToBottom(true);
+            // Own messages always scroll; incoming ones only when
+            // the reader is already near the bottom.
+            if (mine || nearBottomBefore) scrollChatToBottom(true);
         }
         return msg;
     }
@@ -3214,6 +3432,11 @@ public class MainActivity extends Activity {
         }
         msg.body.setMovementMethod(LinkMovementMethod.getInstance());
         msg.body.setHighlightColor(Color.TRANSPARENT);
+        // Streaming paints replace the text; the accessibility
+        // label set at bubble creation would otherwise keep
+        // reading the first partial snapshot forever.
+        msg.body.setContentDescription(
+                (msg.mine ? "رسالتك: " : "X AI: ") + msg.text);
     }
 
     private void refreshBubbleMeta(ChatMsg msg) {
@@ -3269,7 +3492,7 @@ public class MainActivity extends Activity {
     private Button actionChip(String label, Runnable action) {
         Button chip = secondaryButton(label);
         chip.setTextSize(12);
-        chip.setMinHeight(dp(40));
+        chip.setMinHeight(dp(48));
         chip.setPadding(dp(10), dp(6), dp(10), dp(6));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -3281,9 +3504,10 @@ public class MainActivity extends Activity {
     }
 
     private void refreshMessageActions(ChatMsg msg) {
-        if (msg.wrap == null || msg.actions == null) return;
-        int at = msg.wrap.indexOfChild(msg.actions);
-        msg.wrap.removeView(msg.actions);
+        if (msg.wrap == null) return;
+        int at = msg.actions == null ? -1
+                : msg.wrap.indexOfChild(msg.actions);
+        if (msg.actions != null) msg.wrap.removeView(msg.actions);
         msg.actions = messageActionRow(msg);
         msg.wrap.addView(msg.actions, at < 0 ? msg.wrap.getChildCount() : at);
     }
@@ -3504,6 +3728,7 @@ public class MainActivity extends Activity {
         LinearLayout head = row(Gravity.CENTER_VERTICAL);
         LinearLayout headText = column();
         TextView headTitle = text("X AI لايف", 29, WHITE, true);
+        heading(headTitle);
         headTitle.setPadding(0, 0, 0, 0);
         headText.addView(headTitle);
         TextView headSub = text("صوت مصري من سيرفر X AI · من غير صوت جوجل",
@@ -3530,10 +3755,12 @@ public class MainActivity extends Activity {
         int ringDp = (int) (orbWrapDp * 0.89f);
         FrameLayout orbWrap = new FrameLayout(this);
         View halo = new View(this);
+        decorative(halo);
         halo.setBackground(gradient(new int[]{GREEN_SOFT, BG},
                 GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
         orbWrap.addView(halo, new FrameLayout.LayoutParams(dp(orbWrapDp), dp(orbWrapDp)));
         View ring = new View(this);
+        decorative(ring);
         ring.setBackground(gradient(new int[]{Color.TRANSPARENT,
                 Color.TRANSPARENT}, GradientDrawable.Orientation.TL_BR,
                 dp(999), dp(1), BORDER));
@@ -3545,6 +3772,7 @@ public class MainActivity extends Activity {
         voiceCircle = text("X.", Math.max(40, orbDp / 4), Color.WHITE, true);
         voiceCircle.setGravity(Gravity.CENTER);
         voiceCircle.setContentDescription("دوس عشان تقاطع وتتكلم");
+        voiceCircle.setFocusable(true);
         voiceCircle.setBackground(orbBg(GREEN));
         voiceCircle.setElevation(dp(14));
         FrameLayout.LayoutParams orbParams =
@@ -3564,6 +3792,7 @@ public class MainActivity extends Activity {
         int[] barHeights = {14, 26, 38, 26, 14};
         for (int i = 0; i < barHeights.length; i++) {
             View barView = new View(this);
+            decorative(barView);
             barView.setBackground(gradient(new int[]{LIME_LIGHT, GREEN_DARK},
                     GradientDrawable.Orientation.TOP_BOTTOM, dp(999), 0, 0));
             LinearLayout.LayoutParams barParams =
@@ -3587,8 +3816,10 @@ public class MainActivity extends Activity {
                 + "ولو بتكلم وعايز تقاطعني دوس على الدايرة.",
                 16, WHITE, false);
         voiceStatus.setGravity(Gravity.CENTER);
+        // Announcements de-duped in setVoiceStatus: the recording /
+        // thinking ticker rewrites this every second.
         voiceStatus.setAccessibilityLiveRegion(
-                View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                View.ACCESSIBILITY_LIVE_REGION_NONE);
         transcriptCard.addView(voiceStatus, match());
         voiceTranscript = text("", 15, GREEN, true);
         voiceTranscript.setGravity(Gravity.CENTER);
@@ -3632,6 +3863,10 @@ public class MainActivity extends Activity {
         end.setOnClickListener(v -> endVoice());
         root.addView(end, match());
         root.addView(bottomNav("live"), match());
+        updateVoiceButtons();
+        if (!lastVoiceState.isEmpty() && voiceState != null) {
+            voiceState.setText(lastVoiceState);
+        }
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
@@ -3699,6 +3934,18 @@ public class MainActivity extends Activity {
     }
 
     private void setVoiceState(String state) {
+        // The per-second tickers call this with the same state;
+        // restarting the orb pulse every second made it stutter.
+        if (state.equals(lastVoiceState) && voiceCircle != null
+                && voiceState != null
+                && state.equals(voiceState.getText().toString())) {
+            return;
+        }
+        lastVoiceState = state;
+        if (voiceCircle != null && !"بيسمع".equals(state)) {
+            voiceCircle.setScaleX(1f);
+            voiceCircle.setScaleY(1f);
+        }
         // One blue family, four readable states: listening (bright,
         // voice-driven), thinking (deep, slow), speaking (blue,
         // steady pulse), error (red), ready (calm).
@@ -3728,9 +3975,22 @@ public class MainActivity extends Activity {
         updateVoiceButtons();
     }
 
+    /** Wake-word outside the app needs notifications too: the
+     *  persistent notification + stop action is the visible
+     *  safeguard, so listening without it is never allowed. */
+    private boolean wakeNotificationsGranted() {
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(
+                        Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void ensureMicPermission(String action) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED) {
+        boolean micGranted = checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        if (micGranted && (!"wake".equals(action)
+                || wakeNotificationsGranted())) {
             if ("record".equals(action)) startRecording();
             else if ("profile".equals(action)) startProfileRecording();
             else if ("wake".equals(action)) startWakeWord();
@@ -3749,6 +4009,14 @@ public class MainActivity extends Activity {
     }
 
     private void startWakeWord() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED
+                || !wakeNotificationsGranted()) {
+            Store.setWakeWordEnabled(this, false);
+            toast("كلمة التنبيه محتاجة إذن المايك والإشعارات مع بعض، "
+                    + "عشان الإشعار الثابت وزر الإيقاف يفضلوا ظاهرين.");
+            return;
+        }
         Store.setWakeWordEnabled(this, true);
         try {
             WakeWordService.start(this);
@@ -3764,8 +4032,11 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         externalActivityExpected = false;
         if (requestCode != MIC_PERMISSION) return;
-        boolean granted = grantResults.length > 0
-                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        // Match results by permission name: the wake request asks
+        // for microphone + notifications together.
+        boolean granted = checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
         if (!granted) {
             if ("wake".equals(pendingVoiceAction)) {
                 Store.setWakeWordEnabled(this, false);
@@ -3778,6 +4049,15 @@ public class MainActivity extends Activity {
                         + "دوس الزر تاني ووافق لما أندرويد يسألك.");
             }
             liveConversation = false;
+            pendingVoiceAction = "";
+            return;
+        }
+        if ("wake".equals(pendingVoiceAction)
+                && !wakeNotificationsGranted()) {
+            Store.setWakeWordEnabled(this, false);
+            toast("كلمة التنبيه ما اشتغلتش: من غير إذن الإشعارات "
+                    + "مش هيظهر الإشعار الثابت وزر الإيقاف، "
+                    + "ومش هنسمع بره التطبيق من غيرهم.");
             pendingVoiceAction = "";
             return;
         }
@@ -3807,22 +4087,28 @@ public class MainActivity extends Activity {
             // always matches the current listen attempt.
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
+                    if (listenGen != listenGeneration) return;
                     setVoiceStatus("سامعك، اتكلم.");
                 }
                 @Override public void onBeginningOfSpeech() {
+                    if (listenGen != listenGeneration) return;
                     setVoiceStatus("سامعك…");
                 }
                 @Override public void onRmsChanged(float rmsdB) {
-                    // The blue orb breathes with your actual voice level.
-                    if (voiceCircle == null || !listening) return;
+                    // The blue orb breathes with your actual voice
+                    // level. Direct scale, not a new animator per
+                    // callback (~10/sec churn on a mid-range phone).
+                    if (voiceCircle == null || !listening
+                            || reducedMotion) return;
                     float level = Math.max(0f, Math.min(1f,
                             (rmsdB + 2f) / 12f));
                     float scale = 1f + level * 0.13f;
-                    voiceCircle.animate().scaleX(scale).scaleY(scale)
-                            .setDuration(90).start();
+                    voiceCircle.setScaleX(scale);
+                    voiceCircle.setScaleY(scale);
                 }
                 @Override public void onBufferReceived(byte[] buffer) {}
                 @Override public void onEndOfSpeech() {
+                    if (listenGen != listenGeneration) return;
                     listening = false;
                     updateVoiceButtons();
                     setVoiceStatus("بحول كلامك لنص…");
@@ -3862,7 +4148,9 @@ public class MainActivity extends Activity {
                         liveConversation = false;
                         return;
                     }
-                    voiceTranscript.setText("انت: " + message);
+                    if (voiceTranscript != null) {
+                        voiceTranscript.setText("انت: " + message);
+                    }
                     sendChatMessage(message, true);
                 }
                 @Override public void onPartialResults(Bundle partialResults) {
@@ -3935,6 +4223,16 @@ public class MainActivity extends Activity {
             try { recorder.setMaxDuration(180000); } catch (Exception ignored) {}
             try { recorder.setMaxFileSize(14L * 1024 * 1024); }
             catch (Exception ignored) {}
+            // At the cap MediaRecorder stops itself; without this
+            // the 3-minute recording was thrown away as "too short".
+            recorder.setOnInfoListener((mr, what, extra) -> {
+                if (what == MediaRecorder
+                        .MEDIA_RECORDER_INFO_MAX_DURATION_REACHED
+                        || what == MediaRecorder
+                        .MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {
+                    runOnUiThread(this::stopRecordingAndSend);
+                }
+            });
             recorder.prepare();
             recorder.start();
             recording = true;
@@ -3973,11 +4271,9 @@ public class MainActivity extends Activity {
         try {
             recorder.stop();
         } catch (Exception e) {
-            recording = false;
-            releaseRecorder();
-            updateVoiceButtons();
-            setVoiceStatus("التسجيل كان قصير أو فاضي. جرب تسجل تاني.");
-            return;
+            // stop() also throws when the recorder already stopped
+            // itself at the duration/size cap — the file checks
+            // below decide, a real recording is not discarded.
         }
         recording = false;
         releaseRecorder();
@@ -3993,12 +4289,16 @@ public class MainActivity extends Activity {
         }
         setVoiceStatus("ببعت الريكورد للسيرفر عشان يتفرغ…");
         sending = true;
+        refreshComposerAction();
         final String noteSession = Store.session(this);
         final File noteFile = recordFile;
         io(() -> {
             try {
                 if (!sessionStill(noteSession)) {
-                    runOnUiThread(() -> sending = false);
+                    runOnUiThread(() -> {
+                        sending = false;
+                        refreshComposerAction();
+                    });
                     return;
                 }
                 JSONObject reply = Api.uploadAudio(server(),
@@ -4007,17 +4307,21 @@ public class MainActivity extends Activity {
                 String message = reply.optString("text", "").trim();
                 runOnUiThread(() -> {
                     sending = false;
+                    refreshComposerAction();
                     if (!sessionStill(noteSession)) return;
                     if (message.isEmpty()) {
                         setVoiceStatus("السيرفر ما طلعش كلام واضح من الريكورد.");
                         return;
                     }
-                    voiceTranscript.setText("انت: " + message);
+                    if (voiceTranscript != null) {
+                        voiceTranscript.setText("انت: " + message);
+                    }
                     sendChatMessage(message, true);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     sending = false;
+                    refreshComposerAction();
                     setVoiceStatus("معرفناش نفرغ الريكورد: " + e.getMessage());
                 });
             }
@@ -4463,7 +4767,18 @@ public class MainActivity extends Activity {
     }
 
     private void setVoiceStatus(String value) {
-        if (voiceStatus != null) voiceStatus.setText(value);
+        if (voiceStatus != null) {
+            voiceStatus.setText(value);
+            // Announce status changes, not every ticker second and
+            // not the full spoken answer (the server voice is
+            // already saying it; the text stays navigable).
+            String v0 = value == null ? "" : value;
+            String key = v0.replaceAll("[0-9]+", "#");
+            if (v0.length() <= 140 && !key.equals(lastVoiceAnnounce)) {
+                lastVoiceAnnounce = key;
+                voiceStatus.announceForAccessibility(v0);
+            }
+        }
         String v = value == null ? "" : value;
         if (v.contains("معرفناش") || v.contains("مش متاح")
                 || v.contains("وقف (خطأ") || v.contains("من غير إذن")) {
@@ -4504,6 +4819,16 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        // A live stream must not outlive the activity: its socket
+        // keeps the server generating and its callbacks would paint
+        // into a dead hierarchy.
+        chatGeneration++;
+        sending = false;
+        pendingUserText = "";
+        if (activeStream != null) {
+            activeStream.cancel();
+            activeStream = null;
+        }
         listenGeneration++;
         recordGeneration++;
         profileRecordGeneration++;
@@ -4843,7 +5168,10 @@ public class MainActivity extends Activity {
                 + "(أو الاسم القديم «يوسف ايه آي») من أي مكان يفتح اللايف "
                 + "ويرد بصوت السيرفر «أهلًا عايز إيه؟» وبعدها يسمع طلبك "
                 + "وينفذه. هيظهر إشعار ثابت طول ما هو شغال وتقدر توقفه منه "
-                + "أو من هنا في أي وقت. تنبيه: الاستماع المستمر بيستهلك "
+                + "أو من هنا في أي وقت، وعشان كده تشغيله محتاج إذن "
+                + "المايك وإذن الإشعارات مع بعض — من غير الإشعار الثابت "
+                + "وزر الإيقاف مش هنسمع بره التطبيق. "
+                + "تنبيه: الاستماع المستمر بيستهلك "
                 + "بطارية وبيانات، والتعرف على الصوت بتاع أندرويد ممكن "
                 + "يعالج الصوت حسب قواعد خدمة الصوت في جهازك، وأندرويد "
                 + "ممكن يوقف الخدمة لوحده لتوفير البطارية أو لو تطبيق تاني "
@@ -4880,7 +5208,9 @@ public class MainActivity extends Activity {
         phone.addView(sectionHeader("📱", "التحكم في التليفون",
                 "اختياري: اقرن تليفونك عشان X AI يفتح تطبيقات ويكتب بإذنك. "
                 + "تقدر توقفه أو تلغي الإقران في أي وقت، وإرسال أي رسالة "
-                + "محتاج تأكيدك الأول."));
+                + "محتاج تأكيدك الأول. eFootball بيفتح بس من هنا؛ "
+                + "التنقل واللعب جواه بإيدك انت، عشان حماية حسابك "
+                + "من الحظر — مش لعب مستقل من X AI."));
         TextView status = pill("", MUTED, CARD2);
         settingsControlStatus = status;
         LinearLayout statusRow = row(Gravity.START);
@@ -5064,7 +5394,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 7.3 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 7.4 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -5511,6 +5841,8 @@ public class MainActivity extends Activity {
         card.addView(useRow, match());
 
         profileStatus = text("", 14, MUTED, false);
+        profileStatus.setAccessibilityLiveRegion(
+                View.ACCESSIBILITY_LIVE_REGION_POLITE);
         card.addView(profileStatus, match());
         card.addView(text("تصريح صريح: ده تقريب لنبرة صوتك، ومش بالضرورة "
                 + "استنساخ كامل يطابق صوتك 100%. العينة دي هي صوت X AI "
@@ -5901,6 +6233,8 @@ public class MainActivity extends Activity {
         field.setSingleLine(true);
         card.addView(field, match());
         TextView status = text("", 13, MUTED, false);
+        status.setAccessibilityLiveRegion(
+                View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout actions = row(Gravity.CENTER);
         Button test = secondaryButton("اختبار الاتصال");
         test.setOnClickListener(v -> {
@@ -7367,6 +7701,7 @@ public class MainActivity extends Activity {
     }
 
     private void shake(View view) {
+        if (reducedMotion || view == null) return;
         TranslateAnimation shake = new TranslateAnimation(
                 -dp(7), dp(7), 0, 0);
         shake.setDuration(55);
@@ -7429,8 +7764,9 @@ public class MainActivity extends Activity {
                 BORDER_SOFT));
         nav.setElevation(dp(16));
         String[][] tabs = {
-                {"chat", "💬 شات"}, {"live", "🎙 لايف"},
-                {"conversations", "☰ محادثات"}, {"settings", "⚙ إعدادات"}};
+                {"chat", "💬 شات", "شات"}, {"live", "🎙 لايف", "لايف"},
+                {"conversations", "☰ محادثات", "المحادثات"},
+                {"settings", "⚙ إعدادات", "الإعدادات"}};
         for (String[] tab : tabs) {
             boolean selected = tab[0].equals(active);
             Button button = new Button(this);
@@ -7447,7 +7783,9 @@ public class MainActivity extends Activity {
                             GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0)
                     : gradient(new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
                             GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0));
-            button.setContentDescription(tab[1]);
+            // Plain label (no emoji read aloud) + current-page state.
+            button.setContentDescription(tab[2]
+                    + (selected ? "، الصفحة الحالية" : ""));
             addPressFeedback(button);
             final String key = tab[0];
             button.setOnClickListener(v -> {
@@ -7494,12 +7832,14 @@ public class MainActivity extends Activity {
 
     private View spacer(int width) {
         View view = new View(this);
+        decorative(view);
         view.setLayoutParams(new LinearLayout.LayoutParams(width, dp(1)));
         return view;
     }
 
     private View divider() {
         View view = new View(this);
+        decorative(view);
         view.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
@@ -7532,6 +7872,7 @@ public class MainActivity extends Activity {
         TextView view = text(value, 12, fg, true);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(true);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
         view.setPadding(dp(6), dp(7), dp(6), dp(7));
         view.setBackgroundColor(Color.TRANSPARENT);
         return view;
@@ -7557,12 +7898,14 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         LinearLayout titleRow = row(Gravity.CENTER_VERTICAL);
         TextView iconView = text(icon, 17, GREEN, true);
+        decorative(iconView);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(7), 0, dp(7));
         iconView.setBackgroundColor(Color.TRANSPARENT);
         titleRow.addView(iconView, new LinearLayout.LayoutParams(dp(40), dp(40)));
         titleRow.addView(spacer(dp(10)));
         TextView titleView = text(title, 19, WHITE, true);
+        heading(titleView);
         titleView.setPadding(0, 0, 0, 0);
         titleRow.addView(titleView, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -7580,6 +7923,7 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         LinearLayout titleRow = row(Gravity.CENTER_VERTICAL);
         TextView titleView = text(title, 29, WHITE, true);
+        heading(titleView);
         titleView.setPadding(0, 0, 0, 0);
         titleRow.addView(titleView, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -7612,6 +7956,7 @@ public class MainActivity extends Activity {
         item.setFocusable(true);
         addPressFeedback(item);
         TextView iconView = text(icon, 16, GREEN, true);
+        decorative(iconView);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(8), 0, dp(8));
         iconView.setBackgroundColor(Color.TRANSPARENT);
@@ -7631,8 +7976,16 @@ public class MainActivity extends Activity {
         item.addView(labels, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         TextView chevron = text("‹", 24, FAINT, true);
+        decorative(chevron);
         chevron.setPadding(dp(6), 0, dp(6), 0);
         item.addView(chevron);
+        // One TalkBack stop per row with the full label, instead of
+        // icon/title/sub/chevron as four separate stops. Callers
+        // may override with a more specific description.
+        decorative(titleView);
+        decorative(subView);
+        item.setContentDescription(title
+                + (sub == null || sub.isEmpty() ? "" : "، " + sub));
         return item;
     }
 
@@ -7644,6 +7997,7 @@ public class MainActivity extends Activity {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(22), dp(26), dp(22), dp(26));
         TextView iconView = text(icon, 30, error ? DANGER : GREEN, true);
+        decorative(iconView);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(14), 0, dp(14));
         iconView.setBackgroundColor(Color.TRANSPARENT);
@@ -7705,14 +8059,33 @@ public class MainActivity extends Activity {
             cancelWaitButton.setVisibility(show && sending
                     ? View.VISIBLE : View.GONE);
         }
-        typing.clearAnimation();
-        if (show && (value.contains("بيكتب") || value.contains("برفع")
-                || value.contains("بفتح"))) {
-            AlphaAnimation blink = new AlphaAnimation(1f, 0.45f);
-            blink.setDuration(650);
-            blink.setRepeatCount(Animation.INFINITE);
-            blink.setRepeatMode(Animation.REVERSE);
-            typing.startAnimation(blink);
+        // Announce phase changes only: the ticker rewrites this
+        // every second with a new elapsed count, and a live region
+        // would read every second aloud over the reply.
+        if (!show) {
+            lastTypingAnnounce = "";
+        } else {
+            String key = value.replaceAll("[0-9]+", "#");
+            if (!key.equals(lastTypingAnnounce)) {
+                lastTypingAnnounce = key;
+                typing.announceForAccessibility(value);
+            }
+        }
+        String phase = show && (value.contains("بيكتب")
+                || value.contains("برفع") || value.contains("بفتح"))
+                ? "blink" : "";
+        if (!phase.equals(typingBlinkPhase)) {
+            // Restarting the blink on every ticker second made it
+            // jump instead of pulse; reduced motion never blinks.
+            typingBlinkPhase = phase;
+            typing.clearAnimation();
+            if (!phase.isEmpty() && !reducedMotion) {
+                AlphaAnimation blink = new AlphaAnimation(1f, 0.45f);
+                blink.setDuration(650);
+                blink.setRepeatCount(Animation.INFINITE);
+                blink.setRepeatMode(Animation.REVERSE);
+                typing.startAnimation(blink);
+            }
         }
     }
 
@@ -7759,6 +8132,8 @@ public class MainActivity extends Activity {
         view.setTypeface(Typeface.DEFAULT_BOLD);
         view.setPadding(0, 0, 0, 0);
         view.setAllCaps(false);
+        view.setMinWidth(dp(48));
+        view.setMinHeight(dp(48));
         int pressed = bg == GREEN ? GREEN_DARK : CARD2;
         view.setBackground(pressable(new int[]{bg, bg},
                 new int[]{pressed, pressed}, dp(999),
@@ -7822,6 +8197,7 @@ public class MainActivity extends Activity {
         view.setTextSize(15);
         view.setTypeface(Typeface.DEFAULT_BOLD);
         view.setPadding(dp(14), dp(11), dp(14), dp(11));
+        view.setMinHeight(dp(48));
         view.setAllCaps(false);
         styleSegment(view, false);
         addPressFeedback(view);
@@ -7829,6 +8205,8 @@ public class MainActivity extends Activity {
     }
 
     private void styleSegment(Button view, boolean selected) {
+        // Selected state for TalkBack, not colour alone.
+        view.setSelected(selected);
         view.setTextColor(selected ? Color.WHITE : MUTED);
         view.setElevation(0);
         view.setBackground(selected
@@ -7839,7 +8217,26 @@ public class MainActivity extends Activity {
     }
 
     private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density);
+        // Round, never truncate: dp(48) must really be a 48dp touch
+        // target on fractional densities (Realme ~2.75x).
+        float px = value * getResources().getDisplayMetrics().density;
+        int rounded = Math.round(px);
+        return value > 0 ? Math.max(1, rounded) : rounded;
+    }
+
+    /** TalkBack heading navigation (API 28+; older just reads text). */
+    private void heading(TextView view) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            view.setAccessibilityHeading(true);
+        }
+    }
+
+    /** Purely visual view: keep it out of the accessibility tree. */
+    private void decorative(View view) {
+        if (view != null) {
+            view.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
     }
 
     private void toast(String message) {

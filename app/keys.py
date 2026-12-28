@@ -218,9 +218,21 @@ def _save_file() -> None:
 
 def _validate(name: str, cleaned: str) -> str:
     if name == "supabase_url":
-        if not (cleaned.startswith("https://") and ".supabase.co" in cleaned):
-            raise KeyError_("رابط Supabase لازم يكون https وينتهي بـ supabase.co")
-        return cleaned.rstrip("/")
+        # Hostname must BE <ref>.supabase.co: a substring check accepted
+        # https://x.supabase.co.attacker.example and paths containing
+        # the string, which would send keys/tokens to a foreign host.
+        from urllib.parse import urlparse
+
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        if (parsed.scheme != "https" or parsed.username or parsed.password
+                or parsed.port not in (None, 443)
+                or not host.endswith(".supabase.co")
+                or host.count(".") != 2
+                or parsed.path not in ("", "/")
+                or parsed.query or parsed.fragment):
+            raise KeyError_("رابط Supabase لازم يكون https://<ref>.supabase.co")
+        return f"https://{host}"
     return cleaned
 
 
@@ -336,6 +348,26 @@ def get_key(name: str) -> str:
         return ""
     # Through config first, so a value the process was started with and a value
     # an operator changed on config are the same thing.
+    from . import config
+
+    return (getattr(config, variable, "") or os.getenv(variable, "") or "").strip()
+
+
+def get_global_key(name: str) -> str:
+    """The server-wide key only, never a caller's private one.
+
+    For server configuration (e.g. Supabase) that a regular account's
+    private card value must never be able to redirect.
+    """
+    name = (name or "").strip().lower()
+    with _lock:
+        _load_file()
+        remembered = _keys.get(name, "")
+    if remembered:
+        return remembered
+    variable = KEY_ENV.get(name)
+    if not variable:
+        return ""
     from . import config
 
     return (getattr(config, variable, "") or os.getenv(variable, "") or "").strip()

@@ -1,4 +1,4 @@
-X AI Android app — 7.3 (versionCode 27)
+X AI Android app — 7.4 (versionCode 28)
 
 Native Java app (no WebView, no external libraries), Arabic RTL.
 Visible identity is X AI (X. mark); YE stays as the small owner mark.

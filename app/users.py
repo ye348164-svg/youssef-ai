@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import sqlite3
 import time
 
 from . import config
@@ -112,14 +113,19 @@ def register(username: str, password: str, display_name: str = "",
         ).fetchone()
         if existing:
             raise ValueError("username is already taken")
-        cur = c.execute(
-            "INSERT INTO users(username, password_hash, salt, display_name, age,"
-            " last_login_at, last_seen_at)"
-            " VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-            (name, _hash_password(password, salt), salt.hex(),
-             " ".join((display_name or "").split())[:60],
-             age if isinstance(age, int) and 5 <= age <= 120 else None),
-        )
+        try:
+            cur = c.execute(
+                "INSERT INTO users(username, password_hash, salt, display_name, age,"
+                " last_login_at, last_seen_at)"
+                " VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                (name, _hash_password(password, salt), salt.hex(),
+                 " ".join((display_name or "").split())[:60],
+                 age if isinstance(age, int) and 5 <= age <= 120 else None),
+            )
+        except sqlite3.IntegrityError:
+            # Lost a registration race for the same name: a clean 400,
+            # not a 500 from the UNIQUE constraint.
+            raise ValueError("username is already taken")
         user_id = cur.lastrowid
     return _public(user_id, name, _issue_session(user_id),
                    " ".join((display_name or "").split())[:60],
@@ -230,11 +236,24 @@ def _shadow_row(remote: dict) -> dict | None:
         if row is not None and str(row["status"] or "active") != "active":
             return None
         if row is None:
-            cur = c.execute(
-                "INSERT INTO users(username, password_hash, salt, email) "
-                "VALUES (?, ?, ?, ?)",
-                (username, "supabase-external", "",
-                 email))
+            try:
+                cur = c.execute(
+                    "INSERT INTO users(username, password_hash, salt, email) "
+                    "VALUES (?, ?, ?, ?)",
+                    (username, "supabase-external", "",
+                     email))
+            except sqlite3.IntegrityError:
+                # A concurrent first request created the shadow row.
+                row = c.execute(
+                    "SELECT id, username, role, status FROM users "
+                    "WHERE username=?", (username,)).fetchone()
+                if row is None or str(row["status"] or "active") != "active":
+                    return None
+                return {"id": row["id"],
+                        "username": email or username,
+                        "email": email, "email_confirmed": confirmed,
+                        "supabase_id": remote["id"],
+                        "role": row["role"], "status": row["status"]}
             return {"id": cur.lastrowid,
                     "username": email or username,
                     "email": email, "email_confirmed": confirmed,
@@ -304,16 +323,24 @@ def guest(display_name: str, age: int) -> dict:
         raise ValueError("اكتب سن صحيح")
     if not config.ALLOW_REGISTRATION:
         raise ValueError("registration is closed on this server")
-    username = "guest_" + secrets.token_hex(6)
     salt = secrets.token_bytes(16)
     with connect() as c:
-        cur = c.execute(
-            "INSERT INTO users(username, password_hash, salt, display_name, age,"
-            " last_login_at, last_seen_at)"
-            " VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-            (username, _hash_password(secrets.token_urlsafe(32), salt),
-             salt.hex(), name, age),
-        )
+        # Retry on the (rare) random-username collision instead of 500.
+        for _attempt in range(5):
+            username = "guest_" + secrets.token_hex(6)
+            try:
+                cur = c.execute(
+                    "INSERT INTO users(username, password_hash, salt, display_name, age,"
+                    " last_login_at, last_seen_at)"
+                    " VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (username, _hash_password(secrets.token_urlsafe(32), salt),
+                     salt.hex(), name, age),
+                )
+                break
+            except sqlite3.IntegrityError:
+                continue
+        else:
+            raise ValueError("could not create a guest account; try again")
         user_id = cur.lastrowid
     out = _public(user_id, username, _issue_session(user_id), name, age)
     out["guest"] = True

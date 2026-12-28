@@ -100,16 +100,31 @@ public class WakeWordService extends Service {
             shutdown();
             return START_NOT_STICKY;
         }
+        // Outside-app listening requires BOTH explicit permissions:
+        // microphone, and (Android 13+) notifications, because the
+        // persistent notification with its stop action is the
+        // visible safeguard. If either is revoked, stop listening
+        // instead of listening invisibly.
         if (!Store.wakeWordEnabled(this)
                 || checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                        != PackageManager.PERMISSION_GRANTED) {
+                        != PackageManager.PERMISSION_GRANTED
+                || (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(
+                                Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED)) {
+            Store.log(this, "كلمة التنبيه وقفت: إذن المايك أو الإشعارات مش مفعّل");
             Store.setWakeWordEnabled(this, false);
             shutdown();
             return START_NOT_STICKY;
         }
         createChannel();
-        Notification notification = notification(
-                "بيسمع كلمة «إكس ايه آي» — دوس للإيقاف من الإعدادات");
+        boolean pausing = ACTION_PAUSE.equals(action);
+        Notification notification = notification(pausing
+                ? "كلمة التنبيه موقوفة مؤقتًا وانت جوه X AI. "
+                        + "الإيقاف الكامل من زر «إيقاف كلمة التنبيه» تحت."
+                : "المايك شغال عشان يسمع «إكس ايه آي» بس. "
+                        + "دوس «إيقاف كلمة التنبيه» تحت عشان تقفله فورًا.",
+                null);
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 startForeground(NOTIFICATION_ID, notification,
@@ -126,7 +141,7 @@ public class WakeWordService extends Service {
             shutdown();
             return START_NOT_STICKY;
         }
-        if (ACTION_PAUSE.equals(action)) {
+        if (pausing) {
             paused = true;
             cancelListening();
         } else {
@@ -173,11 +188,18 @@ public class WakeWordService extends Service {
         manager.createNotificationChannel(channel);
     }
 
-    private Notification notification(String text) {
+    private Notification notification(String text, String wakeCommand) {
         Intent open = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (wakeCommand != null) {
+            // If Android blocks the background activity launch,
+            // tapping this notification still opens live with the
+            // exact command that was heard.
+            open.putExtra(EXTRA_WAKE, true)
+                    .putExtra(EXTRA_COMMAND, wakeCommand);
+        }
         PendingIntent openPending = PendingIntent.getActivity(
                 this, 1, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -190,22 +212,31 @@ public class WakeWordService extends Service {
                 new Notification.Builder(this, CHANNEL);
         return builder
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("X AI سامعك")
+                .setContentTitle("X AI: المايك شغال لكلمة التنبيه")
                 .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(openPending)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                // Persistent in the shade, private on the lock screen.
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .addAction(new Notification.Action.Builder(
                         null, "إيقاف كلمة التنبيه", stopPending).build())
                 .build();
     }
 
     private void updateNotification(String text) {
+        updateNotification(text, null);
+    }
+
+    private void updateNotification(String text, String wakeCommand) {
         if (destroyed) return;
         NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) manager.notify(NOTIFICATION_ID, notification(text));
+        if (manager != null) {
+            manager.notify(NOTIFICATION_ID,
+                    notification(text, wakeCommand));
+        }
     }
 
     /** Exactly one pending restart at a time (error storms on some
@@ -322,7 +353,9 @@ public class WakeWordService extends Service {
     private void onWake(String command) {
         paused = true;
         cancelListening();
-        updateNotification("حاضر — X AI بيتكلم معاك دلوقتي");
+        updateNotification("سمعتك — دوس هنا لو اللايف ما فتحش لوحده. "
+                + "الإيقاف الكامل من زر «إيقاف كلمة التنبيه» تحت.",
+                command == null ? "" : command);
         Store.log(this, "كلمة التنبيه اتسمعت وفتحت اللايف");
         Intent open = new Intent(this, MainActivity.class)
                 .putExtra(EXTRA_WAKE, true)
@@ -330,7 +363,14 @@ public class WakeWordService extends Service {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        startActivity(open);
+        try {
+            startActivity(open);
+        } catch (Exception e) {
+            // Background-launch restrictions: the updated
+            // notification above carries the command, one tap
+            // opens live. Never crash the listener for this.
+            Store.log(this, "اللايف ما فتحش من الخلفية، الإشعار جاهز بالطلب");
+        }
     }
 
     private void cancelListening() {

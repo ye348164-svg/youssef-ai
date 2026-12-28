@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.3", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.4", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.3", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.4", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.3", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.4", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -665,7 +665,14 @@ def supabase_status():
 
 
 @app.post("/api/supabase/auth/refresh")
-def supabase_refresh(body: SupabaseRefreshInput):
+def supabase_refresh(body: SupabaseRefreshInput, request: Request):
+    # Open in public mode (the refresh token is the credential), so it
+    # carries its own per-client bound against guessing/amplification.
+    from . import rate_limit
+
+    retry = rate_limit.check_and_record("supabase_refresh", _client_key(request))
+    if retry:
+        return _rate_limited(retry)
     return _supa_call(lambda c: c.refresh(body.refresh_token))
 
 
@@ -732,7 +739,7 @@ def pair(request: Request, t: str = "", device: str = ""):
     with (or its user agent), so it can be ended on its own later. A wrong token
     counts against the caller; once the count crosses the limit the endpoint
     refuses before it even looks at the token, which is what stops a guessing
-    loop. A correct token always works and clears the count.
+    loop. A correct token outside a lockout clears the count.
     """
     from fastapi.responses import JSONResponse as _JSON
     from fastapi.responses import Response as _Response
@@ -743,8 +750,18 @@ def pair(request: Request, t: str = "", device: str = ""):
         raise HTTPException(status_code=404, detail="pairing is only used in lan mode")
     if not auth.token_configured():
         raise HTTPException(status_code=409, detail="no pairing token has been created")
+    client = auth.client_identity(request)
+    remaining = auth.lockout_remaining(client)
+    if remaining:
+        # Refuse before looking at the token: checking it first (the old
+        # order) let a guessing loop keep testing candidates forever,
+        # lockout or not, and learn the moment one was right.
+        return _JSON(
+            {"detail": "too many attempts, wait and try again", "retry_after_seconds": remaining},
+            status_code=429,
+            headers={"retry-after": str(remaining)},
+        )
     if not auth.check_token(t):
-        client = auth.client_identity(request)
         auth.note_failure(client)
         remaining = auth.lockout_remaining(client)
         if remaining:
@@ -769,6 +786,7 @@ def pair(request: Request, t: str = "", device: str = ""):
 @app.get("/api/auth/status")
 def auth_status(request: Request):
     from . import auth
+    _owner_only_public()
 
     session = auth.read_session(request.cookies.get(auth.cookie_name()))
     return {
@@ -784,6 +802,7 @@ def auth_status(request: Request):
 @app.get("/api/auth/sessions")
 def auth_sessions(request: Request):
     """Every device that holds a live session, and which one is asking."""
+    _owner_only_public()
     from . import auth
 
     session = auth.read_session(request.cookies.get(auth.cookie_name()))
@@ -798,6 +817,7 @@ def auth_sessions(request: Request):
 def auth_logout(request: Request):
     """End this device's session only."""
     from . import auth
+    _owner_only_public()
 
     revoked = auth.revoke_current(request.cookies.get(auth.cookie_name()), actor="api")
     response = JSONResponse({"logged_out": bool(revoked)})
@@ -809,6 +829,7 @@ def auth_logout(request: Request):
 def auth_logout_all(request: Request):
     """End every session on every device, including this one."""
     from . import auth
+    _owner_only_public()
 
     revoked = auth.revoke_all(actor="api")
     response = JSONResponse({"revoked": revoked})
@@ -825,6 +846,7 @@ def runtime_status():
     A provider that was never configured is reported as "not configured" and is
     not contacted at all.
     """
+    _owner_only_public()
     return llm.runtime_status()
 
 
@@ -1240,7 +1262,7 @@ async def send_chat(body: ChatInput, request: Request):
     with connect() as c:
         cid = body.conversation_id
         if cid is None and body.continue_latest:
-            row=c.execute("SELECT id FROM conversations WHERE user_id=? ORDER BY id DESC LIMIT 1",(_current_user_id(),)).fetchone()
+            row=c.execute("SELECT id FROM conversations WHERE user_id IS ? ORDER BY id DESC LIMIT 1",(_current_user_id(),)).fetchone()
             cid=row["id"] if row else None
         if cid is None:
             cur = c.execute(
@@ -1339,7 +1361,11 @@ async def send_chat(body: ChatInput, request: Request):
             "task_id": None, "task_status": None, "approval_id": None,
             "latency_ms": int((_time.monotonic() - _started) * 1000),
         }
-    routed = _chat_tool_route(message)
+    # Tool/agent/phone work is blocking (and may wait seconds on the
+    # phone); running it inline froze every other request on the loop.
+    import asyncio as _asyncio
+
+    routed = await _asyncio.to_thread(_chat_tool_route, message)
     if routed is not None:
         answer = routed["answer"]
         with connect() as c:
@@ -1427,7 +1453,12 @@ class ProviderTestInput(BaseModel):
 
 @app.get("/api/settings/providers")
 def get_provider_settings():
-    """Which provider answers, and the state of every key, without any key value."""
+    """Which provider answers, and the state of every key, without any key value.
+
+    Owner-only on the public server: the snapshot carries key hints
+    (last four) and probe results for the server's global keys.
+    """
+    _owner_only_public()
     snapshot = providers.status_snapshot()
     return {
         "choice": snapshot["choice"],
@@ -1619,6 +1650,9 @@ def delete_groq_key():
     return _delete_scoped_key("groq")
 
 
+_PROVIDER_TEST_LOCK = __import__("threading").Lock()
+
+
 @app.post("/api/settings/providers/test")
 def test_provider(body: ProviderTestInput):
     _owner_or_local()
@@ -1632,24 +1666,33 @@ def test_provider(body: ProviderTestInput):
     name = (body.provider or "").strip().lower()
     if name not in providers.KEYED:
         raise HTTPException(400, "المزوّد ده مش سحابي.")
-    temporary = False
-    previous = keys.get_key(name)
-    if body.key:
+    # A test must not save anything: the old code persisted the model
+    # name, and swapped the global key in place where a concurrent chat
+    # (or a second test) could spend/restore the wrong key. Serialise
+    # tests and restore key AND model exactly as they were.
+    with _PROVIDER_TEST_LOCK:
+        temporary = False
+        previous = keys.get_key(name)
+        previous_model = (provider_settings.snapshot().get("models") or {}).get(name)
+        if body.key:
+            try:
+                keys.set_key(name, body.key)
+            except keys.KeyError_ as exc:
+                raise HTTPException(400, str(exc))
+            temporary = True
+        if body.model:
+            provider_settings.update(models={name: body.model})
         try:
-            keys.set_key(name, body.key)
-        except keys.KeyError_ as exc:
-            raise HTTPException(400, str(exc))
-        temporary = True
-    if body.model:
-        provider_settings.update(models={name: body.model})
-    try:
-        state = providers.health(name, use_cache=False, explicit_probe=True)
-    finally:
-        if temporary:
-            if previous:
-                keys.set_key(name, previous)
-            else:
-                keys.clear_key(name)
+            state = providers.health(name, use_cache=False, explicit_probe=True)
+        finally:
+            if body.model:
+                provider_settings.update(
+                    models={name: previous_model or ""})
+            if temporary:
+                if previous:
+                    keys.set_key(name, previous)
+                else:
+                    keys.clear_key(name)
     return {
         "provider": name,
         "label": providers.label_for(name),
@@ -1684,6 +1727,11 @@ async def send_chat_stream(body: ChatStreamInput, request: Request):
     message = body.message.strip()
     if not message:
         raise HTTPException(400, "اكتب رسالة أولاً.")
+    if body.conversation_id is not None and not streams.conversation_owned(
+            body.conversation_id):
+        # Checked here, before the 200 stream starts: inside the
+        # generator this could only surface as a broken stream.
+        raise HTTPException(404, "المحادثة غير موجودة")
     cursor = body.last_event_id
     header_cursor = request.headers.get("last-event-id", "").strip()
     if header_cursor.isdigit():
@@ -1692,6 +1740,7 @@ async def send_chat_stream(body: ChatStreamInput, request: Request):
         streams.stream_reply(
             body.conversation_id,
             message,
+            continue_latest=body.continue_latest,
             is_disconnected=request.is_disconnected,
             last_event_id=cursor,
         ),
@@ -2101,8 +2150,9 @@ def download_workspace_file(path: str = Query(..., max_length=512)):
         _chunks(), media_type="application/octet-stream",
         headers={
             "content-length": str(stat.st_size),
-            "content-disposition":
-                f'attachment; filename="{target.name}"',
+            "content-disposition": "attachment; filename=\"" + "".join(
+                ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_"
+                for ch in target.name) + "\"",
         })
 
 
@@ -2214,9 +2264,12 @@ async def voice_transcribe(request: Request, file: UploadFile = File(...),
         return limited
 
     audio = await _read_upload_limited(file, voice.MAX_AUDIO_BYTES)
+    import asyncio as _asyncio
+
     try:
-        return voice.transcribe(audio, file.filename or "voice.webm",
-                                file.content_type or "audio/webm", language)
+        return await _asyncio.to_thread(
+            voice.transcribe, audio, file.filename or "voice.webm",
+            file.content_type or "audio/webm", language)
     except voice.VoiceUnavailable as exc:
         raise HTTPException(503, str(exc))
     except ValueError as exc:
@@ -2466,6 +2519,7 @@ def voice_profile_delete(request: Request):
 
 @app.get("/api/devices/status")
 def devices_status():
+    _owner_only_public()
     from .devices import environment_status
 
     return environment_status()
@@ -2473,6 +2527,7 @@ def devices_status():
 
 @app.get("/api/devices/check")
 def devices_check(need: str = ""):
+    _owner_only_public()
     from .devices import check_need
 
     return check_need(need)
@@ -2541,19 +2596,50 @@ def phone_stop(body: dict):
 
 @app.post("/api/phone/commands")
 def phone_enqueue(body: PhoneCommandInput, request: Request):
-    from . import phone_control
+    """Queue a command for a paired physical phone OR the virtual phone.
+
+    Targeting the virtual phone id routes to its persisted state model
+    (permission-gated, no UI emulation claimed); any other id must be
+    a paired physical device of this account, as before.
+    """
+    from . import phone_control, virtual_devices as vd
+
     limited = _public_rate_limit("phone_command", request)
     if limited is not None:
         return limited
+    if body.device_id == vd.get_device(_phone_user(), "phone")["id"]:
+        return _vd_call(lambda v: v.enqueue_virtual_phone(
+            _phone_user(), body.type, body.payload))
     try:
         return phone_control.enqueue(_phone_user(), body.device_id, body.type, body.payload)
     except phone_control.PhoneControlError as exc:
         raise HTTPException(400, str(exc))
 
 
+@app.get("/api/phone/commands/{command_id}")
+def phone_command_status(command_id: str):
+    """Follow-up status for a physical or virtual phone command."""
+    from . import phone_control, virtual_devices as vd
+
+    status = phone_control.command_status(_phone_user(), command_id)
+    if status is not None:
+        return {"command_id": command_id, "target_kind": "physical_phone",
+                **status}
+    command = vd.get_command(_phone_user(), command_id)
+    if command is not None:
+        return {"command_id": command_id, "target_kind": "virtual_phone",
+                "status": command["status"], "result": command["result"],
+                "type": command["type"]}
+    raise HTTPException(404, "command not found")
+
+
 @app.post("/api/phone/commands/{command_id}/confirm")
 def phone_confirm(command_id: str, body: dict):
-    from . import phone_control
+    from . import phone_control, virtual_devices as vd
+
+    if vd.get_command(_phone_user(), command_id) is not None:
+        return _vd_call(lambda v: v.confirm_virtual_command(
+            _phone_user(), command_id, bool(body.get("approve"))))
     try:
         return phone_control.confirm(_phone_user(), command_id, bool(body.get("approve")))
     except phone_control.PhoneControlError as exc:
@@ -2584,6 +2670,218 @@ def phone_ack(request: Request, body: dict):
 def phone_audit():
     from . import phone_control
     return {"events": phone_control.audit_list(_phone_user())}
+
+
+
+# ------------------------------------------------- multi-device (virtual)
+class VirtualSessionInput(BaseModel):
+    kind: str = Field(max_length=20)
+    title: str = Field(default="", max_length=120)
+    state: dict = Field(default_factory=dict)
+
+
+class VirtualSessionEdit(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    state: dict | None = None
+
+
+class VirtualPhoneEdit(BaseModel):
+    control_enabled: bool | None = None
+    screen_vision_enabled: bool | None = None
+    installed_apps: list[str] | None = None
+
+
+class NavigateInput(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class CodeRunInput(BaseModel):
+    command: str = Field(min_length=1, max_length=2000)
+
+
+class WorkflowInput(BaseModel):
+    target_device_id: str | None = Field(default=None, max_length=80)
+    target_label: str = Field(default="Division", max_length=80)
+
+
+class ObservationInput(BaseModel):
+    labels: list[str] = Field(default_factory=list)
+
+
+def _vd_call(fn):
+    from . import virtual_devices as vd
+
+    try:
+        return fn(vd)
+    except vd.PermissionRequired as exc:
+        raise HTTPException(403, {"detail": str(exc),
+                                  "missing_permissions": exc.missing})
+    except vd.VirtualDeviceError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/devices/registry")
+def devices_registry():
+    """Virtual computer + virtual phone + paired physical phones."""
+    return _vd_call(lambda vd: vd.registry(_phone_user()))
+
+
+@app.get("/api/devices/virtual/computer")
+def virtual_computer():
+    return _vd_call(lambda vd: vd.get_device(_phone_user(), "computer"))
+
+
+@app.get("/api/devices/virtual/computer/files")
+def virtual_computer_files(path: str = Query("", max_length=512)):
+    return _vd_call(lambda vd: vd.computer_files(_phone_user(), path))
+
+
+@app.get("/api/devices/virtual/computer/files/read")
+def virtual_computer_read(path: str = Query(..., max_length=512)):
+    return _vd_call(lambda vd: vd.computer_read_file(_phone_user(), path))
+
+
+@app.post("/api/devices/virtual/computer/sessions")
+def virtual_session_create(body: VirtualSessionInput):
+    return _vd_call(lambda vd: vd.create_session(
+        _phone_user(), body.kind, body.title, body.state))
+
+
+@app.get("/api/devices/virtual/computer/sessions")
+def virtual_session_list(kind: str | None = None):
+    return _vd_call(lambda vd: {
+        "sessions": vd.list_sessions(_phone_user(), kind)})
+
+
+@app.get("/api/devices/virtual/computer/sessions/{session_id}")
+def virtual_session_get(session_id: str):
+    session = _vd_call(lambda vd: vd.get_session(_phone_user(), session_id))
+    if session is None:
+        raise HTTPException(404, "session not found")
+    return session
+
+
+@app.patch("/api/devices/virtual/computer/sessions/{session_id}")
+def virtual_session_edit(session_id: str, body: VirtualSessionEdit):
+    session = _vd_call(lambda vd: vd.update_session(
+        _phone_user(), session_id, title=body.title, state=body.state))
+    if session is None:
+        raise HTTPException(404, "session not found")
+    return session
+
+
+@app.post("/api/devices/virtual/computer/sessions/{session_id}/heartbeat")
+def virtual_session_heartbeat(session_id: str):
+    session = _vd_call(lambda vd: vd.update_session(
+        _phone_user(), session_id, heartbeat=True))
+    if session is None:
+        raise HTTPException(404, "session not found")
+    return session
+
+
+@app.delete("/api/devices/virtual/computer/sessions/{session_id}")
+def virtual_session_close(session_id: str):
+    closed = _vd_call(lambda vd: vd.close_session(_phone_user(), session_id))
+    if not closed:
+        raise HTTPException(404, "session not found")
+    return {"closed": True, "id": session_id}
+
+
+@app.post("/api/devices/virtual/computer/sessions/{session_id}/navigate")
+def virtual_session_navigate(session_id: str, body: NavigateInput):
+    return _vd_call(lambda vd: vd.navigate_browser(
+        _phone_user(), session_id, body.url))
+
+
+@app.post("/api/devices/virtual/computer/sessions/{session_id}/code/run")
+def virtual_session_code_run(session_id: str, body: CodeRunInput,
+                             request: Request):
+    """Code execution stays approval-gated (shell_run) and owner-only
+    on the public server; this only records the request in the session."""
+    session = _vd_call(lambda vd: vd.get_session(_phone_user(), session_id))
+    if session is None or session["kind"] != "code":
+        raise HTTPException(404, "code session not found")
+    limited = _public_rate_limit("tool_run", request)
+    if limited is not None:
+        return limited
+    from . import identity as _identity
+
+    result = TOOL_EXECUTOR.execute(ExecutionRequest(
+        tool="shell_run", args={"command": body.command},
+        actor="virtual-computer", user_id=_current_user_id(),
+        is_owner=_identity.current_is_owner()))
+    history = list(session["state"].get("history") or [])
+    history.append({"command": body.command[:500],
+                    "decision": result.decision,
+                    "approval_id": (result.approval or {}).get("id")})
+    _vd_call(lambda vd: vd.update_session(
+        _phone_user(), session_id, state={"history": history[-50:]}))
+    if result.decision == REQUIRE_APPROVAL and result.approval is not None:
+        return JSONResponse(status_code=409, content={
+            "detail": "code execution needs human approval of the "
+                      "exact command",
+            "approval": result.approval, "session_id": session_id})
+    if not result.ok:
+        raise HTTPException(400, result.error or "code run refused")
+    return {"ok": True, "output": result.output, "session_id": session_id}
+
+
+@app.get("/api/devices/virtual/phone")
+def virtual_phone():
+    return _vd_call(lambda vd: vd.get_device(_phone_user(), "phone"))
+
+
+@app.patch("/api/devices/virtual/phone")
+def virtual_phone_edit(body: VirtualPhoneEdit):
+    return _vd_call(lambda vd: vd.update_phone(
+        _phone_user(), control_enabled=body.control_enabled,
+        screen_vision_enabled=body.screen_vision_enabled,
+        installed_apps=body.installed_apps))
+
+
+@app.post("/api/devices/virtual/phone/commands")
+def virtual_phone_enqueue(body: PhoneCommandInput, request: Request):
+    limited = _public_rate_limit("phone_command", request)
+    if limited is not None:
+        return limited
+    return _vd_call(lambda vd: vd.enqueue_virtual_phone(
+        _phone_user(), body.type, body.payload))
+
+
+@app.get("/api/devices/virtual/phone/commands")
+def virtual_phone_commands(limit: int = 50):
+    return _vd_call(lambda vd: {
+        "commands": vd.list_commands(_phone_user(), limit)})
+
+
+@app.get("/api/devices/virtual/phone/commands/{command_id}")
+def virtual_phone_command(command_id: str):
+    command = _vd_call(lambda vd: vd.get_command(_phone_user(), command_id))
+    if command is None:
+        raise HTTPException(404, "command not found")
+    return command
+
+
+@app.post("/api/devices/virtual/phone/commands/{command_id}/confirm")
+def virtual_phone_confirm(command_id: str, body: dict):
+    return _vd_call(lambda vd: vd.confirm_virtual_command(
+        _phone_user(), command_id, bool(body.get("approve"))))
+
+
+@app.post("/api/devices/virtual/phone/efootball/division-workflow")
+def efootball_division_workflow(body: WorkflowInput, request: Request):
+    limited = _public_rate_limit("phone_command", request)
+    if limited is not None:
+        return limited
+    return _vd_call(lambda vd: vd.efootball_division_workflow(
+        _phone_user(), target_device_id=body.target_device_id,
+        target_label=body.target_label))
+
+
+@app.post("/api/devices/virtual/phone/workflows/{workflow_id}/observation")
+def efootball_observation(workflow_id: str, body: ObservationInput):
+    return _vd_call(lambda vd: vd.submit_screen_observation(
+        _phone_user(), workflow_id, body.labels))
 
 
 @app.get("/api/projects")
@@ -2685,6 +2983,7 @@ def agent_task(task_id: int):
 @app.get("/api/worker/status")
 def worker_status():
     """Is the background worker alive, and what is it carrying?"""
+    _owner_only_public()
     return WORKER.status()
 
 
