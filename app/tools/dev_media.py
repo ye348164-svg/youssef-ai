@@ -2,9 +2,11 @@
 
 - code_search: find text across workspace files (read-only).
 - code_test: run the workspace's own pytest/unittest suite (approval-gated,
-  fixed command shape, scrubbed environment, timeout, capped output).
+  because it executes code; fixed command shape, scrubbed environment).
 - project_scaffold: create a real starter project (Python app, web app, or
-  HTML5 canvas game) that runs as written; refuses to overwrite anything.
+  HTML5 canvas game) that runs as written; refuses to overwrite anything,
+  so it is TIER_WRITE and executes directly in the isolated workspace.
+  chart_svg and video_slideshow are the same: new local files only.
 - media_info: identify a workspace file from its bytes — image dimensions,
   WAV duration/channels, MP4 duration, text statistics.
 - chart_svg: turn "label:value" data into a real SVG bar chart file.
@@ -31,6 +33,7 @@ from .base import (
     SANDBOX_WORKSPACE,
     TIER_DESTRUCTIVE,
     TIER_READ_ONLY,
+    TIER_WRITE,
 )
 from .sandbox import cap_bytes, resolve_path, scrub_environment, workspace_root
 
@@ -153,43 +156,117 @@ def code_test(path: str = "", framework: str = "pytest", timeout_seconds: int = 
 
 _TEMPLATES = {
     "python-app": {
-        "main.py": '"""Entry point."""\n\n\ndef main() -> None:\n    print("hello from {name}")\n\n\nif __name__ == "__main__":\n    main()\n',
-        "test_main.py": 'import subprocess\nimport sys\n\n\ndef test_main_runs():\n    out = subprocess.run([sys.executable, "main.py"], capture_output=True, text=True)\n    assert out.returncode == 0\n    assert "hello" in out.stdout\n',
-        "README.md": "# {name}\n\nRun: `python3 main.py`  ·  Test: `python3 -m pytest -q`\n",
+        "main.py": '"""Entry point."""\nfrom app.core import greet, total\n\n\ndef main() -> None:\n    print(greet("{name}"))\n    print("total:", total([1, 2, 3]))\n\n\nif __name__ == "__main__":\n    main()\n',
+        "app/__init__.py": '"""{name}."""\n__version__ = "1.0.0"\n',
+        "app/core.py": '"""Core logic, kept apart from the entry point."""\n\n\ndef greet(name: str) -> str:\n    name = (name or "").strip() or "world"\n    return f"hello from {name}"\n\n\ndef total(values) -> float:\n    return sum(float(v) for v in values)\n',
+        "tests/test_core.py": 'from app.core import greet, total\n\n\ndef test_greet():\n    assert greet("x") == "hello from x"\n    assert greet("  ") == "hello from world"\n\n\ndef test_total():\n    assert total([1, 2.5]) == 3.5\n',
+        "README.md": "# {name}\n\nRun: `python3 main.py`  ·  Test: `python3 -m pytest -q`\n\nLayout: `app/core.py` logic, `main.py` entry, `tests/` checks.\n",
     },
     "web-app": {
         "index.html": '<!doctype html>\n<html lang="ar" dir="rtl"><head><meta charset="utf-8">'
                       '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                      "<title>{name}</title></head><body><h1>{name}</h1>"
-                      '<button id="b">اضغط</button><p id="out"></p>'
-                      "<script>let n=0;document.getElementById('b').onclick=()=>"
-                      "document.getElementById('out').textContent='الضغطات: '+(++n);</script>"
-                      "</body></html>\n",
-        "README.md": "# {name}\n\nOpen `index.html` in a browser.\n",
+                      "<title>{name}</title><link rel=\"stylesheet\" href=\"styles.css\"></head>"
+                      "<body><main><h1>{name}</h1>"
+                      '<form id="f"><input id="t" placeholder="مهمة جديدة" required>'
+                      '<button>ضيف</button></form><ul id="list"></ul>'
+                      '<p id="stats"></p></main>'
+                      '<script src="app.js"></script></body></html>\n',
+        "styles.css": "body{font-family:system-ui,Tahoma,sans-serif;background:#0a0a0c;color:#f4f4f5;margin:0}"
+                      "main{max-width:640px;margin:0 auto;padding:28px 18px}"
+                      "input,button{padding:12px;border-radius:12px;border:1px solid #26262e;font-size:16px}"
+                      "button{background:#a3e635;font-weight:700;cursor:pointer}"
+                      "li{background:#15151a;border:1px solid #26262e;border-radius:12px;padding:12px;margin:8px 0;list-style:none}"
+                      "li.done{opacity:.55;text-decoration:line-through}ul{padding:0}\n",
+        "app.js": '"use strict";\nconst KEY = "xai-{name}-tasks";\n'
+                  'let tasks = [];\ntry { tasks = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) { tasks = []; }\n'
+                  'const $ = (id) => document.getElementById(id);\n'
+                  'function save() { localStorage.setItem(KEY, JSON.stringify(tasks)); }\n'
+                  'function render() {\n  $("list").innerHTML = "";\n'
+                  '  for (const task of tasks) {\n    const li = document.createElement("li");\n'
+                  '    li.textContent = task.title; li.className = task.done ? "done" : "";\n'
+                  '    li.onclick = () => { task.done = !task.done; save(); render(); };\n'
+                  '    $("list").append(li);\n  }\n'
+                  '  $("stats").textContent = tasks.length + " مهمة، خلص " + tasks.filter((t) => t.done).length;\n}\n'
+                  '$("f").addEventListener("submit", (event) => {\n  event.preventDefault();\n'
+                  '  const title = $("t").value.trim(); if (!title) return;\n'
+                  '  tasks.unshift({ id: Date.now(), title, done: false });\n'
+                  '  $("t").value = ""; save(); render();\n});\nrender();\n',
+        "README.md": "# {name}\n\nOpen `index.html` in a browser. Tasks persist in localStorage; click a task to toggle it.\n",
     },
     "canvas-game": {
         "index.html": '<!doctype html>\n<html lang="ar" dir="rtl"><head><meta charset="utf-8">'
-                      '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                      "<title>{name}</title></head><body><h1>{name}</h1>"
-                      '<canvas id="c" width="360" height="240" style="border:1px solid #888"></canvas>'
-                      "<p>الأسهم أو اللمس لتحريك الكرة وجمع النجوم. النقاط: <b id=\"s\">0</b></p>"
-                      "<script>const c=document.getElementById('c'),x=c.getContext('2d');"
-                      "let px=180,py=120,score=0,star=[60,60];const keys={};"
-                      "addEventListener('keydown',e=>keys[e.key]=1);"
-                      "addEventListener('keyup',e=>keys[e.key]=0);"
-                      "c.addEventListener('pointermove',e=>{const r=c.getBoundingClientRect();"
-                      "px=e.clientX-r.left;py=e.clientY-r.top});"
-                      "function tick(){if(keys.ArrowLeft)px-=3;if(keys.ArrowRight)px+=3;"
-                      "if(keys.ArrowUp)py-=3;if(keys.ArrowDown)py+=3;"
-                      "px=Math.max(10,Math.min(350,px));py=Math.max(10,Math.min(230,py));"
-                      "if(Math.hypot(px-star[0],py-star[1])<18){score++;"
-                      "document.getElementById('s').textContent=score;"
-                      "star=[20+Math.random()*320,20+Math.random()*200]}"
-                      "x.clearRect(0,0,360,240);x.fillStyle='#f5c542';x.beginPath();"
-                      "x.arc(star[0],star[1],8,0,7);x.fill();x.fillStyle='#4f9dff';"
-                      "x.beginPath();x.arc(px,py,10,0,7);x.fill();requestAnimationFrame(tick)}tick();"
-                      "</script></body></html>\n",
-        "README.md": "# {name}\n\nOpen `index.html` in a browser and play.\n",
+                      '<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">'
+                      "<title>{name}</title><link rel=\"stylesheet\" href=\"styles.css\"></head>"
+                      "<body><main><h1>{name}</h1>"
+                      '<div class="hud"><span>النقاط <b id="score">0</b></span>'
+                      '<span>المستوى <b id="level">1</b></span>'
+                      '<span>القلوب <b id="lives">♥♥♥</b></span>'
+                      '<span>الأعلى <b id="best">0</b></span></div>'
+                      '<div class="stage"><canvas id="board" width="720" height="720"></canvas>'
+                      '<div id="overlay"><h2>جاهز؟</h2><p>اجمع النجوم واهرب من الحمر. الأسهم أو اللمس.</p>'
+                      '<button id="start">ابدأ اللعب</button></div></div>'
+                      '<div class="controls"><button id="pause" type="button">إيقاف مؤقت</button>'
+                      '<button id="restart" type="button">من الأول</button></div></main>'
+                      '<script src="game.js"></script></body></html>\n',
+        "styles.css": "body{font-family:system-ui,Tahoma,sans-serif;background:#07070a;color:#f4f4f5;margin:0;text-align:center}"
+                      "main{max-width:760px;margin:0 auto;padding:20px 14px}"
+                      ".hud{display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px}"
+                      ".hud span{background:#121218;border:1px solid #26262e;border-radius:12px;padding:9px 13px}"
+                      ".stage{position:relative}canvas{width:100%;height:auto;display:block;border:1px solid #26262e;border-radius:18px;touch-action:none;background:#0a0d12}"
+                      "#overlay{position:absolute;inset:0;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;background:rgba(5,5,8,.72);border-radius:18px}"
+                      "#overlay[hidden]{display:none}"
+                      "button{background:#a3e635;color:#0a0a0c;border:0;border-radius:12px;padding:12px 20px;font-size:17px;font-weight:800;cursor:pointer}"
+                      ".controls{display:flex;gap:8px;justify-content:center;margin-top:12px}\n",
+        "game.js": '"use strict";\n// {name}: collect stars, dodge chasers, clear levels.\n'
+                   'const canvas = document.getElementById("board");\n'
+                   'const ctx = canvas.getContext("2d");\nconst W = canvas.width, H = canvas.height;\n'
+                   'const $ = (id) => document.getElementById(id);\nconst keys = {};\n'
+                   'let state = "ready", player, stars, enemies, score, level, lives, invincibleUntil, lastTime;\n'
+                   'let best = Number(localStorage.getItem("xai-{name}-best") || 0);\n$("best").textContent = best;\n'
+                   'function place(item, r) { item.x = r + Math.random() * (W - r * 2); item.y = r + Math.random() * (H - r * 2); return item; }\n'
+                   'function setupLevel() {\n  stars = Array.from({ length: 4 + level }, () => place({ r: 13 }, 30));\n'
+                   '  enemies = Array.from({ length: Math.min(2 + level, 8) }, () => place({ r: 17, speed: 62 + level * 14 }, 60));\n}\n'
+                   'function reset() { player = { x: W / 2, y: H / 2, r: 18, speed: 300 }; score = 0; level = 1; lives = 3; invincibleUntil = 0; setupLevel(); syncHud(); }\n'
+                   'function syncHud() { $("score").textContent = score; $("level").textContent = level;'
+                   ' $("lives").textContent = "♥".repeat(Math.max(lives, 0)) || "—";'
+                   ' if (score > best) { best = score; localStorage.setItem("xai-{name}-best", best); } $("best").textContent = best; }\n'
+                   'function startGame() { if (state === "paused") { state = "playing"; $("overlay").hidden = true; return; }'
+                   ' reset(); state = "playing"; $("overlay").hidden = true; }\n'
+                   'function endGame(won) { state = won ? "won" : "over"; syncHud();'
+                   ' $("overlay").querySelector("h2").textContent = won ? "كسبت!" : "خلصت اللعبة";'
+                   ' $("start").textContent = "العب تاني"; $("overlay").hidden = false; }\n'
+                   'function update(dt, now) {\n'
+                   '  const dx = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);\n'
+                   '  const dy = (keys.ArrowDown || keys.s ? 1 : 0) - (keys.ArrowUp || keys.w ? 1 : 0);\n'
+                   '  if (dx || dy) { const n = Math.hypot(dx, dy); player.x += dx / n * player.speed * dt; player.y += dy / n * player.speed * dt; }\n'
+                   '  player.x = Math.max(player.r, Math.min(W - player.r, player.x));\n'
+                   '  player.y = Math.max(player.r, Math.min(H - player.r, player.y));\n'
+                   '  for (const star of stars) if (Math.hypot(player.x - star.x, player.y - star.y) < player.r + star.r) { star.taken = true; score += 10; }\n'
+                   '  stars = stars.filter((s) => !s.taken);\n'
+                   '  if (!stars.length) { if (level >= 5) return endGame(true); level += 1; score += 50; setupLevel(); }\n'
+                   '  for (const enemy of enemies) {\n'
+                   '    const vx = player.x - enemy.x, vy = player.y - enemy.y, dist = Math.hypot(vx, vy) || 1;\n'
+                   '    enemy.x += vx / dist * enemy.speed * dt; enemy.y += vy / dist * enemy.speed * dt;\n'
+                   '    if (dist < player.r + enemy.r && now > invincibleUntil) { lives -= 1; invincibleUntil = now + 1400; if (lives <= 0) return endGame(false); }\n  }\n'
+                   '  syncHud();\n}\n'
+                   'function draw() {\n  ctx.clearRect(0, 0, W, H);\n'
+                   '  for (const star of stars) { ctx.fillStyle = "#f5c542"; ctx.beginPath(); ctx.arc(star.x, star.y, star.r, 0, 7); ctx.fill(); }\n'
+                   '  for (const enemy of enemies) { ctx.fillStyle = "#ef4444"; ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.r, 0, 7); ctx.fill(); }\n'
+                   '  ctx.fillStyle = "#a3e635"; ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, 7); ctx.fill();\n}\n'
+                   'function frame(now) { const dt = Math.min((now - (lastTime || now)) / 1000, 0.05); lastTime = now;'
+                   ' if (state === "playing") update(dt, now); if (player) draw(); requestAnimationFrame(frame); }\n'
+                   'addEventListener("keydown", (e) => { keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = true;'
+                   ' if (e.key.startsWith("Arrow")) e.preventDefault(); if (e.key === " ") { e.preventDefault(); togglePause(); } });\n'
+                   'addEventListener("keyup", (e) => { keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = false; });\n'
+                   'function pointerMove(e) { if (state !== "playing") return; const r = canvas.getBoundingClientRect();'
+                   ' player.x = (e.clientX - r.left) / r.width * W; player.y = (e.clientY - r.top) / r.height * H; }\n'
+                   'canvas.addEventListener("pointermove", pointerMove);\ncanvas.addEventListener("pointerdown", pointerMove);\n'
+                   'function togglePause() { if (state === "playing") { state = "paused"; $("overlay").hidden = false; } else if (state === "paused") startGame(); }\n'
+                   '$("start").addEventListener("click", startGame);\n'
+                   '$("pause").addEventListener("click", togglePause);\n'
+                   '$("restart").addEventListener("click", () => { state = "ready"; startGame(); });\n'
+                   'reset();\nrequestAnimationFrame(frame);\n',
+        "README.md": "# {name}\n\nOpen `index.html` and play: arrows/WASD or touch, space pauses, 3 lives, 5 levels, best score saved.\n",
     },
 }
 
@@ -220,7 +297,7 @@ def preview_scaffold(name: str, template: str = "python-app") -> dict:
 
 
 def project_scaffold(name: str, template: str = "python-app") -> dict:
-    """Create a runnable starter project in the workspace. Needs approval."""
+    """Create a runnable starter project; new files only, direct execution."""
     slug, files = _scaffold_files(name, template)
     folder = resolve_path(slug)
     if folder.exists():
@@ -230,10 +307,61 @@ def project_scaffold(name: str, template: str = "python-app") -> dict:
     for relative, body in files.items():
         target = folder / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(body, encoding="utf-8")
+        with target.open("x", encoding="utf-8") as handle:
+            handle.write(body)
         written.append(f"{slug}/{relative}")
+    checks = _self_check_scaffold(folder, files)
+    failed = [c["name"] for c in checks if not c["ok"]]
+    if failed:
+        raise ToolError("المشروع اتكتب بس التحقق الذاتي وقع في: "
+                        + ", ".join(failed) + f" (المجلد {slug} موجود للفحص)")
+    entry = {"python-app": f"{slug}/main.py", "web-app": f"{slug}/index.html",
+             "canvas-game": f"{slug}/index.html",
+             "android-game": f"{slug}/app/src/main/AndroidManifest.xml"}.get(
+                 template, slug)
     return {"folder": slug, "template": template, "files": sorted(written),
-            "count": len(written)}
+            "count": len(written), "entry": entry,
+            "checks": checks, "verified": True,
+            "total_bytes": sum(len(b.encode()) for b in files.values())}
+
+
+def _self_check_scaffold(folder: Path, files: dict) -> list[dict]:
+    """Compile/parse what was just written; a scaffold must run as written."""
+    checks = []
+    for relative, body in sorted(files.items()):
+        if relative.endswith(".py"):
+            try:
+                compile(body, relative, "exec")
+                checks.append({"name": f"python-syntax:{relative}", "ok": True})
+            except SyntaxError as exc:
+                checks.append({"name": f"python-syntax:{relative}",
+                               "ok": False, "detail": str(exc)})
+        elif relative.endswith(".js"):
+            node = shutil.which("node")
+            if node:
+                proc = subprocess.run(
+                    [node, "--check", str(folder / relative)],
+                    capture_output=True, text=True, timeout=30,
+                    env=scrub_environment())
+                checks.append({"name": f"js-syntax:{relative}",
+                               "ok": proc.returncode == 0})
+            else:
+                checks.append({"name": f"js-structure:{relative}",
+                               "ok": body.count("{") == body.count("}")
+                               and "addEventListener" in body})
+        elif relative.endswith(".html"):
+            refs = re.findall(r'(?:src|href)="([^"#]+)"', body)
+            missing = [r for r in refs
+                       if not r.startswith(("http://", "https://", "data:"))
+                       and not (folder / relative).parent.joinpath(r).is_file()]
+            checks.append({"name": f"html-refs:{relative}",
+                           "ok": not missing,
+                           "detail": ", ".join(missing)})
+        elif relative.endswith(".css"):
+            checks.append({"name": f"css-balanced:{relative}",
+                           "ok": body.count("{") == body.count("}")})
+    checks.append({"name": "readme", "ok": "README.md" in files})
+    return checks
 
 
 def media_info(path: str) -> dict:
@@ -281,6 +409,19 @@ def media_info(path: str) -> dict:
                 timescale, duration = struct.unpack(">II", data[match + 16:match + 24])
                 if timescale:
                     info["duration_seconds"] = round(duration / timescale, 3)
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        info.update(kind="image", format="webp")
+        if data[12:16] == b"VP8X" and len(data) >= 30:
+            info.update(width=int.from_bytes(data[24:27], "little") + 1,
+                        height=int.from_bytes(data[27:30], "little") + 1)
+    elif data.lstrip()[:5] == b"<svg" or (b"<svg" in data[:512]
+                                          and target.suffix == ".svg"):
+        info.update(kind="image", format="svg")
+        head = data[:1024].decode("utf-8", "replace")
+        for key in ("width", "height"):
+            match = re.search(rf'{key}="(\d+)"', head)
+            if match:
+                info[key] = int(match.group(1))
     else:
         try:
             text = target.read_text(encoding="utf-8")
@@ -316,13 +457,16 @@ def preview_chart(path: str, title: str, data: str) -> dict:
 
 
 def chart_svg(path: str, title: str, data: str) -> dict:
-    """Write a real SVG bar chart from label:value data. Needs approval."""
+    """Write a real SVG bar chart from label:value data; never overwrites."""
     if not (path or "").lower().endswith(".svg"):
         raise ToolError("chart path must end with .svg")
     points = _chart_points(data)
     target = resolve_path(path)
     if target.is_symlink():
         raise ToolError("symbolic links are not allowed inside the workspace")
+    if target.exists():
+        raise ToolError(f"{path} already exists (موجود قبل كده)؛ "
+                        "مش هكتب فوقه، اختار اسم تاني")
     width, height, base = 720, 420, 350
     peak = max(abs(value) for _, value in points) or 1
     slot = (width - 80) / len(points)
@@ -347,9 +491,13 @@ def chart_svg(path: str, title: str, data: str) -> dict:
         f'<line x1="40" y1="{base}" x2="{width - 30}" y2="{base}" stroke="#999"/>'
         + "".join(bars) + "</svg>\n"
     )
+    import xml.etree.ElementTree as _ET
+    _ET.fromstring(svg)  # self-check before anything is written
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(svg, encoding="utf-8")
-    return {"path": path, "title": title, "points": len(points), "bytes": len(svg.encode())}
+    with target.open("x", encoding="utf-8") as handle:
+        handle.write(svg)
+    return {"path": path, "title": title, "points": len(points),
+            "bytes": len(svg.encode()), "verified": True}
 
 
 def _video_inputs(images: str, output: str, seconds_per_image: int, audio: str):
@@ -397,6 +545,9 @@ def video_slideshow(images: str, output: str, seconds_per_image: int = 2, audio:
                         "assembly is unavailable here; install ffmpeg or use a video provider")
     paths, resolved, target, seconds, audio_target = _video_inputs(
         images, output, seconds_per_image, audio)
+    if target.exists():
+        raise ToolError(f"{output} already exists (موجود قبل كده)؛ "
+                        "مش هكتب فوقه، اختار اسم تاني")
     target.parent.mkdir(parents=True, exist_ok=True)
     list_file = target.with_suffix(".concat.txt")
     list_file.write_text(
@@ -429,13 +580,14 @@ def video_slideshow(images: str, output: str, seconds_per_image: int = 2, audio:
         raise ToolError("video assembly did not finish within 120s") from None
     finally:
         list_file.unlink(missing_ok=True)
-    if process.returncode != 0 or not target.is_file():
+    if process.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        target.unlink(missing_ok=True)
         tail = (process.stderr or b"").decode("utf-8", "replace")[-500:]
         raise ToolError(f"ffmpeg failed to assemble the video: {tail.strip()}")
     info = media_info(output)
     return {"output": output, "images": len(paths), "style": style,
             "duration_seconds": info.get("duration_seconds"),
-            "bytes": target.stat().st_size,
+            "bytes": target.stat().st_size, "verified": info.get("kind") == "video",
             "duration_ms": int((time.monotonic() - started) * 1000)}
 
 
@@ -462,7 +614,7 @@ DEV_MEDIA_TOOLS = [
     Tool(name="project_scaffold",
          description="أنشئ مشروعًا جديدًا جاهزًا للتشغيل: python-app أو web-app أو canvas-game.",
          params={"name": "اسم المشروع", "template": "نوع المشروع"},
-         func=project_scaffold, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_WORKSPACE,
+         func=project_scaffold, tier=TIER_WRITE, sandbox=SANDBOX_WORKSPACE,
          dry_run=preview_scaffold),
     Tool(name="media_info", description="افحص ملف وسائط: نوعه وأبعاده أو مدته من بايتاته.",
          params={"path": "مسار الملف داخل مساحة العمل"},
@@ -472,11 +624,11 @@ DEV_MEDIA_TOOLS = [
          params={"images": "مسارات الصور مفصولة بفواصل", "output": "مسار ملف .mp4",
                  "seconds_per_image": "ثواني كل صورة (١-١٠)", "audio": "مسار صوت اختياري",
                  "style": "cinematic أو anime أو social"},
-         func=video_slideshow, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_PROCESS,
+         func=video_slideshow, tier=TIER_WRITE, sandbox=SANDBOX_PROCESS,
          timeout=130, dry_run=preview_video),
     Tool(name="chart_svg", description="اعمل رسمًا بيانيًا SVG من بيانات label:value.",
          params={"path": "مسار ملف .svg", "title": "عنوان الرسم",
                  "data": "بيانات بصيغة label:value,label:value"},
-         func=chart_svg, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_WORKSPACE,
+         func=chart_svg, tier=TIER_WRITE, sandbox=SANDBOX_WORKSPACE,
          dry_run=preview_chart),
 ]

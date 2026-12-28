@@ -736,7 +736,7 @@ table.audit th{position:sticky;top:0;z-index:1;background:var(--panel-2);
       </div>
       <div class="chat-wrap">
         <div class="messages" id="messages">
-          <div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اختار بداية:</small><div class="chips" style="justify-content:center;margin-top:14px"><button class="chip starter" type="button" data-prompt="تعلّم: اشرح لي حاجة جديدة ببساطة">🎓 تعلّم</button><button class="chip starter" type="button" data-prompt="اعمل لي صورة حلوة">🖼 صورة</button><button class="chip starter" type="button" data-prompt="اكتب لي نص قصير حلو">✍ كتابة</button></div></div>
+          <div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اختار بداية:</small><div class="chips" style="justify-content:center;margin-top:14px"><button class="chip starter" type="button" data-prompt="تعلّم: اشرح لي حاجة جديدة ببساطة">🎓 تعلّم</button><button class="chip starter" type="button" data-prompt="اعمل لي صورة حلوة">🖼 صورة</button><button class="chip starter" type="button" data-prompt="اكتب لي نص قصير حلو">✍ كتابة</button><button class="chip starter-live" type="button">🎙 لايف</button></div></div>
           <!-- the gate sits inside the conversation, above the composer, so a long
                preview scrolls with the thread instead of hiding under the input -->
           <div id="approvals-inline"></div>
@@ -750,7 +750,7 @@ table.audit th{position:sticky;top:0;z-index:1;background:var(--panel-2);
           <button class="mic" id="read-toggle" type="button" aria-label="قراءة الردود بصوت X AI" title="قراءة الردود بصوت X AI — الصوت والسرعة والنبرة من الإعدادات">🔊</button>
           <button class="send" id="send" type="submit" aria-label="إرسال">➤</button>
         </form>
-        <div id="voice-note"></div>
+        <div id="voice-note" role="status" aria-live="polite"></div>
       </div>
     </section>
 
@@ -850,7 +850,7 @@ table.audit th{position:sticky;top:0;z-index:1;background:var(--panel-2);
           <div class="field" style="margin-top:14px"><label>مين يرد</label>
             <select id="prov-choice"></select></div>
           <div class="list" id="prov-rows" style="margin-top:10px"></div>
-          <div class="list" id="keys-card" style="margin-top:10px"></div>
+          <div class="list" id="keys-card" style="margin-top:10px"><div class="empty state-loading">بنجهز خانات المفاتيح…<small>المفاتيح اختيارية، والذكاء المجاني شغال من غيرها</small></div></div>
           <div class="note" id="prov-note">المفتاح بيتخزن على الجهاز بس، ومش بيتبعت لأي حاجة غير سيرفر المزوّد نفسه. الكلام اللي بتكتبه بيسافر لسيرفر الشركة، مش بيفضل على الفون.</div>
         </div>
         <div class="card pad">
@@ -940,12 +940,12 @@ table.audit th{position:sticky;top:0;z-index:1;background:var(--panel-2);
           </div>
           <div class="note" id="voice-choice-note" aria-live="polite"></div>
           <div class="voice-owner-locked" id="voice-owner-box">
-            <strong>🔒 صوت المالك — جاي لاحقًا، للمالك فقط</strong>
+            <strong>🔒 صوت المالك — للمالك فقط</strong>
             <div class="note" id="voice-owner-note">تسجيل صوت المالك أو تبديله أو حذفه هيبقى من صلاحيات صاحب المشروع بس، والمستخدم العادي ما يقدرش يسجل أو يبدل أو يحذف الصوت العام. ولما صوت المالك يتفعّل، هيبقى هو صوت X AI لكل المستخدمين.</div>
             <div class="row" style="margin-top:12px">
-              <button class="btn ghost" id="voice-owner-record" type="button" disabled aria-disabled="true" title="للمالك فقط — جاي لاحقًا">تسجيل صوت المالك</button>
-              <button class="btn ghost" id="voice-owner-change" type="button" disabled aria-disabled="true" title="للمالك فقط — جاي لاحقًا">تبديل الصوت العام</button>
-              <button class="btn danger" id="voice-owner-delete" type="button" disabled aria-disabled="true" title="للمالك فقط — جاي لاحقًا">حذف الصوت العام</button>
+              <button class="btn ghost" id="voice-owner-record" type="button" disabled aria-disabled="true" title="للمالك فقط">تسجيل صوت المالك</button>
+              <button class="btn ghost" id="voice-owner-change" type="button" disabled aria-disabled="true" title="للمالك فقط">تبديل الصوت العام</button>
+              <button class="btn danger" id="voice-owner-delete" type="button" disabled aria-disabled="true" title="للمالك فقط">حذف الصوت العام</button>
             </div>
           </div>
         </div>
@@ -1142,7 +1142,7 @@ async function openConversation(id){
     const box = $('messages');
     box.innerHTML = '';
     if (!msgs.length){
-      box.innerHTML = '<div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اختار بداية:</small><div class="chips" style="justify-content:center;margin-top:14px"><button class="chip starter" type="button" data-prompt="تعلّم: اشرح لي حاجة جديدة ببساطة">🎓 تعلّم</button><button class="chip starter" type="button" data-prompt="اعمل لي صورة حلوة">🖼 صورة</button><button class="chip starter" type="button" data-prompt="اكتب لي نص قصير حلو">✍ كتابة</button></div></div>';
+      box.innerHTML = '<div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اختار بداية:</small><div class="chips" style="justify-content:center;margin-top:14px"><button class="chip starter" type="button" data-prompt="تعلّم: اشرح لي حاجة جديدة ببساطة">🎓 تعلّم</button><button class="chip starter" type="button" data-prompt="اعمل لي صورة حلوة">🖼 صورة</button><button class="chip starter" type="button" data-prompt="اكتب لي نص قصير حلو">✍ كتابة</button><button class="chip starter-live" type="button">🎙 لايف</button></div></div>';
     } else {
       msgs.forEach(m => bubble(m.role, m.content, m.provider, m.model));
     }
@@ -1153,7 +1153,7 @@ async function openConversation(id){
 function newConversation(){
   state.conversationId = null;
   const box = $('messages');
-  box.innerHTML = '<div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اختار بداية:</small><div class="chips" style="justify-content:center;margin-top:14px"><button class="chip starter" type="button" data-prompt="تعلّم: اشرح لي حاجة جديدة ببساطة">🎓 تعلّم</button><button class="chip starter" type="button" data-prompt="اعمل لي صورة حلوة">🖼 صورة</button><button class="chip starter" type="button" data-prompt="اكتب لي نص قصير حلو">✍ كتابة</button></div></div>';
+  box.innerHTML = '<div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اختار بداية:</small><div class="chips" style="justify-content:center;margin-top:14px"><button class="chip starter" type="button" data-prompt="تعلّم: اشرح لي حاجة جديدة ببساطة">🎓 تعلّم</button><button class="chip starter" type="button" data-prompt="اعمل لي صورة حلوة">🖼 صورة</button><button class="chip starter" type="button" data-prompt="اكتب لي نص قصير حلو">✍ كتابة</button><button class="chip starter-live" type="button">🎙 لايف</button></div></div>';
   loadConversations();
   soon(loadApprovals);
 }
@@ -1891,7 +1891,9 @@ async function loadKeysCard(){
         <div class="m">${esc(f.hint || '')}</div>
         <div class="row" style="margin-top:8px">
           <input type="password" id="card-${f.provider}" placeholder="الصق المفتاح هنا" autocomplete="off" spellcheck="false" style="flex:1">
+          <button class="btn ghost" type="button" data-card-eye="${f.provider}" aria-label="إظهار أو إخفاء المفتاح قبل الحفظ">👁</button>
           <button class="btn" type="button" data-card-save="${f.provider}">حفظ</button>
+          ${f.saved ? `<button class="btn danger" type="button" data-card-del="${f.provider}">حذف المحفوظ</button>` : ''}
         </div>
       </div>`).join('');
     box.querySelectorAll('[data-card-save]').forEach(btn => btn.onclick = async () => {
@@ -1903,6 +1905,19 @@ async function loadKeysCard(){
       if (!r.ok){ $('prov-note').textContent = 'تعذر الحفظ: ' + (d.detail || ''); return; }
       input.value = '';
       $('prov-note').textContent = 'اتحفظ مشفر ومش هيظهر تاني.';
+      loadKeysCard();
+    });
+    box.querySelectorAll('[data-card-eye]').forEach(btn => btn.onclick = () => {
+      const input = $('card-' + btn.dataset.cardEye);
+      input.type = input.type === 'password' ? 'text' : 'password';
+      btn.textContent = input.type === 'password' ? '👁' : '🙈';
+    });
+    box.querySelectorAll('[data-card-del]').forEach(btn => btn.onclick = async () => {
+      btn.disabled = true;
+      const r = await fetch('/api/settings/keys/' + btn.dataset.cardDel,
+        {method: 'DELETE'});
+      $('prov-note').textContent = r.ok ? 'اتحذف المفتاح المحفوظ.'
+        : 'الحذف فشل، حاول تاني.';
       loadKeysCard();
     });
   }catch(err){
@@ -2592,10 +2607,9 @@ if ($('audit-day')){
     // server voice provider. If the server has no voice provider, the
     // note says so plainly instead of a silent button.
     let recorder = null, chunks = [], readingWeb = false, lastSpokenWeb = '';
-    // Free browser voice first: Web Speech recognition (ar-EG) where the
-    // browser supports it (Chrome/Edge; not everywhere), speechSynthesis
-    // for replies. Server voice stays as the fallback, and the note says
-    // plainly when neither exists on this device.
+    // Recognition: browser ar-EG where supported, else record +
+    // server transcription. Replies: server Egyptian TTS only,
+    // never speechSynthesis/Google voice.
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognizer = null;
     const submitText = (text) => {
@@ -2674,12 +2688,79 @@ if ($('audit-day')){
         readingWeb = !readingWeb;
         readToggle.textContent = readingWeb ? '🔊' : '🔇';
         readToggle.classList.toggle('off', !readingWeb);
-        setNote(readingWeb ? 'هقرا الردود بصوت المتصفح بالعربي لو متاح، وإلا بصوت السيرفر.' : '');
+        setNote(readingWeb ? 'هقرا الردود بصوت X AI المصري من السيرفر، من غير صوت جوجل.' : ''); if (!readingWeb && window.__xaiSpeakQueue) window.__xaiSpeakQueue.stop();
       };
       const messagesEl = document.getElementById('messages');
-      let timer = null;
+      // Server Egyptian voice only — never speechSynthesis / Google.
+      // Replies are split into sentences; the first plays while the
+      // next is prefetched, and common phrases come from a blob cache.
+      window.__xaiSpeakQueue = window.__xaiSpeakQueue || (function(){
+        const cache = new Map(); let generation = 0; let current = null;
+        const split = (text) => {
+          const clean = String(text || '').replace(/X AI/g, 'إكس إيه آي')
+            .replace(/[*_#>`~|]/g, ' ').replace(/\s+/g, ' ').trim();
+          const parts = clean.split(/(?<=[.!؟?،؛:])\s+/).filter(Boolean);
+          const out = [];
+          for (const part of parts) {
+            let rest = part.trim();
+            let limit = out.length ? 170 : 80;
+            while (rest.length > limit) {
+              let cut = rest.lastIndexOf(' ', limit);
+              if (cut < limit / 3) cut = limit;
+              out.push(rest.slice(0, cut).trim());
+              rest = rest.slice(cut).trim(); limit = 170;
+            }
+            if (rest) out.push(rest);
+            if (out.length >= 6) break;
+          }
+          return out.length ? out : (clean ? [clean.slice(0, 420)] : []);
+        };
+        const fetchAudio = async (sentence) => {
+          if (cache.has(sentence)) return cache.get(sentence);
+          const res = await fetch('/api/voice/speak', {method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({text: sentence})});
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.detail || 'صوت السيرفر مش متاح دلوقتي.');
+          }
+          const url = URL.createObjectURL(await res.blob());
+          if (sentence.length <= 140) cache.set(sentence, url);
+          return url;
+        };
+        const stop = () => {
+          generation++;
+          if (current) { try { current.pause(); } catch (e) {} current = null; }
+        };
+        const speak = async (text, onDone) => {
+          stop();
+          const gen = generation;
+          const sentences = split(text);
+          for (let i = 0; i < sentences.length; i++) {
+            if (gen !== generation) return;
+            let url;
+            try { url = await fetchAudio(sentences[i]); }
+            catch (e) { setNote(e.message + ' الرد مكتوب قدامك، ومش هستخدم صوت جوجل بداله.'); break; }
+            if (i + 1 < sentences.length) fetchAudio(sentences[i + 1]).catch(() => {});
+            if (gen !== generation) return;
+            await new Promise((resolve) => {
+              current = new Audio(url);
+              current.onended = resolve; current.onerror = resolve;
+              current.play().catch(resolve);
+            });
+          }
+          if (gen === generation && onDone) onDone();
+        };
+        const prewarm = (phrases) => {
+          (phrases || []).slice(0, 8).forEach((phrase) => {
+            fetchAudio(phrase).catch(() => {});
+          });
+        };
+        return {speak, stop, prewarm, split,
+                speaking: () => !!current && !current.paused};
+      })();
       const speakLatestWeb = async () => {
-        if (!readingWeb) return;
+        if (!readingWeb || window.__xaiLiveActive) return;
         const msgs = document.querySelectorAll('#messages .msg.assistant');
         if (!msgs.length) return;
         const clone = msgs[msgs.length - 1].cloneNode(true);
@@ -2687,25 +2768,7 @@ if ($('audit-day')){
         const text = (clone.textContent || '').trim().slice(0, 2000);
         if (!text || text === lastSpokenWeb) return;
         lastSpokenWeb = text;
-        if (window.speechSynthesis) {
-          const utter = new SpeechSynthesisUtterance(text);
-          const arabic = speechSynthesis.getVoices().find(v => (v.lang || '').toLowerCase().startsWith('ar'));
-          if (arabic) { utter.voice = arabic; utter.lang = arabic.lang; }
-          else utter.lang = 'ar-EG';
-          speechSynthesis.cancel(); speechSynthesis.speak(utter);
-          return;
-        }
-        try {
-          const res = await fetch('/api/voice/speak', {method: 'POST',
-            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})});
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            setNote(data.detail || 'الصوت مش مفعّل على السيرفر.');
-            return;
-          }
-          const url = URL.createObjectURL(await res.blob());
-          new Audio(url).play();
-        } catch (e) { setNote('معرفتش أجيب الصوت من السيرفر.'); }
+        window.__xaiSpeakQueue.speak(text);
       };
       if (messagesEl) new MutationObserver(() => {
         clearTimeout(timer); timer = setTimeout(speakLatestWeb, 1200);
@@ -2999,6 +3062,54 @@ document.addEventListener('submit', async (e) => {
   apply(savedChoice);
   note('اختيارك المحفوظ على الجهاز ده بيشتغل مع قراءة الردود. غيّر واسمع معاينة، وبعدين دوس «حفظ اختياري».');
 
+  /* Full Arabic catalog + presets from the server; the static
+     Egyptian/Arabic options above stay as the offline fallback. */
+  fetch('/api/voice/options').then(function(r){
+    return r.ok ? r.json() : null;
+  }).then(function(d){
+    if (!d) return;
+    if (Array.isArray(d.voices) && d.voices.length){
+      var keep = choiceEl.value;
+      var groups = {};
+      d.voices.forEach(function(v){
+        var g = v.egyptian ? 'مصري' : (v.dialect || v.country || 'عربي');
+        (groups[g] = groups[g] || []).push(v);
+      });
+      choiceEl.innerHTML = Object.keys(groups).map(function(g){
+        return '<optgroup label="' + g + '">' + groups[g].map(function(v){
+          return '<option value="' + v.id + '">' + v.name + ' — '
+            + v.gender_ar + ' (' + v.dialect + ')</option>';
+        }).join('') + '</optgroup>';
+      }).join('');
+      choiceEl.value = keep;
+      if (choiceEl.value !== keep) choiceEl.value = 'ar-EG-ShakirNeural';
+    }
+    if (Array.isArray(d.presets) && d.presets.length
+        && !$id('voice-presets')){
+      var row = document.createElement('div');
+      row.id = 'voice-presets'; row.className = 'chips';
+      row.style.margin = '10px 0';
+      d.presets.forEach(function(preset){
+        var chip = document.createElement('button');
+        chip.type = 'button'; chip.className = 'chip';
+        chip.textContent = preset.label;
+        chip.title = preset.note || '';
+        chip.onclick = function(){
+          speedEl.value = 100 + preset.rate_percent;
+          pitchEl.value = preset.pitch_hz;
+          energyEl.value = preset.energy;
+          paint();
+          note('بريست «' + preset.label + '» — اسمع معاينة وبعدين احفظ اختيارك.');
+        };
+        row.appendChild(chip);
+      });
+      choiceEl.closest('.field').after(row);
+    }
+    if (window.__xaiSpeakQueue && Array.isArray(d.common_phrases)){
+      window.__xaiSpeakQueue.prewarm(d.common_phrases);
+    }
+  }).catch(function(){});
+
   [choiceEl, speedEl, pitchEl, energyEl].forEach(function(el){
     el.addEventListener('input', function(){
       paint();
@@ -3015,6 +3126,7 @@ document.addEventListener('submit', async (e) => {
           opts && typeof opts.body === 'string'){
         var body = JSON.parse(opts.body);
         if (!body.voice) body.voice = savedChoice.voice;
+        if (body.rate_percent == null) body.rate_percent = savedChoice.speed - 100;
         if (body.pitch_hz == null) body.pitch_hz = savedChoice.pitch;
         if (body.energy == null) body.energy = savedChoice.energy;
         opts = Object.assign({}, opts, {body: JSON.stringify(body)});
@@ -3022,16 +3134,8 @@ document.addEventListener('submit', async (e) => {
     }catch(e){ /* a request we cannot read goes out untouched */ }
     return innerFetch(url, opts);
   };
-  /* Speed is a playback property on this device (read-aloud + preview). */
-  var NativeAudio = window.Audio;
-  if (NativeAudio){
-    window.Audio = function(src){
-      var audio = new NativeAudio(src);
-      try{ audio.playbackRate = savedChoice.speed / 100; }catch(e){}
-      return audio;
-    };
-    window.Audio.prototype = NativeAudio.prototype;
-  }
+  /* Speed/pitch/energy are applied by the server during synthesis;
+     playbackRate stays 1 so they are never applied twice. */
 
   var previewBtn = $id('voice-preview');
   if (previewBtn) previewBtn.addEventListener('click', async function(){
@@ -3043,18 +3147,17 @@ document.addEventListener('submit', async (e) => {
     previewBtn.textContent = 'بيجهز المعاينة…';
     note('بيجهز معاينة الصوت من السيرفر…');
     try{
-      var r = await fetch('/api/voice/speak', {method:'POST',
+      var r = await fetch('/api/voice/preview', {method:'POST',
         headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({text:text, voice:c.voice, pitch_hz:c.pitch,
-          energy:c.energy, use_personal_voice:false})});
+        body: JSON.stringify({text:text, voice:c.voice,
+          rate_percent:c.speed - 100, pitch_hz:c.pitch,
+          energy:c.energy})});
       if (!r.ok){
         var d = await r.json().catch(function(){ return {}; });
         throw new Error(d.detail || ('الصوت مش متاح دلوقتي (HTTP ' + r.status + ')'));
       }
       var url = URL.createObjectURL(await r.blob());
       var audio = new Audio(url);
-      audio.playbackRate = c.speed / 100;
-      audio.volume = Math.min(1, 0.35 + (c.energy / 100) * 0.65);
       audio.onended = function(){ URL.revokeObjectURL(url); };
       await audio.play();
       note('دي معاينة اختيارك الحالي. عجبك؟ دوس «حفظ اختياري» عشان يفضل صوت الردود على الجهاز ده.', 'ok');
@@ -3070,7 +3173,14 @@ document.addEventListener('submit', async (e) => {
   if (saveBtn) saveBtn.addEventListener('click', function(){
     savedChoice = current();
     try{ localStorage.setItem(KEY, JSON.stringify(savedChoice)); }catch(e){}
-    note('اتحفظ اختيارك على الجهاز ده، وهيتطبق على قراءة الردود من دلوقتي.', 'ok');
+    note('اتحفظ اختيارك، وهيتطبق على قراءة الردود واللايف من دلوقتي.', 'ok');
+    fetch('/api/voice/settings', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({voice:savedChoice.voice,
+        rate_percent:savedChoice.speed - 100,
+        pitch_hz:savedChoice.pitch, energy:savedChoice.energy})})
+      .then(function(r){ if (r.ok) note('اتحفظ اختيارك على حسابك ✓ هيشتغل في الويب والتطبيق.', 'ok'); })
+      .catch(function(){});
   });
   var resetBtn = $id('voice-reset');
   if (resetBtn) resetBtn.addEventListener('click', function(){
@@ -3080,10 +3190,13 @@ document.addEventListener('submit', async (e) => {
     note('رجعنا للصوت الافتراضي: شاكر (مصري) بنبرة المالك.', 'ok');
   });
 
-  /* Owner voice: locked for everyone until it ships; the note names
-     whose permission it will be, from the account the server reports. */
-  ['voice-owner-record','voice-owner-change','voice-owner-delete'].forEach(function(id){
-    var btn = $id(id);
+  /* Owner voice: only the verified owner can record/replace/delete
+     the global X AI voice; everyone else sees it locked. The sample
+     is uploaded to the server and never published or downloadable;
+     what applies is a tone approximation, not full cloning. */
+  var ownerBtns = ['voice-owner-record','voice-owner-change',
+                   'voice-owner-delete'].map($id);
+  ownerBtns.forEach(function(btn){
     if (btn){ btn.disabled = true; btn.setAttribute('aria-disabled','true'); }
   });
   fetch('/api/users/me').then(function(r){
@@ -3091,9 +3204,61 @@ document.addEventListener('submit', async (e) => {
   }).then(function(u){
     var ownerNote = $id('voice-owner-note');
     if (!ownerNote || !u) return;
-    ownerNote.textContent = u.is_owner
-      ? 'إنت صاحب المشروع: تسجيل صوتك أو تبديله أو حذفه هيتفعّل هنا لاحقًا من حسابك إنت بس، ولما يتفعّل هيبقى صوتك هو صوت X AI لكل المستخدمين.'
-      : 'حسابك عادي: تقدر تختار صوت الردود وسرعته ونبرته لنفسك من فوق، لكن تسجيل أو تبديل أو حذف صوت المالك العام مش من صلاحياتك — دي للمالك فقط، ولما تتفعّل هيبقى صوت المالك هو صوت X AI لكل المستخدمين.';
+    if (!u.is_owner){
+      ownerNote.textContent = 'حسابك عادي: تقدر تختار صوت الردود وسرعته ونبرته لنفسك من فوق، لكن تسجيل أو تبديل أو حذف صوت المالك العام مش من صلاحياتك — دي للمالك فقط، وصوت المالك هو صوت X AI لكل المستخدمين.';
+      return;
+    }
+    ownerNote.textContent = 'إنت صاحب المشروع 👑 دوس «تسجيل صوت المالك» واقرا الجملة بصوتك الطبيعي، وبعدين دوس تاني للإيقاف والرفع. ده تقريب لنبرتك على صوت مصري، مش استنساخ كامل، والعينة مش هتتنشر.';
+    var title = document.querySelector('#voice-owner-box > strong');
+    if (title) title.textContent = '👑 صوت المالك — للمالك فقط';
+    ownerBtns.forEach(function(btn){
+      if (btn){ btn.disabled = false; btn.removeAttribute('aria-disabled');
+                btn.title = 'للمالك فقط'; }
+    });
+    var recorder = null, chunks = [], stream = null;
+    var record = async function(){
+      if (recorder && recorder.state === 'recording'){ recorder.stop(); return; }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      } catch(e){ ownerNote.textContent = 'المتصفح رفض إذن المايك.'; return; }
+      chunks = [];
+      recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = function(e){ if (e.data.size) chunks.push(e.data); };
+      recorder.onstop = async function(){
+        stream.getTracks().forEach(function(t){ t.stop(); });
+        ownerBtns[0].textContent = 'تسجيل صوت المالك';
+        ownerNote.textContent = 'بنرفع العينة ونقيس نبرتها…';
+        var form = new FormData();
+        form.append('file', new Blob(chunks,
+          {type: recorder.mimeType || 'audio/webm'}), 'sample.webm');
+        form.append('consent', 'true');
+        try {
+          var r = await fetch('/api/voice/sample',
+            {method:'POST', body: form});
+          var d = await r.json().catch(function(){ return {}; });
+          if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+          ownerNote.textContent = 'اتحفظ صوتك كصوت X AI العام ✓ كل المستخدمين هيسمعوا نبرة قريبة منك في اللايف.';
+        } catch(err){
+          ownerNote.textContent = 'ما اتحفظش الصوت: ' + err.message;
+        }
+      };
+      recorder.start();
+      ownerBtns[0].textContent = '⏹ وقف وارفع العينة';
+      ownerNote.textContent = 'بسجل… قول: «أهلًا، أنا صاحب الصوت ده. بحب أتكلم على مهلي وبوضوح» وبعدين دوس وقف.';
+    };
+    if (ownerBtns[0]) ownerBtns[0].onclick = record;
+    if (ownerBtns[1]) ownerBtns[1].onclick = record;
+    if (ownerBtns[2]) ownerBtns[2].onclick = async function(){
+      if (!confirm('حذف صوت المالك العام من السيرفر نهائيًا؟')) return;
+      try {
+        var r = await fetch('/api/voice/profile', {method:'DELETE'});
+        var d = await r.json().catch(function(){ return {}; });
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        ownerNote.textContent = 'اتحذف صوت المالك من السيرفر. الافتراضي رجع لشاكر بنبرة المالك المضبوطة.';
+      } catch(err){
+        ownerNote.textContent = 'الحذف فشل: ' + err.message;
+      }
+    };
   }).catch(function(){});
 })();
 </script>
@@ -3135,6 +3300,437 @@ body{background:#050505}
   });});
   var fresh=document.getElementById('drawer-new'), conv=document.getElementById('conv-new');
   if(fresh&&conv)fresh.addEventListener('click',function(){conv.click();});
+})();
+</script>
+
+<style id="xai-v4-blue-live">
+/* X AI v4 blue layer: live orb, mobile drawer, composer morph,
+   loading/error/empty states. Same ids/hooks; nothing removed. */
+.composer .send{transition:transform .18s var(--spring),background .18s}
+.composer .send.live-mode{font-size:19px;letter-spacing:1px}
+.composer .send.pop{animation:send-pop .28s var(--spring)}
+@keyframes send-pop{40%{transform:scale(1.16)}}
+html[dir="rtl"] .composer .send.pop{animation:send-pop-rtl .28s var(--spring)}
+@keyframes send-pop-rtl{40%{transform:scaleX(-1) scale(1.16)}}
+.plus-pop{animation:rise .22s var(--spring)}
+.plus-pop button[aria-pressed="true"]{background:rgba(59,130,246,.16);color:#93c5fd}
+.state-loading::after{content:"";display:block;width:min(260px,70%);height:5px;
+  margin:16px auto 0;border-radius:99px;
+  background:linear-gradient(90deg,var(--panel-3) 25%,#3b82f6 50%,var(--panel-3) 75%);
+  background-size:220% 100%;animation:shimmer 1.3s linear infinite}
+.state-error{border-color:rgba(255,122,138,.45)!important;color:var(--red)}
+#drawer-toggle{display:none}
+#drawer-scrim{display:none}
+@media (max-width:900px){
+  #drawer-toggle{display:grid;place-items:center;width:44px;height:44px;
+    border-radius:50%;border:1px solid var(--line);background:var(--panel-2);
+    color:var(--ink);font-size:19px;cursor:pointer;flex:none}
+  .side.drawer-open{display:flex;position:fixed;inset:0 auto 0 0;width:min(84vw,320px);
+    z-index:60;animation:drawer-in .3s var(--ease);
+    box-shadow:24px 0 60px rgba(0,0,0,.55)}
+  html[dir="rtl"] .side.drawer-open{inset:0 0 0 auto;box-shadow:-24px 0 60px rgba(0,0,0,.55)}
+  @keyframes drawer-in{from{transform:translateX(-102%);opacity:.4}to{transform:none;opacity:1}}
+  html[dir="rtl"] .side.drawer-open{animation-name:drawer-in-rtl}
+  @keyframes drawer-in-rtl{from{transform:translateX(102%);opacity:.4}to{transform:none;opacity:1}}
+  #drawer-scrim.show{display:block;position:fixed;inset:0;z-index:55;
+    background:rgba(3,6,12,.62);backdrop-filter:blur(3px)}
+}
+/* live overlay */
+#live-overlay{position:fixed;inset:0;z-index:80;display:grid;place-items:center;
+  padding:20px;background:radial-gradient(760px 520px at 50% 30%,rgba(59,130,246,.16),transparent 65%),rgba(4,7,13,.94);
+  backdrop-filter:blur(14px);animation:rise .3s var(--ease)}
+#live-overlay[hidden]{display:none}
+.live-card{width:min(520px,100%);text-align:center;display:grid;gap:14px;justify-items:center}
+.live-title{font-size:27px;font-weight:850}
+.live-sub{color:var(--muted);font-size:13.5px;margin-top:-8px}
+#live-orb{position:relative;width:218px;height:218px;border-radius:50%;border:0;cursor:pointer;
+  color:#fff;font-size:54px;font-weight:850;
+  background:radial-gradient(circle at 32% 28%,#93c5fd,#3b82f6 48%,#1d4ed8 82%);
+  box-shadow:0 0 0 14px rgba(59,130,246,.10),0 0 0 30px rgba(59,130,246,.05),
+             0 30px 70px rgba(37,99,235,.45);
+  transition:transform .15s var(--ease),box-shadow .3s}
+#live-orb:active{transform:scale(.96)}
+#live-overlay[data-state="listening"] #live-orb{animation:orb-listen 1.1s ease-in-out infinite}
+#live-overlay[data-state="thinking"] #live-orb{animation:orb-think 1.8s ease-in-out infinite;
+  background:radial-gradient(circle at 32% 28%,#bfdbfe,#2563eb 52%,#172554 88%)}
+#live-overlay[data-state="speaking"] #live-orb{animation:orb-speak .72s ease-in-out infinite}
+#live-overlay[data-state="error"] #live-orb{background:radial-gradient(circle at 32% 28%,#fda4af,#e11d48 70%);
+  box-shadow:0 0 0 14px rgba(225,29,72,.12),0 30px 70px rgba(225,29,72,.35);animation:shake-x .4s}
+#live-overlay[data-state="muted"] #live-orb{filter:saturate(.35) brightness(.75)}
+@keyframes orb-listen{50%{transform:scale(1.055);box-shadow:0 0 0 22px rgba(59,130,246,.14),0 0 0 44px rgba(59,130,246,.05),0 30px 70px rgba(37,99,235,.5)}}
+@keyframes orb-think{50%{transform:scale(.965)}}
+@keyframes orb-speak{50%{transform:scale(1.035)}}
+@keyframes shake-x{25%{transform:translateX(-7px)}75%{transform:translateX(7px)}}
+.live-wave{display:flex;gap:6px;align-items:center;height:40px}
+.live-wave i{width:6px;border-radius:99px;background:linear-gradient(180deg,#93c5fd,#2563eb);
+  animation:wave-bar .8s ease-in-out infinite}
+.live-wave i:nth-child(1){height:14px}.live-wave i:nth-child(2){height:26px;animation-delay:.12s}
+.live-wave i:nth-child(3){height:38px;animation-delay:.24s}.live-wave i:nth-child(4){height:26px;animation-delay:.36s}
+.live-wave i:nth-child(5){height:14px;animation-delay:.48s}
+@keyframes wave-bar{50%{transform:scaleY(.45);opacity:.55}}
+#live-state{padding:7px 16px;border-radius:999px;border:1px solid rgba(59,130,246,.4);
+  background:rgba(59,130,246,.12);color:#93c5fd;font-weight:750;font-size:14px}
+#live-status{font-size:16.5px;line-height:1.9;min-height:56px;max-width:44ch}
+#live-transcript{color:#93c5fd;font-weight:700;min-height:24px}
+.live-controls{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.live-controls .btn{min-height:50px;border-radius:999px;padding:12px 22px}
+@media (prefers-reduced-motion:reduce){
+  #live-orb,.live-wave i,.side.drawer-open{animation:none!important}
+}
+</style>
+<div id="drawer-scrim" aria-hidden="true"></div>
+<div id="live-overlay" hidden data-state="ready" role="dialog" aria-modal="true" aria-label="X AI لايف">
+  <div class="live-card">
+    <div class="live-title">X AI لايف</div>
+    <div class="live-sub">صوت مصري من سيرفر X AI · من غير صوت جوجل · دوس على الدايرة عشان تقاطع وتتكلم</div>
+    <button id="live-orb" type="button" aria-label="دوس عشان تقاطع وتتكلم">X.</button>
+    <div class="live-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <div id="live-state">جاهز</div>
+    <div id="live-status" role="status" aria-live="polite">اتكلم على طول، أنا سامعك.</div>
+    <div id="live-transcript"></div>
+    <div class="live-controls">
+      <button class="btn primary" id="live-talk" type="button">🎙 اتكلم لايف</button>
+      <button class="btn ghost" id="live-mute" type="button">🔇 اكتم الرد</button>
+      <button class="btn ghost" id="live-end" type="button">إنهاء والرجوع للشات</button>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var $id = function(id){ return document.getElementById(id); };
+  var prompt = $id('prompt'), form = $id('composer'), send = $id('send');
+  if (!window.__xaiSpeakQueue){
+    var fbGen = 0, fbCurrent = null, fbCache = new Map();
+    window.__xaiSpeakQueue = {
+      speak: async function(text, onDone){
+        var gen = ++fbGen;
+        var sentences = String(text || '').split(/(?<=[.!؟?،؛:])\s+/)
+          .filter(Boolean).slice(0, 6);
+        for (var i = 0; i < sentences.length; i++){
+          if (gen !== fbGen) return;
+          try {
+            var url = fbCache.get(sentences[i]);
+            if (!url){
+              var res = await fetch('/api/voice/speak', {method:'POST',
+                headers:{'Content-Type':'application/json'},
+                body: JSON.stringify({text: sentences[i]})});
+              if (!res.ok) break;
+              url = URL.createObjectURL(await res.blob());
+              if (sentences[i].length <= 140) fbCache.set(sentences[i], url);
+            }
+            await new Promise(function(resolve){
+              fbCurrent = new Audio(url);
+              fbCurrent.onended = resolve; fbCurrent.onerror = resolve;
+              fbCurrent.play().catch(resolve);
+            });
+          } catch(e){ break; }
+        }
+        if (gen === fbGen && onDone) onDone();
+      },
+      stop: function(){ fbGen++; if (fbCurrent) fbCurrent.pause(); },
+      prewarm: function(){},
+      speaking: function(){ return !!fbCurrent && !fbCurrent.paused; }
+    };
+  }
+
+  /* ---- composer morph: blue ≋ live when empty, ↑ send with text ---- */
+  function paintSend(){
+    if (!send || !prompt) return;
+    var has = prompt.value.trim().length > 0;
+    var glyph = has ? '↑' : '≋';
+    if (send.textContent !== glyph){
+      send.textContent = glyph;
+      send.classList.toggle('live-mode', !has);
+      send.setAttribute('aria-label', has ? 'ابعت' : 'محادثة لايف');
+      send.classList.remove('pop'); void send.offsetWidth;
+      send.classList.add('pop');
+    }
+  }
+  if (prompt) prompt.addEventListener('input', paintSend);
+  paintSend();
+
+  /* ---- starters work after every new chat (delegation, capture) ---- */
+  document.addEventListener('click', function(e){
+    var chip = e.target.closest && e.target.closest('.starter');
+    if (chip && prompt && form){
+      e.stopPropagation(); e.preventDefault();
+      prompt.value = chip.dataset.prompt || chip.textContent.trim();
+      paintSend(); form.requestSubmit();
+    }
+    var liveChip = e.target.closest && e.target.closest('.starter-live');
+    if (liveChip) openLive('');
+  }, true);
+
+  /* ---- mobile drawer over the sidebar ---- */
+  var side = document.querySelector('.side'), scrim = $id('drawer-scrim');
+  var head = document.querySelector('#view-chat .head');
+  if (head && side){
+    var toggle = document.createElement('button');
+    toggle.id = 'drawer-toggle'; toggle.type = 'button';
+    toggle.textContent = '☰'; toggle.setAttribute('aria-label', 'القائمة الجانبية');
+    head.prepend(toggle);
+    var closeDrawer = function(){
+      side.classList.remove('drawer-open'); scrim.classList.remove('show');
+    };
+    toggle.onclick = function(){
+      side.classList.add('drawer-open'); scrim.classList.add('show');
+    };
+    scrim.onclick = closeDrawer;
+    side.addEventListener('click', function(e){
+      if (e.target.closest('button')) closeDrawer();
+    });
+    document.addEventListener('keydown', function(e){
+      if (e.key === 'Escape'){ closeDrawer(); closeLive(); }
+    });
+  }
+
+  /* ---- plus menu: close on outside click, deep state visible ---- */
+  document.addEventListener('click', function(e){
+    document.querySelectorAll('.plus-menu[open]').forEach(function(menu){
+      if (!menu.contains(e.target)) menu.removeAttribute('open');
+    });
+    var deep = e.target.closest && e.target.closest('[data-plus="deep"]');
+    if (deep) setTimeout(function(){
+      deep.setAttribute('aria-pressed',
+        deep.textContent.indexOf('✓') >= 0 ? 'true' : 'false');
+    }, 0);
+  });
+
+  /* ---- live conversation: blue orb, barge-in, server voice ---- */
+  var overlay = $id('live-overlay'), orb = $id('live-orb'),
+      stateEl = $id('live-state'), statusEl = $id('live-status'),
+      transcriptEl = $id('live-transcript');
+  var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var recognizer = null, liveGen = 0, muted = false, listening = false;
+  var COMMON = ['أهلًا عايز إيه؟','سامعك، اتكلم.','تمام، سامعك، اتكلم.',
+    'دورك، سامعك.','استنى شوية، لسه بيفكر.',
+    'ما سمعتش كلام واضح، حاول تاني.','حاضر، بجهز الرد.','تمام، خلصت.'];
+  function setLive(state, status){
+    overlay.dataset.state = state;
+    stateEl.textContent = {ready:'جاهز',listening:'بيسمع',thinking:'بيفكر',
+      speaking:'بيتكلم',error:'خطأ',muted:'مكتوم'}[state] || state;
+    if (status) statusEl.textContent = status;
+    $id('live-talk').textContent =
+      state === 'speaking' || state === 'thinking' ? '✋ قاطع واتكلم'
+      : listening ? '⏹ وقف الاستماع' : '🎙 اتكلم لايف';
+  }
+  function queue(){ return window.__xaiSpeakQueue; }
+  function speakLive(text, gen, then){
+    if (muted || !queue()){ if (then) then(); return; }
+    setLive('speaking', text);
+    queue().speak(text, function(){
+      if (gen === liveGen && then) then();
+    });
+  }
+  function listen(){
+    if (overlay.hidden) return;
+    if (!Recognition){
+      setLive('error', 'التعرف على الصوت مش متاح في المتصفح ده. ' +
+        'تقدر ترفع ملف صوتي من الشات، وهنحاول نفرغه على السيرفر.');
+      return;
+    }
+    stopListening();
+    var gen = liveGen;
+    recognizer = new Recognition();
+    recognizer.lang = 'ar-EG'; recognizer.interimResults = true;
+    recognizer.maxAlternatives = 3;
+    recognizer.onresult = function(ev){
+      var interim = '', finalText = '';
+      for (var i = 0; i < ev.results.length; i++){
+        if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
+        else interim += ev.results[i][0].transcript;
+      }
+      transcriptEl.textContent = 'انت: ' + (finalText || interim);
+      if (finalText.trim() && gen === liveGen){
+        listening = false;
+        submitLive(finalText.trim());
+      }
+    };
+    recognizer.onerror = function(ev){
+      listening = false;
+      if (gen !== liveGen || overlay.hidden) return;
+      if (ev.error === 'not-allowed')
+        setLive('error', 'من غير إذن المايك مش هقدر أسمعك. دوس «اتكلم لايف» ووافق لما المتصفح يسألك.');
+      else if (ev.error === 'no-speech' || ev.error === 'aborted')
+        setLive('ready', 'ما سمعتش كلام واضح، حاول تاني.');
+      else setLive('error', 'التعرف على الصوت وقف (' + ev.error + '). جرب تاني.');
+    };
+    recognizer.onend = function(){ listening = false; };
+    try {
+      recognizer.start(); listening = true;
+      setLive('listening', 'سامعك، اتكلم.');
+    } catch(e){ setLive('error', 'معرفناش نشغل المايك. جرب تاني.'); }
+  }
+  function stopListening(){
+    if (recognizer){ try { recognizer.stop(); } catch(e){} recognizer = null; }
+    listening = false;
+  }
+  function submitLive(text){
+    var gen = ++liveGen;
+    transcriptEl.textContent = 'انت: ' + text;
+    setLive('thinking', 'X AI بيفكر…');
+    var slow = setTimeout(function(){
+      if (gen === liveGen) setLive('thinking', 'استنى شوية، لسه بيفكر.');
+    }, 6000);
+    var submitWhenFree = function(){
+      if (gen !== liveGen || overlay.hidden) return;
+      if (send && send.disabled){ setTimeout(submitWhenFree, 350); return; }
+      if (prompt && form){
+        prompt.value = text; paintSend(); form.requestSubmit();
+      }
+    };
+    submitWhenFree();
+    var messages = $id('messages'), lastText = '', stable = 0;
+    var timer = setInterval(function(){
+      if (gen !== liveGen || overlay.hidden){
+        clearInterval(timer); clearTimeout(slow); return;
+      }
+      var msgs = messages.querySelectorAll('.msg.assistant');
+      var clone = msgs.length ? msgs[msgs.length - 1].cloneNode(true) : null;
+      if (clone) clone.querySelectorAll('.who').forEach(function(n){ n.remove(); });
+      var reply = clone ? (clone.textContent || '').trim() : '';
+      var busy = send && send.disabled;
+      if (reply && reply === lastText && !busy) stable++; else stable = 0;
+      lastText = reply;
+      if (reply && stable >= 2){
+        clearInterval(timer); clearTimeout(slow);
+        speakLive(reply.slice(0, 1200), gen, function(){
+          setLive('listening', 'دورك، سامعك.');
+          listen();
+        });
+      }
+    }, 450);
+    setTimeout(function(){
+      clearInterval(timer); clearTimeout(slow);
+      if (gen === liveGen && overlay.dataset.state === 'thinking')
+        setLive('error', 'الرد أخد وقت طويل. شوف الشات، أو دوس على الدايرة وحاول تاني.');
+    }, 90000);
+  }
+  function interrupt(){
+    if (overlay.hidden) return;
+    liveGen++;
+    if (queue()) queue().stop();
+    stopListening();
+    setLive('listening', 'تمام، سامعك، اتكلم.');
+    listen();
+  }
+  function openLive(command){
+    overlay.hidden = false;
+    window.__xaiLiveActive = true;
+    muted = false;
+    $id('live-mute').textContent = '🔇 اكتم الرد';
+    transcriptEl.textContent = command ? 'انت: ' + command : '';
+    if (queue()) queue().prewarm(COMMON);
+    var gen = ++liveGen;
+    setLive('speaking', 'أهلًا عايز إيه؟');
+    speakLive('أهلًا عايز إيه؟', gen, function(){
+      if (command) submitLive(command);
+      else listen();
+    });
+    orb.focus();
+  }
+  function closeLive(){
+    if (!overlay || overlay.hidden) return;
+    liveGen++;
+    stopListening();
+    if (queue()) queue().stop();
+    overlay.hidden = true;
+    window.__xaiLiveActive = false;
+    setLive('ready', 'اتكلم على طول، أنا سامعك.');
+  }
+  window.__xaiOpenLive = openLive;
+  if (send) send.addEventListener('click', function(e){
+    if (prompt && !prompt.value.trim()){
+      e.preventDefault(); openLive('');
+    }
+  }, true);
+  orb.onclick = interrupt;
+  $id('live-talk').onclick = function(){
+    if (listening){ stopListening(); setLive('ready', 'وقفنا الاستماع. دوس «اتكلم لايف» لما تحب تكمل.'); }
+    else interrupt();
+  };
+  $id('live-mute').onclick = function(){
+    muted = !muted;
+    if (muted && queue()) queue().stop();
+    this.textContent = muted ? '🔊 صوت الرد' : '🔇 اكتم الرد';
+    setLive(muted ? 'muted' : 'ready',
+      muted ? 'صوت الرد مكتوم، الرد هيظهر مكتوب.'
+            : 'صوت الرد شغال بصوت X AI المصري.');
+  };
+  $id('live-end').onclick = closeLive;
+
+  /* ---- wake word while the page is open (optional, off default) ---- */
+  var voiceCard = $id('voice-card');
+  if (voiceCard && Recognition){
+    var wakeBox = document.createElement('div');
+    wakeBox.className = 'voice-owner-locked';
+    wakeBox.innerHTML = '<strong>🗣 كلمة التنبيه — «إكس ايه آي»</strong>'
+      + '<div class="note">اختياري ومقفول لحد ما تشغله: طول ما الصفحة '
+      + 'مفتوحة هيسمع بالمايك، ولما تقول «إكس ايه آي» هيفتح اللايف '
+      + 'ويرد «أهلًا عايز إيه؟». في التطبيق كلمة التنبيه بتشتغل من أي '
+      + 'مكان. التعرف على الصوت بتاع المتصفح ممكن يعالج الصوت حسب '
+      + 'قواعد خدمته.</div>'
+      + '<div class="row" style="margin-top:12px">'
+      + '<button class="btn ghost" id="wake-web-toggle" type="button">'
+      + 'تشغيل كلمة التنبيه</button></div>';
+    voiceCard.appendChild(wakeBox);
+    var wakeRec = null, wakeOn = false;
+    var normalize = function(t){
+      return String(t || '').toLowerCase()
+        .replace(/[ً-ٰٟ]/g, '')
+        .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    };
+    var wakeCommand = function(heard){
+      var tokens = normalize(heard).split(' ').filter(Boolean);
+      var phrases = [['اكس','ايه','اي'],['اكس','اي','اي'],
+        ['ايكس','ايه','اي'],['يوسف','ايه','اي'],['x','ai'],['xai']];
+      for (var i = 0; i < tokens.length; i++){
+        for (var j = 0; j < phrases.length; j++){
+          var ph = phrases[j];
+          if (tokens.slice(i, i + ph.length).join(' ') === ph.join(' ')){
+            return tokens.slice(i + ph.length).join(' ');
+          }
+        }
+      }
+      return null;
+    };
+    var wakeBtn = $id('wake-web-toggle');
+    var startWake = function(){
+      wakeRec = new Recognition();
+      wakeRec.lang = 'ar-EG'; wakeRec.interimResults = true;
+      wakeRec.continuous = true;
+      wakeRec.onresult = function(ev){
+        for (var i = ev.resultIndex; i < ev.results.length; i++){
+          if (!ev.results[i].isFinal) continue;
+          var command = wakeCommand(ev.results[i][0].transcript);
+          if (command !== null && overlay.hidden){
+            openLive(command);
+            return;
+          }
+        }
+      };
+      wakeRec.onend = function(){
+        if (wakeOn && overlay.hidden){
+          setTimeout(function(){ if (wakeOn) startWake(); }, 600);
+        }
+      };
+      wakeRec.onerror = function(ev){
+        if (ev.error === 'not-allowed'){
+          wakeOn = false;
+          wakeBtn.textContent = 'تشغيل كلمة التنبيه';
+        }
+      };
+      try { wakeRec.start(); } catch(e){}
+    };
+    wakeBtn.onclick = function(){
+      wakeOn = !wakeOn;
+      wakeBtn.textContent = wakeOn
+        ? 'إيقاف كلمة التنبيه ● شغالة' : 'تشغيل كلمة التنبيه';
+      if (wakeOn) startWake();
+      else if (wakeRec){ try { wakeRec.stop(); } catch(e){} wakeRec = null; }
+    };
+  }
 })();
 </script>
 </body>

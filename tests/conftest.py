@@ -11,6 +11,7 @@ os.environ["AI_PROVIDER"] = "mock"
 # Tests never reach a real keyless provider unless a test opts in explicitly
 # with a mock transport.
 os.environ["KEYLESS_FALLBACK_ENABLED"] = "0"
+os.environ["XAI_DISABLE_VOICE_PREWARM"] = "1"
 os.environ["DATABASE_PATH"] = str(_TMP / "test.db")
 os.environ["WORKSPACE_DIR"] = str(_TMP / "workspace")
 os.environ["AUDIT_ANCHOR_PATH"] = str(_TMP / "audit_anchor.jsonl")

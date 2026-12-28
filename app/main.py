@@ -46,6 +46,15 @@ async def lifespan(_app: FastAPI):
     recovery_store.requeue_orphans()
     if config.WORKER_ENABLED:
         WORKER.start()
+    try:
+        import os as _os
+
+        if _os.getenv("XAI_DISABLE_VOICE_PREWARM") != "1":
+            from . import voice as _voice
+
+            _voice.prewarm_common_phrases_async()
+    except Exception:  # noqa: BLE001 - voice warm-up never blocks boot
+        pass
     _snap_task = None
     if _snapshot.enabled():
         import asyncio as _asyncio
@@ -624,38 +633,113 @@ _CHAT_APPROVE_WORDS = {"وافق", "موافق", "نفذ", "نفّذ", "ايوه
 _CHAT_REJECT_WORDS = {"ارفض", "لأ متعملش", "لا متعملش", "الغي", "إلغي"}
 
 
+_TOOL_LABELS_AR = {
+    "project_build": "بناء مشروع/لعبة/تطبيق", "project_scaffold": "إنشاء مشروع",
+    "workspace_zip": "ضغط ZIP", "project_verify": "اختبار مشروع",
+    "csv_create": "عمل جدول CSV", "csv_summary": "تلخيص جدول",
+    "image_poster": "عمل بوستر", "chart_svg": "رسم بياني",
+    "text_video": "عمل فيديو محلي", "video_slideshow": "تجميع فيديو من صور",
+    "video_generate": "توليد فيديو بمزود (مفتاح/كريديت)",
+    "reminder_create": "حفظ تذكير", "reminder_list": "عرض التذكيرات",
+    "web_search": "بحث على النت", "web_fetch": "جلب صفحة ويب",
+    "phone_command": "أمر لتليفونك", "shell_run": "تشغيل أمر شل",
+    "code_test": "تشغيل اختبارات كود", "code_search": "بحث في الكود",
+    "workspace_write": "كتابة ملف (ممكن يستبدل موجود)",
+    "workspace_read": "قراءة ملف", "workspace_list": "عرض الملفات",
+    "memory_save": "حفظ في الذاكرة", "memory_search": "بحث في الذاكرة",
+    "media_info": "فحص ملف وسائط", "text_extract": "استخراج نص",
+    "device_status": "فحص الأجهزة", "calculator": "حساب",
+}
+
+
+def _clean_preview(preview) -> str:
+    """Human lines for an approval preview — never the raw JSON payload."""
+    import json as _json
+
+    data = preview
+    if isinstance(preview, str):
+        try:
+            data = _json.loads(preview)
+        except Exception:
+            return " ".join(preview.split())[:400]
+    if not isinstance(data, dict):
+        return "خطوة حساسة مستنية موافقتك."
+    effect = data.get("effect") if isinstance(data.get("effect"), dict) else {}
+    args = effect.get("arguments") if isinstance(effect.get("arguments"), dict) else {}
+    merged = {**args, **{k: v for k, v in effect.items() if k != "arguments"}}
+    labels = {"action": "اللي هيحصل", "folder": "المجلد", "kind": "النوع",
+              "title": "العنوان", "path": "الملف", "output": "الناتج",
+              "name": "الاسم", "app": "التطبيق", "contact": "الشخص",
+              "text": "النص", "command": "الأمر", "url": "الرابط",
+              "prompt": "الوصف", "spec": "الوصف", "seconds": "الثواني",
+              "note": "ملحوظة", "files": "الملفات", "overwrites": "هيستبدل موجود"}
+    lines = []
+    for key, value in merged.items():
+        if key in ("package_zip", "plan") or value in (None, "", False, [], {}):
+            continue
+        if isinstance(value, list):
+            value = f"{len(value)} ملف" if key == "files" else "، ".join(
+                str(v) for v in value[:5])
+        if isinstance(value, bool):
+            value = "أيوه" if value else "لأ"
+        if isinstance(value, (str, int, float)):
+            lines.append(f"- {labels.get(key, key)}: {str(value)[:200]}")
+        if len(lines) >= 6:
+            break
+    return "\n".join(lines) or "خطوة حساسة مستنية موافقتك."
+
+
 def _format_tool_task(task: dict) -> str:
-    """Turn an agent task into a chat answer with downloadable result files."""
+    """Turn an agent task into a clean chat answer with download files.
+
+    Step outcomes are reported in plain Arabic (done/failed per step);
+    tool payloads and approval previews are never dumped as raw JSON.
+    """
     import json as _json
     from urllib.parse import quote as _quote
 
     if not task:
         return "معرفتش أنفذ الطلب ده دلوقتي."
+    steps = [st for st in (task.get("steps") or []) if st.get("action") == "tool"]
+    done_steps = [st for st in steps if st.get("status") == "done"]
+    failed_steps = [st for st in steps if st.get("status") == "failed"]
     if task.get("status") == AWAITING:
         approval = approvals_store.pending_for_task(task["id"])
         tool = approval.get("tool") if approval else "أداة"
-        preview = (approval or {}).get("preview") or ""
-        return (
-            f"تمام، هعمل ده بأداة {tool} على كمبيوتري (سيرفر Railway ومساحة عملي الدائمة)، "
-            f"وتليفوني هو تليفونك المرافق بإذنك لو الطلب محتاج تليفون.\n"
-            f"دي خطوة حساسة فمحتاجة موافقتك: {preview}\n"
-            "اكتب «وافق» عشان أنفذ، أو «ارفض» عشان ألغي."
-        )
-    if task.get("status") == FAILED:
-        return f"حاولت أنفذ بأدواتي بس وقفت: {task.get('error') or 'خطأ غير معروف'}"
+        label = _TOOL_LABELS_AR.get(tool, tool)
+        lines = []
+        if done_steps:
+            lines.append(f"نفذت {len(done_steps)} خطوة خلاص ✅، ووقفت عند خطوة حساسة:")
+        lines.append(f"دي خطوة حساسة ({label}) فمحتاجة موافقتك قبل ما أنفذها:")
+        lines.append(_clean_preview((approval or {}).get("preview") or ""))
+        lines.append("اكتب «وافق» عشان أنفذ، أو «ارفض» عشان ألغي.")
+        return "\n".join(lines)
     if task.get("status") == "rejected":
         return "تمام، لغيت التنفيذ ومفيش حاجة اتعملت."
-    lines = ["تمام، نفذت بأدواتي فعلًا ✅"]
+    if task.get("status") == FAILED and not done_steps:
+        reason = task.get("error") or "خطأ غير معروف"
+        return f"حاولت أنفذ بأدواتي بس وقفت: {reason}"
+    if failed_steps and done_steps:
+        lines = [f"خلصت {len(done_steps)} من {len(steps)} خطوات ✅ "
+                 "وكملت بعد اللي وقع لأنه مش حساس:"]
+    elif failed_steps:
+        lines = ["معرفتش أنفذ الخطوات دي:"]
+    else:
+        lines = ["تمام، نفذت بأدواتي فعلًا ✅"]
     files = []
-    for step in task.get("steps") or []:
-        if step.get("action") != "tool" or step.get("status") != "done":
+    for step in steps:
+        tool = step.get("tool")
+        label = _TOOL_LABELS_AR.get(tool, tool)
+        if step.get("status") == "failed":
+            lines.append(f"❌ {label}: {step.get('error') or 'وقعت'}")
+            continue
+        if step.get("status") != "done":
             continue
         raw = step.get("output")
         try:
             output = _json.loads(raw) if isinstance(raw, str) and raw[:1] in "{[" else raw
         except Exception:
             output = raw
-        tool = step.get("tool")
         if isinstance(output, dict):
             if tool == "web_search":
                 for item in output.get("results") or []:
@@ -666,15 +750,20 @@ def _format_tool_task(task: dict) -> str:
                 lines.append(str(output.get("text") or "")[:3000])
                 lines.append(f"المصدر: {output.get('url')}")
             elif tool == "project_scaffold":
-                lines.append(f"عملت المشروع {output.get('folder')} ({output.get('template')}) على كمبيوتري.")
-                files.extend(output.get("files") or [])
+                checks = output.get("checks") or []
+                lines.append(
+                    f"✅ عملت المشروع {output.get('folder')} ({output.get('template')}) "
+                    f"— {output.get('count')} ملف، فحوص "
+                    f"{sum(1 for c in checks if c.get('ok'))}/{len(checks)} عدّت.")
+                if output.get("entry"):
+                    files.append(output["entry"])
             elif tool == "project_build":
                 stages = " ← ".join(
                     f"{stage.get('stage')}{' ✅' if stage.get('ok') else ' ❌'}"
                     for stage in output.get("stages") or [])
                 checks = (output.get("tests") or {}).get("checks") or []
                 lines.append(
-                    f"بنيت المشروع {output.get('folder')} ({output.get('kind')}) "
+                    f"✅ بنيت المشروع {output.get('folder')} ({output.get('kind')}) "
                     f"متعدد الملفات: {output.get('count')} ملف.\n"
                     f"المراحل: {stages}\n"
                     f"الاختبارات: {sum(1 for c in checks if c.get('ok'))}/"
@@ -688,7 +777,7 @@ def _format_tool_task(task: dict) -> str:
                     files.append(output["zip"])
             elif tool == "workspace_zip":
                 lines.append(
-                    f"ضغطت {output.get('path')} في {output.get('zip')} "
+                    f"✅ ضغطت {output.get('path')} في {output.get('zip')} "
                     f"({output.get('zip_count')} ملف، "
                     f"{output.get('zip_bytes')} بايت، "
                     f"SHA-256: {str(output.get('zip_sha256'))[:16]}…)")
@@ -697,14 +786,14 @@ def _format_tool_task(task: dict) -> str:
             elif tool == "project_verify":
                 checks = output.get("checks") or []
                 lines.append(
-                    f"اختبرت {output.get('path')}: "
+                    f"✅ اختبرت {output.get('path')}: "
                     f"{sum(1 for c in checks if c.get('ok'))}/{len(checks)} "
                     f"فحص عدّى" + (" ✅" if output.get("ok") else
                                    f" — وقع: {', '.join(output.get('failures') or [])}"))
             elif tool in ("text_video", "video_slideshow", "video_generate"):
                 detail = output.get("note") or output.get("kind") or ""
                 lines.append(
-                    f"عملت الفيديو: {output.get('output')} "
+                    f"✅ عملت الفيديو: {output.get('output')} "
                     f"({output.get('duration_seconds') or output.get('seconds')} ثانية، "
                     f"{output.get('bytes')} بايت)"
                     + (f"\n{detail}" if detail else ""))
@@ -713,19 +802,29 @@ def _format_tool_task(task: dict) -> str:
                 if output.get("output"):
                     files.append(output["output"])
             elif tool == "reminder_create":
-                lines.append(f"حفظت التذكير: {output.get('title')}")
+                lines.append(f"✅ حفظت التذكير: {output.get('title')}"
+                             + (" (كان محفوظ أصلًا)" if output.get("duplicate") else ""))
             elif tool == "reminder_list":
                 rows = output.get("reminders") or []
                 lines.extend([f"- {r.get('title')} {r.get('due') or ''}" for r in rows] or ["مفيش مهام أو تذكيرات محفوظة."])
             elif tool == "phone_command":
-                lines.append("بعت الأمر لتليفونك المقترن. لو محتاج تأكيد إرسال، هيقف لحد ما تأكد.")
+                lines.append("✅ بعت الأمر لتليفونك المقترن. لو محتاج تأكيد إرسال، هيقف لحد ما تأكد.")
+            elif tool == "csv_create":
+                lines.append(f"✅ عملت الجدول {output.get('path')}: "
+                             f"{output.get('rows')} صف × {output.get('columns')} عمود.")
+                files.append(output["path"])
+            elif tool in ("image_poster", "chart_svg"):
+                lines.append(f"✅ عملت الصورة {output.get('path')} "
+                             f"({output.get('bytes')} بايت).")
+                files.append(output["path"])
             elif output.get("path"):
-                lines.append(f"عملت الملف: {output['path']}")
+                lines.append(f"✅ عملت الملف: {output['path']}")
                 files.append(output["path"])
             else:
-                lines.append(_json.dumps(output, ensure_ascii=False)[:3000])
+                from .agent.orchestrator import Orchestrator as _Orch
+                lines.append(f"✅ {label}: {_Orch._render(output)}")
         elif output not in (None, ""):
-            lines.append(str(output)[:3000])
+            lines.append(f"✅ {label}: {str(output)[:500]}")
     for relative in dict.fromkeys(files):
         lines.append(f"تنزيل {relative}: /api/files/download?path={_quote(str(relative))}")
     return "\n".join(lines)

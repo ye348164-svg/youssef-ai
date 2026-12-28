@@ -30,16 +30,18 @@ def approve_until_done(client, headers, body, rounds=4):
     return body
 
 
-def test_creation_tools_registered_and_approval_gated():
+def test_creation_tools_registered_and_safe_creation_is_immediate():
     registry = build_default_registry()
-    for name in ("project_build", "project_verify", "workspace_zip"):
-        assert registry.has(name) and registry.needs_approval(name), name
+    for name in ("project_build", "workspace_zip"):
+        assert registry.has(name) and not registry.needs_approval(name), name
+    assert registry.has("project_verify")
+    assert registry.needs_approval("project_verify")  # runs code
 
 
 def test_planner_builds_then_zips_and_routes_video_by_key(monkeypatch):
     steps = BasicPlanner().plan("اعمل مشروع بايثون كبير big-one: إدارة مهام كاملة")
-    assert [s.tool for s in steps if s.action == "tool"] == [
-        "project_build", "workspace_zip"]
+    assert [s.tool for s in steps if s.action == "tool"] == ["project_build"]
+    assert steps[0].args["package"] is True
     assert steps[0].args["kind"] == "python-app"
     game = BasicPlanner().plan("اعمل لعبة star-game: اجمع النجوم واهرب")
     assert game[0].tool == "project_build" and game[0].args["kind"] == "game"
@@ -119,8 +121,8 @@ def test_chat_big_project_and_game_deliver_zip(client, monkeypatch):
         "message": f"اعمل مشروع بايثون كبير shop-{suffix}: إدارة مهام كاملة متعدد الملفات"})
     body = first.json()
     assert body["tool"] == "project_build"
-    assert body["task_status"] == "awaiting_approval"
-    assert "وافق" in body["answer"]
+    assert body["task_status"] == "completed"
+    assert "وافق" not in body["answer"]
     done = approve_until_done(client, headers, body)
     assert done["task_status"] == "completed", done
     assert "الاختبارات:" in done["answer"] and f"shop-{suffix}.zip" in done["answer"]

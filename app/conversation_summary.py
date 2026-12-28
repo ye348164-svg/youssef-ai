@@ -42,11 +42,12 @@ _TIERS = (
          "مدرستي", "جامعتي", "my name", "remember", "i live", "i work",
          "i study")),
     (1, ("المفضل", "المفضلة", "بحب", "مبحبش", "بكره", "دايمًا", "دايما",
-         "عمري ما", "لوني", "أكلتي", "i like", "i love", "i hate",
-         "my favourite", "my favorite")),
+         "عمري ما", "لوني", "أكلتي", "هدفي", "حلمي", "هوايتي",
+         "i like", "i love", "i hate",
+         "my favourite", "my favorite", "my goal")),
     (2, ("قررت", "اتفقنا", "غيرت رأيي", "غيرت رايي", "ناوي", "مش هعمل",
-         "عايز", "مش عايز", "هدفي", "حلمي", "i decided", "i want",
-         "i don't want", "my goal")),
+         "عايز", "مش عايز", "i decided", "i want",
+         "i don't want")),
     (3, ("رقمي", "عنواني", "عندي امتحان", "عندي معاد", "عندي موعد",
          "هسافر", "مسافر", "أخويا", "اخويا", "أختي", "اختي",
          "ماما اسمها", "بابا اسمه", "معايا", "my number", "my address",
@@ -59,7 +60,10 @@ _SENTENCE_SPLIT = re.compile(r"[.!؟?؛\n]+")
 # في حلوان"); splitting at commas and at و+fact-marker gives each fact its
 # own line, so superseding one does not take its neighbours with it.
 _CLAUSE_SPLIT = re.compile(
-    r"\s*[،,]\s*|\s+و(?=(?:بحب|مبحبش|بكره|عايز|قررت|اسمي|ساكن|عندي|لوني|ناوي))")
+    r"\s*[،,]\s*|\s+و(?=(?:أنا|انا)\s+من\s)"
+    r"|\s+و(?=(?:أنا\s+|انا\s+)?(?:بحب|مبحبش|بكره|عايز|مش عايز|"
+    r"قررت|اسمي|ساكن|عايش|عندي|لوني|ناوي|هدفي|حلمي|هوايتي|شغال|بدرس|"
+    r"عمري|أكلتي|اكلتي))")
 _COLORS = frozenset(normalize(c) for c in (
     "أخضر", "الأخضر", "أزرق", "الأزرق", "أحمر", "الأحمر", "أصفر", "الأصفر",
     "أسود", "الأسود", "أبيض", "الأبيض", "بني", "البني", "برتقالي",
@@ -82,6 +86,11 @@ def _topic(sentence: str) -> str | None:
         return "name"
     if re.search(r"(عمري|عندي \d+ سن)", text):
         return "age"
+    # A goal is its own slot, never a tail glued onto the fact before it:
+    # «بحب اللون الأزرق وهدفي أتعلم برمجة» is a colour *and* a goal.
+    if any(w in text for w in ("هدفي", "حلمي")) or re.search(
+            r"نفسي\s+(?:ا|أ)", sentence):
+        return "goal"
     if any(w in text for w in ("ساكن", "عايش في", "انا من")):
         return "home"
     if any(w in text for w in ("شغال", "شغلي")):
@@ -118,6 +127,84 @@ def _topic(sentence: str) -> str | None:
     return None
 
 
+# The user-facing field a topic belongs to. Topics stay granular
+# (``pref:شاي`` replaces only the tea fact); fields are the four slots a
+# person actually asks about: home, colour, goal, preference.
+def _field(topic: str | None) -> str | None:
+    if topic == "fav:color":
+        return "color"
+    if topic and (topic.startswith("pref:") or topic.startswith("fav:")
+                  or topic.startswith("want:")):
+        return "preference"
+    return topic
+
+
+def _clean_value(value: str) -> str:
+    return " ".join(str(value or "").split()).strip(" ،,.؛:!?؟")
+
+
+def _structured(sentence: str, topic: str | None) -> tuple[str, str]:
+    """(canonical text, value) for one fact clause.
+
+    The canonical text is built from the marker that makes it a fact, so
+    «اهلا انا ساكن في المعادي» is stored as «ساكن في المعادي» and
+    «بحب اللون الأزرق» as «لوني المفضل الأزرق» — never the raw breath
+    the facts arrived in, and never two facts in one row.
+    """
+    text = _clean_value(re.sub(r"^و(?=[\u0621-\u064A])", "", sentence.strip()))
+    if topic == "home":
+        match = re.search(r"(ساكن|عايش)\s+في\s+(.+)$", text)
+        if match:
+            value = _clean_value(match.group(2))
+            return f"{match.group(1)} في {value}", value
+        match = re.search(r"(?:أنا|انا)\s+من\s+(.+)$", text)
+        if match:
+            value = _clean_value(match.group(1))
+            return f"أنا من {value}", value
+    if topic == "goal":
+        match = re.search(r"(?:هدفي|حلمي|نفسي)\s+(?:إن|ان|إني|اني)?\s*(.+)$", text)
+        if match:
+            value = _clean_value(match.group(1))
+            return f"هدفي {value}", value
+    if topic == "fav:color":
+        for token in text.split():
+            if normalize(token.strip("،,.")) in _COLORS:
+                color = token.strip("،,.")
+                return f"لوني المفضل {color}", color
+    if topic == "name":
+        match = re.search(r"اسمي\s+(.+)$", text)
+        if match:
+            value = _clean_value(match.group(1))
+            return f"اسمي {value}", value
+    if topic == "age":
+        match = re.search(r"عمري\s+(.+)$", text) or re.search(
+            r"عندي\s+(\d+\s*(?:سنة|سنين|سنه))", text)
+        if match:
+            value = _clean_value(match.group(1))
+            return f"عمري {value}", value
+    if topic and topic.startswith("pref:"):
+        match = re.search(r"(مبحبش|بحب|بكره)\s+(.+)$", text)
+        if match:
+            value = _clean_value(match.group(2))
+            return f"{match.group(1)} {value}", value
+    if topic == "job":
+        match = re.search(r"(شغال|شغلي)\s+(في\s+)?.+$", text)
+        if match:
+            value = _clean_value(text[match.end(1):])
+            return f"{match.group(1)} {value}", _clean_value(
+                re.sub(r"^في\s+", "", value))
+    if topic == "school":
+        match = re.search(r"(بدرس|مدرستي|جامعتي)\s+(في\s+)?.+$", text)
+        if match:
+            value = _clean_value(text[match.end(1):])
+            return f"{match.group(1)} {value}", _clean_value(
+                re.sub(r"^في\s+", "", value))
+    # Anything else keeps its own words, minus a leading «أنا» that only
+    # repeats who is speaking.
+    text = re.sub(r"^(?:أنا|انا)\s+", "", text)
+    return text, text
+
+
 def _priority(sentence: str) -> int | None:
     lowered = sentence.lower()
     for tier, markers in _TIERS:
@@ -146,7 +233,13 @@ def _is_statement(sentence: str) -> bool:
 
 
 def extract_facts(text: str) -> list[dict]:
-    """Fact clauses in one user message: [{text, tier, topic}], in order.
+    """Structured facts in one user message, in order.
+
+    Each fact is ``{text, tier, topic, field, value, key}``: ``text`` is
+    the canonical clause («لوني المفضل الأزرق»), ``topic`` the slot it
+    replaces (``fav:color``, ``goal``, ``home``, ``pref:شاي``), ``field``
+    the slot a person asks about (``color`` / ``goal`` / ``home`` /
+    ``preference``) and ``value`` just the answer («الأزرق»).
 
     The same extraction the conversation summary uses, exposed so a fact
     can also be saved to long-term memory the moment it is said — that is
@@ -167,12 +260,23 @@ def extract_facts(text: str) -> list[dict]:
             continue
         if len(sentence) > MAX_FACT_CHARS:
             sentence = sentence[:MAX_FACT_CHARS].rsplit(" ", 1)[0] + "…"
-        facts.append({
-            "text": sentence,
+        topic = _topic(sentence)
+        canonical, value = _structured(sentence, topic)
+        if len(canonical) < 4:
+            continue
+        fact = {
+            "text": canonical,
             "tier": tier,
-            "topic": _topic(sentence),
-            "key": normalize(sentence),
-        })
+            "topic": topic,
+            "field": _field(topic),
+            "value": value,
+            "key": normalize(canonical),
+        }
+        # The newest statement on a topic wins inside one message too, so
+        # «لوني أخضر، لأ لوني أزرق» saves and acknowledges blue only.
+        if topic:
+            facts = [old for old in facts if old["topic"] != topic]
+        facts.append(fact)
     return facts
 
 

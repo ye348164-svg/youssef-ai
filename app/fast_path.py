@@ -166,7 +166,7 @@ _SECRET_MARKERS = (
 )
 _REMEMBER_PREFIX = re.compile(
     r"^(?:افتكر|احفظ|خلي بالك|خد بالك)\s+(?:إن|ان|إني|اني|أن|إنه|انه)?\s*[:：]?\s*")
-_PROFILE_TOPICS = ("name", "age", "home", "job", "school", "fav:color")
+_PROFILE_TOPICS = ("name", "age", "home", "job", "school", "fav:color", "goal")
 # A message that is only facts gets a short acknowledgement; a fact inside
 # a request is saved silently and the request itself is answered.
 _REQUEST_MARKERS = (
@@ -194,14 +194,14 @@ def capture_facts(message: str) -> list[dict]:
             clause = _REMEMBER_PREFIX.sub("", fact["text"]).strip(" ،,")
             if len(clause) < 4:
                 continue
-            # Profile facts and preferences are kept across conversations;
-            # passing numbers/dates («عندي امتحان بكره») stay in the
-            # conversation summary where they belong.
-            if fact["tier"] > 1 and fact["topic"] not in ("age",) and not explicit:
+            # Profile facts, preferences and the goal are kept across
+            # conversations; passing numbers/dates («عندي امتحان بكره»)
+            # stay in the conversation summary where they belong.
+            if fact["tier"] > 1 and fact["topic"] not in ("age", "goal") \
+                    and not explicit:
                 continue
-            kind = "preference" if fact["tier"] == 1 else "fact"
-            if fact["topic"] and fact["topic"].startswith("fav:"):
-                kind = "preference"
+            kind = "preference" if fact.get("field") in ("preference", "color") \
+                else "fact"
             result = memory.upsert_auto_fact(clause, kind, fact["topic"])
             saved.append({**fact, "text": clause, "id": result.get("id")})
         if explicit and not saved:
@@ -222,7 +222,9 @@ def fact_acknowledgement(message: str, saved: list[dict]) -> str | None:
     lowered = (message or "").lower()
     if any(marker in lowered for marker in _REQUEST_MARKERS):
         return None
-    facts = "، و".join(fact["text"] for fact in saved)
+    # Acknowledge in clean second-person Egyptian, fact by fact — never
+    # the raw first-person breath the facts arrived in.
+    facts = "، و".join(_second_person(fact["text"]) for fact in saved)
     return f"تمام، حفظتها وهفتكرها حتى في محادثة جديدة: {facts}."
 
 
@@ -235,6 +237,8 @@ _RECALL_TOPICS = (
     ("fav:color", ("لوني", "لون ايه", "لون إيه", "بحب لون", "اللون المفضل")),
     ("school", ("بدرس فين", "مدرستي", "جامعتي", "بدرس")),
     ("job", ("شغال ايه", "شغال إيه", "شغلي", "وظيفتي")),
+    ("goal", ("هدفي ايه", "هدفي إيه", "هدفي", "حلمي ايه", "حلمي إيه", "حلمي",
+              "أهدافي", "اهدافي", "my goal")),
     ("pref", ("بحب ايه", "بحب إيه", "مبحبش ايه", "هوايتي", "المفضل")),
 )
 _RECALL_ALL = (
@@ -245,11 +249,14 @@ _RECALL_ALL = (
 _SECOND_PERSON = (
     ("مبحبش", "مبتحبش"), ("بحب", "بتحب"), ("اسمي", "اسمك"),
     ("لوني", "لونك"), ("عمري", "عمرك"), ("عندي", "عندك"),
+    ("هدفي", "هدفك"), ("حلمي", "حلمك"),
     ("بدرس", "بتدرس"), ("أنا من", "إنت من"), ("انا من", "إنت من"),
     ("أنا ساكن", "إنت ساكن"), ("انا ساكن", "إنت ساكن"),
+    ("ساكن", "إنت ساكن"), ("عايش", "إنت عايش"),
     ("أنا عايش", "إنت عايش"), ("انا عايش", "إنت عايش"),
     ("مدرستي", "مدرستك"), ("جامعتي", "جامعتك"), ("شغلي", "شغلك"),
-    ("هوايتي", "هوايتك"), ("عنواني", "عنوانك"),
+    ("شغال", "إنت شغال"), ("هوايتي", "هوايتك"), ("عنواني", "عنوانك"),
+    ("أكلتي", "أكلتك"), ("اكلتي", "أكلتك"),
 )
 
 
@@ -257,7 +264,15 @@ def _second_person(clause: str) -> str:
     text = clause.strip()
     for first, second in _SECOND_PERSON:
         if text.startswith(first):
-            return second + text[len(first):]
+            out = second + text[len(first):]
+            if first in ("هدفي", "حلمي"):
+                # «هدفك أتعلم برمجة» -> «هدفك تتعلم برمجة»: the goal's
+                # first-person verb follows its new owner.
+                out = re.sub(r"^(هدفك|حلمك)\s+أ(?=[\u0621-\u064A])",
+                             r"\1 ت", out)
+                out = re.sub(r"^(هدفك|حلمك)\s+ا(?![ل][\u0621-\u064A])"
+                             r"(?=[\u0621-\u064A])", r"\1 ت", out)
+            return out
     text = re.sub(r"^أنا\s+", "إنت ", text)
     text = re.sub(r"^انا\s+", "إنت ", text)
     return text
@@ -273,23 +288,59 @@ def _topic_of_row(row: dict) -> str | None:
     return _topic(str(row.get("content") or ""))
 
 
+def _saved_facts(rows: list[dict]) -> list[dict]:
+    """Saved rows as structured facts, newest first, one per topic.
+
+    A legacy row saved raw («بحب اللون الأزرق وهدفي أتعلم برمجة» under
+    ``auto:fav:color``) is re-extracted on read, so its colour and its
+    goal answer as two clean facts instead of one glued sentence — the
+    live data heals without a migration.
+    """
+    facts: list[dict] = []
+    seen_topics: set[str] = set()
+    for row in rows:  # newest first; first fact per topic wins
+        extracted = extract_facts(str(row.get("content") or ""))
+        if not extracted:
+            extracted = [{"text": str(row.get("content") or ""),
+                          "topic": _topic_of_row(row)}]
+        for fact in extracted:
+            topic = fact.get("topic")
+            if topic and topic in seen_topics:
+                continue
+            if topic:
+                seen_topics.add(topic)
+            facts.append({**fact, "row": row})
+    return facts
+
+
 def recall_answer(message: str) -> str | None:
     """Answer a personal question from saved facts, or None to fall through.
 
-    Falling through matters: when nothing is saved, the conversation
-    history or the model may still know, and inventing «مش فاكر» here
-    would be its own failure.
+    One question may ask for several facts («ساكن فين وبحب لون إيه
+    وهدفي إيه؟»); each asked topic is answered from its own row, in the
+    order it was asked. Falling through matters: when nothing is saved,
+    the conversation history or the model may still know, and inventing
+    «مش فاكر» here would be its own failure.
     """
     text = " ".join((message or "").strip().split())
-    if not text or len(text) > 160:
+    if not text or len(text) > 240:
         return None
     folded = normalize(text)
     wants_all = any(normalize(p) in folded for p in _RECALL_ALL)
-    asked: list[str] = []
+    asked: list[tuple[int, str]] = []
     for topic, phrases in _RECALL_TOPICS:
-        if any(normalize(p) in folded for p in phrases):
-            asked.append(topic)
-    if not wants_all and not asked:
+        positions = [folded.find(normalize(p)) for p in phrases
+                     if normalize(p) in folded]
+        if positions:
+            asked.append((min(positions), topic))
+    asked_topics = [topic for _at, topic in sorted(asked)]
+    # «لوني المفضل إيه؟» asks for the colour, not for every preference
+    # that happens to share the word «المفضل».
+    if "fav:color" in asked_topics and not any(
+            normalize(p) in folded
+            for p in ("بحب ايه", "بحب إيه", "مبحبش ايه", "هوايتي")):
+        asked_topics = [t for t in asked_topics if t != "pref"]
+    if not wants_all and not asked_topics:
         return None
     # A recall phrase must look like a question about the user, not a
     # statement that happens to contain «ساكن» (that is capture's job).
@@ -305,25 +356,31 @@ def recall_answer(message: str) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     if wants_all:
-        chosen = [row for row in rows if str(row.get("tags") or "").startswith("auto:")]
-        if not chosen:
+        auto_rows = [row for row in rows
+                     if str(row.get("tags") or "").startswith("auto:")]
+        facts = _saved_facts(auto_rows)
+        if not facts:
             return None
-        facts = "، و".join(_second_person(row["content"]) for row in reversed(chosen[:8]))
-        return f"أيوه فاكرك: {facts}."
+        # Oldest first reads like a person listing what they know.
+        listing = "، و".join(_second_person(fact["text"])
+                              for fact in reversed(facts[:8]))
+        return f"أيوه فاكرك: {listing}."
+    saved = _saved_facts(rows)
     chosen: list[dict] = []
-    for topic in asked:
-        for row in rows:  # newest first; first match per topic wins
-            row_topic = _topic_of_row(row)
-            if row_topic == topic or (
-                    topic == "pref" and row_topic
-                    and (row_topic.startswith("pref:") or row_topic.startswith("fav:"))):
-                if row not in chosen:
-                    chosen.append(row)
+    for topic in asked_topics:
+        for fact in saved:  # newest first; first match per topic wins
+            fact_topic = fact.get("topic")
+            if fact_topic == topic or (
+                    topic == "pref" and fact_topic
+                    and (fact_topic.startswith("pref:")
+                         or fact_topic.startswith("fav:"))):
+                if fact not in chosen:
+                    chosen.append(fact)
                 break
     if not chosen:
         return None
-    facts = "، و".join(_second_person(row["content"]) for row in chosen)
-    return f"أيوه فاكر: {facts}."
+    listing = "، و".join(_second_person(fact["text"]) for fact in chosen)
+    return f"أيوه فاكر: {listing}."
 
 
 # ------------------------------------------------------------------ entry point

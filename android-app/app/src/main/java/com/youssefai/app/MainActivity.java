@@ -20,7 +20,6 @@ import android.graphics.drawable.StateListDrawable;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
-import android.media.PlaybackParams;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -82,7 +81,7 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI 3.1 design tokens: minimal chat simplicity, blue
+    // X AI 4.0 design tokens: minimal chat simplicity, blue
     // accent, calm blue-grey surfaces, one blue accent (the dot
     // in the X. mark) reserved for action/state. 8dp spacing rhythm,
     // 18-28dp radii, bold display type over quiet 13-14sp support text.
@@ -109,6 +108,16 @@ public class MainActivity extends Activity {
     private TextView typing;
     private boolean sending;
     private boolean deepThinking;
+    // Bumped when the user barges in while X AI is still thinking, so
+    // the late reply is discarded instead of talking over them.
+    private int chatGeneration;
+    private Button composerSend;
+    private boolean voicePrewarmed;
+    // Local cache of common-phrase audio (wake greeting etc.), keyed
+    // by voice+settings+text, so live prompts play instantly offline
+    // of a fresh server round-trip.
+    private final Map<String, File> speechFileCache = new HashMap<>();
+    private final List<SeekBar> voiceSliders = new ArrayList<>();
     private LinearLayout attachmentPreview;
     private Uri attachmentUri;
     private String attachmentName = "";
@@ -221,7 +230,7 @@ public class MainActivity extends Activity {
         Runnable next = () -> {
             if (!voiceMode || !liveConversation) return;
             if (command.isEmpty()) {
-                setVoiceStatus("سامعك… اتكلم");
+                setVoiceStatus("سامعك، اتكلم.");
                 ensureMicPermission("live");
             } else {
                 sendChatMessage(command, true);
@@ -257,7 +266,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 3.1 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 4.0 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -508,7 +517,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 3.1 · الحفظ تلقائي", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 4.0 · الحفظ تلقائي", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -590,9 +599,12 @@ public class MainActivity extends Activity {
         bar.addView(chatInput, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         Button send = roundButton("≋", WHITE, GREEN, 24);
+        composerSend = send;
         send.setContentDescription("محادثة لايف");
         send.setElevation(dp(6));
         send.setOnClickListener(v -> {
+            v.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.KEYBOARD_TAP);
             if (chatInput.getText().toString().trim().isEmpty()
                     && attachmentUri == null) showVoice();
             else sendMessage();
@@ -601,14 +613,11 @@ public class MainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence t, int a,
                     int b, int c) {}
             @Override public void onTextChanged(CharSequence t, int a,
-                    int b, int c) {
-                boolean hasText = t.toString().trim().length() > 0;
-                send.setText(hasText ? "↑" : "≋");
-                send.setContentDescription(hasText ? "ابعت" : "محادثة لايف");
-            }
+                    int b, int c) { refreshComposerAction(); }
             @Override public void afterTextChanged(Editable t) {}
         });
         bar.addView(send, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        refreshComposerAction();
         root.addView(bar);
         root.addView(bottomNav("chat"), match());
 
@@ -624,6 +633,24 @@ public class MainActivity extends Activity {
             addBubble("أهلًا " + Store.name(this) + "! أنا X AI. "
                     + "اسألني أي حاجة، أو اختار بداية سريعة:", false);
             addSuggestionChips();
+        }
+        prewarmVoiceCache();
+    }
+
+    /** Blue circle morph: ≋ live when empty, ↑ send with text/attachment. */
+    private void refreshComposerAction() {
+        if (composerSend == null) return;
+        boolean hasContent = attachmentUri != null || (chatInput != null
+                && chatInput.getText().toString().trim().length() > 0);
+        String glyph = hasContent ? "↑" : "≋";
+        if (!glyph.equals(composerSend.getText().toString())) {
+            composerSend.setText(glyph);
+            composerSend.setContentDescription(hasContent ? "ابعت" : "محادثة لايف");
+            composerSend.animate().scaleX(1.14f).scaleY(1.14f)
+                    .setDuration(110)
+                    .withEndAction(() -> composerSend.animate()
+                            .scaleX(1f).scaleY(1f).setDuration(140).start())
+                    .start();
         }
     }
 
@@ -673,24 +700,55 @@ public class MainActivity extends Activity {
             });
             root.addView(rowButton, match());
         }
+        // Live / keys / wake-word shortcuts with their real state.
+        Button liveRow = primaryButton("🎙  لايف — كلمني بصوت مصري");
+        liveRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        liveRow.setOnClickListener(v -> showVoice());
+        root.addView(liveRow, match());
+        Button keysRow = secondaryButton("🔑  المفاتيح والإعدادات");
+        keysRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        keysRow.setOnClickListener(v -> showSettings());
+        root.addView(keysRow, match());
+        boolean wakeOn = Store.wakeWordEnabled(this);
+        Button wakeRow = secondaryButton(wakeOn
+                ? "🗣  كلمة التنبيه «إكس ايه آي» — شغالة ●"
+                : "🗣  كلمة التنبيه «إكس ايه آي» — مقفولة ○");
+        wakeRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        wakeRow.setOnClickListener(v -> showSettings());
+        root.addView(wakeRow, match());
+        if (Store.isOwner(this)) {
+            Button ownerRow = secondaryButton("👑  لوحة المالك");
+            ownerRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            ownerRow.setOnClickListener(v -> showOwnerPanel());
+            root.addView(ownerRow, match());
+        }
         root.addView(text("YE · صاحب المشروع يوسف", 12, FAINT, true), match());
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
         scroll.addView(root);
         setContentView(scroll);
-        animateScreen(scroll);
+        // Drawer slides in from the start edge, then rows stagger.
+        root.setTranslationX(dp(56));
+        root.setAlpha(0f);
+        root.animate().translationX(0f).alpha(1f).setDuration(300)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        stagger(root);
     }
 
-    /** + menu: camera/photos/files/add-ons/deeper thinking. */
+    /** + menu: camera/photos/files/add-ons/deeper thinking/live. */
     private void showPlusMenu() {
         String[] options = {"📷  كاميرا", "🖼  صور", "📎  ملفات",
+                "🎙  محادثة لايف",
                 "🧩  إضافات وأدوات",
-                deepThinking ? "🧠  تفكير أعمق ✓" : "🧠  تفكير أعمق"};
+                deepThinking ? "🧠  تفكير أعمق ✓ شغال" : "🧠  تفكير أعمق"};
         new AlertDialog.Builder(this)
                 .setTitle("ضيف أو فعّل")
                 .setItems(options, (dialog, which) -> {
-                    if (which <= 2) pickAttachment();
-                    else if (which == 3) showSettings();
+                    if (which == 0) pickAttachment("image/*");
+                    else if (which == 1) pickAttachment("image/*");
+                    else if (which == 2) pickAttachment("*/*");
+                    else if (which == 3) showVoice();
+                    else if (which == 4) showSettings();
                     else {
                         deepThinking = !deepThinking;
                         toast(deepThinking
@@ -847,17 +905,21 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void pickAttachment() {
+    private void pickAttachment() { pickAttachment("*/*"); }
+
+    private void pickAttachment(String mime) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "image/*", "video/*", "audio/*", "application/pdf",
-                "text/*", "application/msword",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "application/vnd.ms-excel",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "application/zip"});
+        intent.setType(mime);
+        if ("*/*".equals(mime)) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "image/*", "video/*", "audio/*", "application/pdf",
+                    "text/*", "application/msword",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.ms-excel",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/zip"});
+        }
         startActivityForResult(intent, PICK_ATTACHMENT);
     }
 
@@ -888,6 +950,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshAttachmentPreview() {
+        refreshComposerAction();
         if (attachmentPreview == null) return;
         attachmentPreview.removeAllViews();
         if (attachmentUri == null) {
@@ -973,6 +1036,7 @@ public class MainActivity extends Activity {
                                  boolean showUserBubble) {
         if (message.isEmpty() || sending) return;
         sending = true;
+        final int generation = ++chatGeneration;
         if (!voiceMode && showUserBubble) addBubble(message, true);
         if (needsPhoneControl(message) && !Store.paired(this)) {
             // Permission is asked only when a request actually needs it.
@@ -999,8 +1063,8 @@ public class MainActivity extends Activity {
         if (voiceMode) setVoiceStatus("X AI بيفكر…");
         else setTyping("X AI بيكتب…");
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (!sending) return;
-            if (voiceMode) setVoiceStatus("استنى شوية، لسه بيفكر…");
+            if (!sending || generation != chatGeneration) return;
+            if (voiceMode) setVoiceStatus("استنى شوية، لسه بيفكر.");
             else if (typing != null) setTyping("استنى شوية، لسه بيكتب…");
         }, 6000);
         new Thread(() -> {
@@ -1014,6 +1078,7 @@ public class MainActivity extends Activity {
                 String answer = reply.optString("answer", "");
                 String notice = reply.optString("notice", "");
                 runOnUiThread(() -> {
+                    if (generation != chatGeneration) return; // barged in
                     String shown = answer.isEmpty() ? "السيرفر ما ردش بنص." : answer;
                     if (voiceMode) {
                         setVoiceStatus(shown);
@@ -1028,6 +1093,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 // Honest server message (e.g. intelligence not enabled yet).
                 runOnUiThread(() -> {
+                    if (generation != chatGeneration) return; // barged in
                     if (voiceMode) {
                         setVoiceStatus(e.getMessage());
                         if (speakReply) speak(e.getMessage(), false);
@@ -1105,6 +1171,8 @@ public class MainActivity extends Activity {
                 {"🖼", "صورة: اعمل لي صورة حلوة"},
                 {"✍", "كتابة: اكتب لي نص قصير"},
                 {"🎮", "لعبة: اعمل لي لعبة صغيرة"},
+                {"🗂", "خطة: اعمل لي خطة لليوم"},
+                {"🧠", "تفكير: فكّر معايا في فكرة"},
         };
         LinearLayout chips = column();
         for (int i = 0; i < starters.length; i += 2) {
@@ -1293,18 +1361,20 @@ public class MainActivity extends Activity {
         showChat();
     }
 
-    /** Barge-in: stop the server voice now and listen immediately. */
+    /** Barge-in: stop the server voice (or a pending reply) now and
+     *  listen immediately. Works while speaking AND while thinking. */
     private void interruptAndListen() {
-        if (!voiceMode) return;
-        if (speaking) {
-            stopSpeech();
-            liveConversation = true;
-            setVoiceStatus("تمام، سامعك… اتكلم");
-            ensureMicPermission("live");
-        } else if (!listening && !sending && !recording) {
-            liveConversation = true;
-            ensureMicPermission("live");
+        if (!voiceMode || listening || recording) return;
+        if (voiceCircle != null) voiceCircle.performHapticFeedback(
+                android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        stopSpeech();
+        if (sending) {
+            chatGeneration++;  // discard the late reply
+            sending = false;
         }
+        liveConversation = true;
+        setVoiceStatus("تمام، سامعك، اتكلم.");
+        ensureMicPermission("live");
     }
 
     private GradientDrawable orbBg(int accent) {
@@ -1327,24 +1397,35 @@ public class MainActivity extends Activity {
     }
 
     private void setVoiceState(String state) {
+        // One blue family, four readable states: listening (bright,
+        // voice-driven), thinking (deep, slow), speaking (blue,
+        // steady pulse), error (red), ready (calm).
+        boolean error = "خطأ".equals(state);
+        boolean thinking = "بيفكر".equals(state);
         if (voiceState != null) {
             voiceState.setText(state);
-            int fg = "بيفكر".equals(state) ? AMBER : GREEN;
-            int bg = "بيفكر".equals(state) ? Color.rgb(43, 34, 12) : GREEN_SOFT;
+            int fg = error ? DANGER : thinking ? LIME_LIGHT : GREEN;
+            int bg = error ? Color.rgb(43, 18, 18) : GREEN_SOFT;
             voiceState.setTextColor(fg);
             voiceState.setBackground(gradient(new int[]{bg, bg},
                     GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
-                    "بيفكر".equals(state) ? AMBER : GREEN_DARK));
+                    error ? DANGER : GREEN_DARK));
         }
         if (voiceCircle != null) {
-            voiceCircle.setBackground(orbBg(
-                    "بيفكر".equals(state) ? AMBER : GREEN));
+            voiceCircle.setBackground(orbBg(error ? DANGER : GREEN));
             voiceCircle.setTextColor(WHITE);
+            voiceCircle.setContentDescription("بيتكلم".equals(state)
+                    || thinking
+                    ? "دوس عشان تقاطع وتتكلم" : "دوس عشان تتكلم");
         }
-        if ("بيسمع".equals(state)) pulseVoiceCircle(650);
-        else if ("بيفكر".equals(state)) pulseVoiceCircle(420);
+        if ("بيسمع".equals(state)) {
+            // RMS level drives the orb; no canned pulse fighting it.
+            if (voiceCircle != null) voiceCircle.clearAnimation();
+        } else if (thinking) pulseVoiceCircle(520);
         else if ("بيتكلم".equals(state)) pulseVoiceCircle(800);
-        else pulseVoiceCircle(1500);
+        else if (error) {
+            if (voiceCircle != null) shake(voiceCircle);
+        } else pulseVoiceCircle(1500);
         updateVoiceButtons();
     }
 
@@ -1420,12 +1501,20 @@ public class MainActivity extends Activity {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
-                    setVoiceStatus("سامعك… اتكلم");
+                    setVoiceStatus("سامعك، اتكلم.");
                 }
                 @Override public void onBeginningOfSpeech() {
                     setVoiceStatus("سامعك…");
                 }
-                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onRmsChanged(float rmsdB) {
+                    // The blue orb breathes with your actual voice level.
+                    if (voiceCircle == null || !listening) return;
+                    float level = Math.max(0f, Math.min(1f,
+                            (rmsdB + 2f) / 12f));
+                    float scale = 1f + level * 0.13f;
+                    voiceCircle.animate().scaleX(scale).scaleY(scale)
+                            .setDuration(90).start();
+                }
                 @Override public void onBufferReceived(byte[] buffer) {}
                 @Override public void onEndOfSpeech() {
                     listening = false;
@@ -1484,7 +1573,7 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
         listening = true;
         updateVoiceButtons();
-        setVoiceStatus("سامعك… اتكلم");
+        setVoiceStatus("سامعك، اتكلم.");
         recognizer.startListening(intent);
     }
 
@@ -1612,23 +1701,27 @@ public class MainActivity extends Activity {
         playNextSentence(generation, 0);
     }
 
-    /** First sentences only, so live replies stay short and quick. */
+    /** Sentence chunks for live playback: the first chunk is kept
+     *  short (≤80 chars) so speech starts fast, later chunks are
+     *  prefetched while it plays. Mirrors app/voice.py split. */
     private List<String> shortSentences(String clean) {
         List<String> out = new ArrayList<>();
-        String[] parts = clean.split("(?<=[.!؟?،؛])\\s+");
+        String[] parts = clean.split("(?<=[.!؟?،؛:])\\s+");
         int total = 0;
         for (String part : parts) {
             String sentence = part.trim();
             if (sentence.isEmpty()) continue;
-            if (out.size() >= 3 || total + sentence.length() > 420) break;
-            // Keep each request small so the first audio arrives fast.
-            while (sentence.length() > 160) {
-                int cut = sentence.lastIndexOf(' ', 160);
-                if (cut < 60) cut = 160;
+            if (out.size() >= 5 || total + sentence.length() > 560) break;
+            int limit = out.isEmpty() ? 80 : 170;
+            while (sentence.length() > limit) {
+                int cut = sentence.lastIndexOf(' ', limit);
+                if (cut < limit / 3) cut = limit;
                 out.add(sentence.substring(0, cut).trim());
                 sentence = sentence.substring(cut).trim();
+                limit = 170;
+                if (out.size() >= 5) break;
             }
-            if (!sentence.isEmpty()) out.add(sentence);
+            if (!sentence.isEmpty() && out.size() < 5) out.add(sentence);
             total += sentence.length();
         }
         if (out.isEmpty()) out.add(clean.substring(0, Math.min(420, clean.length())));
@@ -1649,7 +1742,7 @@ public class MainActivity extends Activity {
             speechDone = null;
             if (done != null) { done.run(); return; }
             if (voiceMode && speechContinueLive && liveConversation) {
-                setVoiceStatus("دورك، سامعك…");
+                setVoiceStatus("دورك، سامعك.");
                 maybeListenAgain();
             } else if (voiceMode) {
                 setVoiceState("جاهز");
@@ -1660,6 +1753,7 @@ public class MainActivity extends Activity {
         if (ready != null && ready.isFile() && ready.length() > 0) {
             playSpeechFile(generation, index, ready);
             prefetchSentence(generation, index + 1);
+            prefetchSentence(generation, index + 2);
             return;
         }
         String sentence = speechQueue.get(index);
@@ -1671,6 +1765,7 @@ public class MainActivity extends Activity {
                     if (generation != speechGeneration) return;
                     playSpeechFile(generation, index, audio);
                     prefetchSentence(generation, index + 1);
+                    prefetchSentence(generation, index + 2);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> speechFailed(generation, e));
@@ -1716,15 +1811,8 @@ public class MainActivity extends Activity {
                 return true;
             });
             player.prepare();
-            try {
-                player.setPlaybackParams(new PlaybackParams()
-                        .setSpeed(effectiveSpeed())
-                        .setPitch(effectivePitch()));
-                float volume = 0.65f + 0.35f * effectiveEnergy() / 100f;
-                player.setVolume(volume, volume);
-            } catch (Exception ignored) {
-                // Some devices reject playback params; plain audio is fine.
-            }
+            // Speed/pitch/energy were applied by the server during
+            // synthesis; applying them again here would double them.
             player.start();
             if (voiceMode) setVoiceState("بيتكلم");
         } catch (Exception e) {
@@ -1757,10 +1845,67 @@ public class MainActivity extends Activity {
         if (done != null) done.run();
     }
 
-    /** POST /api/voice/speak {text} -> MP3 bytes in cache. */
+    /** Common live phrases, mirrored from app/voice.py COMMON_PHRASES. */
+    private static final String[] COMMON_PHRASES = {
+            "أهلًا عايز إيه؟", "سامعك، اتكلم.", "تمام، سامعك، اتكلم.",
+            "دورك، سامعك.", "استنى شوية، لسه بيفكر.",
+            "ما سمعتش كلام واضح، حاول تاني.", "حاضر، بجهز الرد.",
+            "تمام، خلصت."};
+
+    /** Warm server + local cache with the live phrases, once, quietly.
+     *  The wake greeting then plays instantly instead of waiting. */
+    private void prewarmVoiceCache() {
+        if (voicePrewarmed || Store.session(this).isEmpty()) return;
+        voicePrewarmed = true;
+        activeSpeakVoice = savedVoice();
+        new Thread(() -> {
+            for (String phrase : COMMON_PHRASES) {
+                try {
+                    fetchSpeakAudio(phrase, "prewarm.mp3");
+                } catch (Exception ignored) {
+                    break;  // offline: live will fetch on demand
+                }
+            }
+        }).start();
+    }
+
+    private int effectiveRatePercent() {
+        return Math.max(-50, Math.min(50,
+                Math.round((effectiveSpeed() - 1f) * 100f)));
+    }
+
+    private int effectivePitchHz() {
+        // Slider ratio 1.23 == the owner tone's +28Hz on Shakir.
+        return Math.max(-50, Math.min(50,
+                Math.round((effectivePitch() - 1f) * 122f)));
+    }
+
+    /** POST /api/voice/speak (or /preview for a draft) -> MP3 file.
+     *  Voice + speed + pitch + energy all go to the server, which
+     *  synthesizes the Egyptian voice (never Google/device TTS);
+     *  short phrases are cached locally by voice+settings+text. */
     private File fetchSpeakAudio(String text, String fileName) throws Exception {
+        boolean preview = previewingDraft;
+        String endpoint = preview ? "/api/voice/preview" : "/api/voice/speak";
+        String cacheKey = endpoint + "|" + voiceServerName(activeSpeakVoice)
+                + "|" + effectiveRatePercent() + "|" + effectivePitchHz()
+                + "|" + effectiveEnergy() + "|" + text;
+        if (text.length() <= 140) {
+            File cached = speechFileCache.get(cacheKey);
+            if (cached != null && cached.isFile() && cached.length() > 0) {
+                return cached;
+            }
+            File onDisk = new File(getCacheDir(),
+                    "voice-cache-" + Integer.toHexString(cacheKey.hashCode())
+                            + ".mp3");
+            if (onDisk.isFile() && onDisk.length() > 0) {
+                speechFileCache.put(cacheKey, onDisk);
+                return onDisk;
+            }
+            fileName = onDisk.getName();
+        }
         HttpURLConnection conn = (HttpURLConnection)
-                new URL(SERVER + "/api/voice/speak").openConnection();
+                new URL(SERVER + endpoint).openConnection();
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(35000);
         conn.setRequestMethod("POST");
@@ -1771,13 +1916,12 @@ public class MainActivity extends Activity {
         if (session != null && !session.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + session);
         }
-        // The server picks the voice timbre (Egyptian/Arabic man/woman,
-        // server voice, never Google TTS). Speed, pitch and energy are
-        // applied on the phone in playSpeechFile, so the user's saved
-        // choice takes effect even if the server ignores extra knobs.
         JSONObject body = new JSONObject().put("text", text)
                 .put("voice", voiceServerName(activeSpeakVoice))
-                .put("use_personal_voice", true);
+                .put("rate_percent", effectiveRatePercent())
+                .put("pitch_hz", effectivePitchHz())
+                .put("energy", effectiveEnergy())
+                .put("use_personal_voice", !preview);
         try (OutputStream out = conn.getOutputStream()) {
             out.write(body.toString().getBytes(StandardCharsets.UTF_8));
         }
@@ -1805,6 +1949,7 @@ public class MainActivity extends Activity {
         try (FileOutputStream out = new FileOutputStream(audio)) {
             out.write(bytes.toByteArray());
         }
+        if (text.length() <= 140) speechFileCache.put(cacheKey, audio);
         return audio;
     }
 
@@ -1877,7 +2022,10 @@ public class MainActivity extends Activity {
     private void setVoiceStatus(String value) {
         if (voiceStatus != null) voiceStatus.setText(value);
         String v = value == null ? "" : value;
-        if (v.contains("سامعك") || v.contains("دورك")) setVoiceState("بيسمع");
+        if (v.contains("معرفناش") || v.contains("مش متاح")
+                || v.contains("وقف (خطأ") || v.contains("من غير إذن")) {
+            setVoiceState("خطأ");
+        } else if (v.contains("سامعك") || v.contains("دورك")) setVoiceState("بيسمع");
         else if (v.contains("بيفكر") || v.contains("بحول كلامك")
                 || v.contains("ببعت الريكورد")) setVoiceState("بيفكر");
         else if (v.contains("بيرد")) setVoiceState("بيتكلم");
@@ -2055,7 +2203,47 @@ public class MainActivity extends Activity {
                     }
                 }).start();
             });
-            keys.addView(save, match());
+            LinearLayout keyActions = row(Gravity.CENTER);
+            keyActions.addView(save, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 2));
+            keyActions.addView(spacer(dp(8)));
+            Button eye = secondaryButton("👁 إظهار");
+            eye.setContentDescription("إظهار أو إخفاء المفتاح قبل الحفظ");
+            eye.setOnClickListener(v -> {
+                boolean hidden = (keyInput.getInputType()
+                        & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
+                keyInput.setInputType(InputType.TYPE_CLASS_TEXT
+                        | (hidden ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                                  : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                keyInput.setSelection(keyInput.getText().length());
+                eye.setText(hidden ? "🙈 إخفاء" : "👁 إظهار");
+            });
+            keyActions.addView(eye, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            keyActions.addView(spacer(dp(8)));
+            Button deleteKey = dangerButton("حذف المحفوظ");
+            deleteKey.setOnClickListener(v -> {
+                deleteKey.setEnabled(false);
+                new Thread(() -> {
+                    try {
+                        Api.delete(SERVER, "/api/settings/keys/" + provider,
+                                "Bearer " + Store.session(this));
+                        runOnUiThread(() -> {
+                            stylePill(statusLine, "مش محفوظ", MUTED, CARD2);
+                            deleteKey.setEnabled(true);
+                            toast("اتحذف المفتاح المحفوظ");
+                        });
+                    } catch (Exception e) {
+                        runOnUiThread(() -> {
+                            deleteKey.setEnabled(true);
+                            toast("الحذف فشل: " + e.getMessage());
+                        });
+                    }
+                }).start();
+            });
+            keyActions.addView(deleteKey, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            keys.addView(keyActions, match());
             keys.addView(divider());
         }
         root.addView(keys, match());
@@ -2256,7 +2444,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 3.1 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 4.0 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -2286,12 +2474,54 @@ public class MainActivity extends Activity {
                 .getString("voice", "eg_male");
     }
 
-    /** Canonical server voice name for a choice id. */
+    /** Canonical server voice name for a choice id. Catalog ids from
+     *  /api/voice/options pass through unchanged. */
     private String voiceServerName(String id) {
+        if (id != null && id.contains("Neural")) return id;
         if ("eg_male".equals(id)) return "ar-EG-ShakirNeural";
         if ("ar_male".equals(id)) return "ar-SA-HamedNeural";
         if ("ar_female".equals(id)) return "ar-SA-ZariyahNeural";
         return "ar-EG-SalmaNeural";
+    }
+
+    private String[][] voiceCatalogOptions;
+    private boolean voiceCatalogExpanded;
+
+    private void renderVoiceOptions(LinearLayout container,
+                                    String[][] options) {
+        container.removeAllViews();
+        java.util.Map<String, Button> buttons = new java.util.HashMap<>();
+        for (int i = 0; i < options.length; i += 2) {
+            LinearLayout pair = row(Gravity.CENTER);
+            for (int k = i; k < Math.min(i + 2, options.length); k++) {
+                String id = options[k][0];
+                Button option = secondaryButton(options[k][1]);
+                option.setTextSize(14);
+                option.setMinHeight(dp(58));
+                option.setOnClickListener(v -> {
+                    draftVoice = id;
+                    for (java.util.Map.Entry<String, Button> entry
+                            : buttons.entrySet()) {
+                        styleVoiceOption(entry.getValue(),
+                                entry.getKey().equals(draftVoice)
+                                        || voiceServerName(entry.getKey())
+                                                .equals(voiceServerName(draftVoice)));
+                    }
+                });
+                buttons.put(id, option);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+                params.setMargins(dp(4), dp(4), dp(4), dp(4));
+                pair.addView(option, params);
+            }
+            container.addView(pair, match());
+        }
+        for (java.util.Map.Entry<String, Button> entry : buttons.entrySet()) {
+            styleVoiceOption(entry.getValue(),
+                    entry.getKey().equals(draftVoice)
+                            || voiceServerName(entry.getKey())
+                                    .equals(voiceServerName(draftVoice)));
+        }
     }
 
     private float savedFloat(String key, float fallback) {
@@ -2327,6 +2557,7 @@ public class MainActivity extends Activity {
         draftSpeed = savedFloat("speed", 1.24f);
         draftPitch = savedFloat("pitch", 1.23f);
         draftEnergy = prefs.getInt("energy", 70);
+        voiceSliders.clear();
 
         LinearLayout card = card();
         card.addView(sectionHeader("🔊", "صوت X AI",
@@ -2341,35 +2572,51 @@ public class MainActivity extends Activity {
                 {"ar_male", "🌍 عربي رجل\nحامد"},
                 {"ar_female", "🌍 عربي ست\nزارية"},
         };
-        java.util.Map<String, Button> optionButtons = new java.util.HashMap<>();
-        for (int i = 0; i < options.length; i += 2) {
-            LinearLayout pair = row(Gravity.CENTER);
-            for (int k = i; k < Math.min(i + 2, options.length); k++) {
-                String id = options[k][0];
-                Button option = secondaryButton(options[k][1]);
-                option.setTextSize(15);
-                option.setMinHeight(dp(64));
-                option.setOnClickListener(v -> {
-                    draftVoice = id;
-                    for (java.util.Map.Entry<String, Button> entry
-                            : optionButtons.entrySet()) {
-                        styleVoiceOption(entry.getValue(),
-                                entry.getKey().equals(draftVoice));
-                    }
-                });
-                optionButtons.put(id, option);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-                params.setMargins(dp(4), dp(4), dp(4), dp(4));
-                pair.addView(option, params);
+        LinearLayout optionsBox = column();
+        renderVoiceOptions(optionsBox, options);
+        card.addView(optionsBox, match());
+        Button allVoices = secondaryButton("كل الأصوات العربية…");
+        allVoices.setOnClickListener(v -> {
+            if (voiceCatalogOptions == null) {
+                toast("لسه بنجيب كتالوج الأصوات من السيرفر…");
+                return;
             }
-            card.addView(pair, match());
-        }
-        for (java.util.Map.Entry<String, Button> entry
-                : optionButtons.entrySet()) {
-            styleVoiceOption(entry.getValue(),
-                    entry.getKey().equals(draftVoice));
-        }
+            voiceCatalogExpanded = !voiceCatalogExpanded;
+            renderVoiceOptions(optionsBox, voiceCatalogExpanded
+                    ? voiceCatalogOptions : options);
+            allVoices.setText(voiceCatalogExpanded
+                    ? "أصوات أقل" : "كل الأصوات العربية ("
+                            + voiceCatalogOptions.length + " صوت)");
+        });
+        card.addView(allVoices, match());
+        // Full catalog from the server (Egyptian first, man/woman);
+        // the four above stay as the offline fallback.
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER, "/api/voice/options",
+                        "Bearer " + Store.session(this));
+                JSONArray voices = reply.optJSONArray("voices");
+                if (voices == null || voices.length() == 0) return;
+                String[][] catalog = new String[voices.length()][2];
+                for (int i = 0; i < voices.length(); i++) {
+                    JSONObject voice = voices.optJSONObject(i);
+                    if (voice == null) continue;
+                    catalog[i][0] = voice.optString("id");
+                    catalog[i][1] = (voice.optBoolean("egyptian")
+                            ? "🇪🇬 " : "🌍 ")
+                            + voice.optString("name") + " — "
+                            + voice.optString("gender_ar") + "\n"
+                            + voice.optString("dialect");
+                }
+                runOnUiThread(() -> {
+                    voiceCatalogOptions = catalog;
+                    allVoices.setText("كل الأصوات العربية ("
+                            + catalog.length + " صوت)");
+                });
+            } catch (Exception ignored) {
+                // Offline: the Egyptian/Arabic four above still work.
+            }
+        }).start();
 
         TextView speedValue = pill("", GREEN, GREEN_SOFT);
         card.addView(sliderRow("السرعة", speedValue,
@@ -2396,6 +2643,39 @@ public class MainActivity extends Activity {
                     energyValue.setText(draftEnergy + "%");
                 }), match());
         energyValue.setText(draftEnergy + "%");
+
+        // Presets mirror VOICE_PRESETS in app/voice.py.
+        String[][] presets = {
+                {"طبيعي", "0", "0", "50"}, {"قوي", "5", "5", "85"},
+                {"حماسي", "15", "10", "100"}, {"هادي", "-10", "-5", "35"},
+                {"عميق", "-5", "-20", "70"}, {"واضح", "-5", "0", "65"},
+        };
+        for (int i = 0; i < presets.length; i += 3) {
+            LinearLayout presetRow = row(Gravity.CENTER);
+            for (int k = i; k < Math.min(i + 3, presets.length); k++) {
+                String[] preset = presets[k];
+                Button chip = secondaryButton(preset[0]);
+                chip.setTextSize(14);
+                chip.setOnClickListener(v -> {
+                    if (voiceSliders.size() < 3) return;
+                    float speed = 1f + Integer.parseInt(preset[1]) / 100f;
+                    float pitch = 1f + Integer.parseInt(preset[2]) / 122f;
+                    voiceSliders.get(0).setProgress(
+                            Math.round((speed - 0.75f) * 200));
+                    voiceSliders.get(1).setProgress(
+                            Math.round((pitch - 0.85f) / 0.003f));
+                    voiceSliders.get(2).setProgress(
+                            Integer.parseInt(preset[3]));
+                    toast("بريست «" + preset[0] + "» — اسمع معاينة واحفظ");
+                });
+                LinearLayout.LayoutParams chipParams =
+                        new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+                chipParams.setMargins(dp(4), dp(4), dp(4), dp(4));
+                presetRow.addView(chip, chipParams);
+            }
+            card.addView(presetRow, match());
+        }
 
         TextView status = text("اختيارك الحالي محفوظ على تليفونك "
                 + "وهيشتغل في اللايف على طول.", 13, MUTED, false);
@@ -2424,6 +2704,28 @@ public class MainActivity extends Activity {
                     .apply();
             status.setText("اتحفظ اختيارك ✓ هيشتغل في اللايف من دلوقتي.");
             toast("اتحفظ اختيار الصوت");
+            voicePrewarmed = false;
+            // Also save on the account, so web/other devices match.
+            // This changes only your playback, never the owner voice.
+            new Thread(() -> {
+                try {
+                    JSONObject body = new JSONObject()
+                            .put("voice", voiceServerName(draftVoice))
+                            .put("rate_percent",
+                                    Math.round((draftSpeed - 1f) * 100f))
+                            .put("pitch_hz",
+                                    Math.round((draftPitch - 1f) * 122f))
+                            .put("energy", draftEnergy);
+                    Api.post(SERVER, "/api/voice/settings", body,
+                            "Bearer " + Store.session(this));
+                    runOnUiThread(() -> status.setText(
+                            "اتحفظ اختيارك على حسابك ✓ هيشتغل في اللايف "
+                                    + "والويب من دلوقتي."));
+                } catch (Exception ignored) {
+                    // Local choice already saved; account sync retries
+                    // next time the user saves.
+                }
+            }).start();
         });
         actions.addView(save, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -2456,6 +2758,7 @@ public class MainActivity extends Activity {
         head.addView(valuePill);
         box.addView(head, match());
         SeekBar slider = new SeekBar(this);
+        voiceSliders.add(slider);
         slider.setMax(100);
         slider.setProgress(Math.max(0, Math.min(100, initial)));
         slider.setProgressTintList(ColorStateList.valueOf(GREEN));

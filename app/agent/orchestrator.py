@@ -3,9 +3,13 @@
 A task moves through these states:
     running -> completed | failed | awaiting_approval | rejected | canceled
 
-When a step uses a tool that changes something (risk "confirm"), the task stops
-at "awaiting_approval" and nothing else runs until a person approves or rejects
-it through the approvals API. After an approval, resume() continues the plan.
+Only a sensitive step (destructive tier: sending/writing on the phone,
+shell/code execution, paid/key video generation, deletion/overwriting)
+stops at "awaiting_approval". Creating new files in the isolated workspace
+runs directly. In a compound plan a failed non-sensitive step is reported
+and the remaining independent steps still run; a step that depends on the
+failed output is skipped, never fed a stale value. The final result is a
+clean Arabic step report, never raw JSON.
 
 A task can also be cancelled while it runs, and a task that ended badly can be
 retried as a fresh attempt. Cancelling moves the task lease's fencing token
@@ -538,9 +542,23 @@ class Orchestrator:
         task = self.get_task(task_id)
 
         outputs: dict[int, object] = {}
+        outcomes: list[dict] = []
         for step in task["steps"]:
             if step["status"] == "done" and step["output"] is not None:
                 outputs[step["step_index"]] = step["output"]
+            if step["action"] == "tool" and step["status"] in ("done", "failed"):
+                outcomes.append({
+                    "index": step["step_index"], "tool": step["tool"],
+                    "description": step["description"],
+                    "ok": step["status"] == "done",
+                    "detail": (self._render(step["output"])
+                               if step["status"] == "done"
+                               else str(step["error"] or "وقعت"))})
+        last_tool_failed = bool(outcomes and not outcomes[-1]["ok"]
+                                and task["steps"] and
+                                max((st["step_index"] for st in task["steps"]
+                                     if st["status"] in ("done", "failed")),
+                                    default=0) == outcomes[-1]["index"])
 
         for step in task["steps"]:
             if step["status"] in ("done", "failed", "rejected"):
@@ -566,7 +584,11 @@ class Orchestrator:
                     approved_args = approval["args"]
 
             if step["action"] == "answer":
-                text = self._fill(str(step["description"] or ""), outputs)
+                description = str(step["description"] or "")
+                if description.startswith("خلصت كل الخطوات"):
+                    text = self._step_report(outcomes)
+                else:
+                    text = self._fill(description, outputs)
                 self._set_step(step["id"], "done", output=text)
                 outputs[step["step_index"]] = text
                 continue
@@ -595,6 +617,26 @@ class Orchestrator:
                 self._settle_stopped_step(task_id, step["id"])
                 return self.get_task(task_id)
 
+            # A step fed by a failed step's output is skipped, not run on a
+            # stale value: «ابحث وبعدين افتكر النتيجة» must not save garbage.
+            # Inspect the raw args: _fill already substituted {{prev}}.
+            token_refs = [m for value in raw_args.values()
+                          if isinstance(value, str)
+                          for m in TOKEN_RE.findall(value)]
+            needs_prev = any(isinstance(v, str)
+                             and "{{prev}}" in v.replace(" ", "")
+                             for v in raw_args.values())
+            missing_ref = any(ref and int(ref) not in outputs
+                              for ref in token_refs)
+            if missing_ref or (needs_prev and last_tool_failed):
+                message = "اتخطيتها لأن الخطوة اللي نتيجتها محتاجاها وقعت"
+                self._set_step(step["id"], "failed", error=message)
+                outcomes.append({"index": step["step_index"], "tool": tool_name,
+                                 "description": step["description"],
+                                 "ok": False, "detail": message})
+                last_tool_failed = True
+                continue
+
             result = self.executor.execute(
                 ExecutionRequest(
                     tool=tool_name,
@@ -613,11 +655,21 @@ class Orchestrator:
                 return self.get_task(task_id)
 
             if not result.ok:
-                # Fail closed: the task stops here, nothing continues after it.
                 message = result.error or "tool failed"
                 self._set_step(step["id"], "failed", error=message)
-                self._finish(task_id, FAILED, error=message)
-                return self.get_task(task_id)
+                outcomes.append({"index": step["step_index"], "tool": tool_name,
+                                 "description": step["description"],
+                                 "ok": False, "detail": message})
+                last_tool_failed = True
+                if self._is_sensitive(tool_name):
+                    # Sensitive failure stops the plan: nothing after a
+                    # failed send/shell/paid step runs unexamined.
+                    self._finish(task_id, FAILED, error=message,
+                                 result=self._step_report(outcomes))
+                    return self.get_task(task_id)
+                # Non-sensitive (local creation/read): report and continue
+                # with the remaining independent steps.
+                continue
 
             # A tool that returned without raising is not proof it worked.
             verified, why = verify_result(tool_name, args, result.output)
@@ -633,20 +685,41 @@ class Orchestrator:
                     outcome="failed",
                     detail=why,
                 )
-                self._finish(task_id, FAILED, error=why)
-                return self.get_task(task_id)
+                outcomes.append({"index": step["step_index"], "tool": tool_name,
+                                 "description": step["description"],
+                                 "ok": False, "detail": why})
+                last_tool_failed = True
+                if self._is_sensitive(tool_name):
+                    self._finish(task_id, FAILED, error=why,
+                                 result=self._step_report(outcomes))
+                    return self.get_task(task_id)
+                continue
 
             self._set_step(step["id"], "done", output=result.output)
             outputs[step["step_index"]] = result.output
+            outcomes.append({"index": step["step_index"], "tool": tool_name,
+                             "description": step["description"], "ok": True,
+                             "detail": self._render(result.output)})
+            last_tool_failed = False
 
         finished = self.get_task(task_id)
         result_value = None
         for step in finished["steps"]:
             if step["status"] == "done" and step["output"] not in (None, ""):
                 result_value = step["output"]
+        tool_outcomes = [o for o in outcomes if o.get("tool")]
+        failed = [o for o in tool_outcomes if not o["ok"]]
+        succeeded = [o for o in tool_outcomes if o["ok"]]
+        if failed and not succeeded:
+            self._finish(task_id, FAILED, error=failed[0]["detail"],
+                         result=self._step_report(outcomes))
+            return self.get_task(task_id)
+        if failed:
+            result_value = self._step_report(outcomes)
         self._finish(task_id, COMPLETED, result=result_value)
-        if result_value is not None:
-            add_memory(f"مهمة الوكيل: {finished['goal']} → {result_value}", kind="task")
+        if result_value is not None and not failed:
+            add_memory(f"مهمة الوكيل: {finished['goal']} → "
+                       f"{str(result_value)[:500]}", kind="task")
         return self.get_task(task_id)
 
     def _still_owner(self) -> bool:
@@ -695,29 +768,133 @@ class Orchestrator:
             )
             return cur.rowcount == 1
 
+    def _is_sensitive(self, tool_name: str) -> bool:
+        """Destructive tier = approval territory; unknown tools fail closed."""
+        try:
+            from ..tools.base import TIER_DESTRUCTIVE
+
+            return self.registry.get(tool_name).tier == TIER_DESTRUCTIVE
+        except Exception:
+            return True
+
+    @classmethod
+    def _step_report(cls, outcomes: list[dict]) -> str:
+        """Clean Arabic step report. Never JSON, never a raw preview."""
+        rows = [o for o in outcomes if o.get("tool")]
+        if not rows:
+            return "خلصت من غير خطوات أدوات."
+        done = sum(1 for o in rows if o["ok"])
+        if done == len(rows):
+            head = "تمام، نفذت كل الخطوات ✅" if len(rows) > 1 else "تمام، نفذت ✅"
+        elif done:
+            head = (f"خلصت {done} من {len(rows)} خطوات ✅ "
+                    "وكملت بعد اللي وقع لأنه مش حساس:")
+        else:
+            head = "معرفتش أنفذ الخطوات دي:"
+        lines = [head]
+        for position, outcome in enumerate(rows, start=1):
+            mark = "✅" if outcome["ok"] else "❌"
+            description = str(outcome.get("description") or outcome.get("tool") or "")
+            description = description.replace(" (محتاج موافقة)", "").strip()
+            detail = " ".join(str(outcome.get("detail") or "").split())[:300]
+            line = f"{position}) {mark} {description}"
+            if detail and detail not in description:
+                line += f" — {detail}"
+            lines.append(line)
+        return "\n".join(lines)
+
     @staticmethod
     def _render(value) -> str:
-        """Turn a step output into a short readable line."""
+        """Turn a step output into a short readable line — never raw JSON."""
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "نعم" if value else "لا"
+        if isinstance(value, (int, float)):
+            return str(value)
         if isinstance(value, str):
-            return value[:MAX_TOKEN_OUTPUT]
+            text = value.strip()
+            if text[:1] in "{[":
+                try:
+                    return Orchestrator._render(json.loads(text))
+                except (ValueError, TypeError):
+                    pass
+            return text[:MAX_TOKEN_OUTPUT]
+        if isinstance(value, list):
+            items = [Orchestrator._render(item) for item in value[:10]]
+            return "، ".join(item for item in items if item)
         if isinstance(value, dict):
-            if "path" in value and "bytes" in value:
-                return f"{value['path']} ({value['bytes']} بايت)"
-            if "count" in value and "entries" in value:
-                # A listing is only useful if the user sees the names. The count
-                # alone tells them nothing about what is actually in the folder.
-                entries = [e for e in value["entries"] if isinstance(e, dict)]
-                names = [str(e.get("name")) for e in entries if e.get("name")][:MAX_LIST_NAMES]
+            if isinstance(value.get("matches"), list):
+                rows = [f"{m.get('path')}:{m.get('line')}"
+                        for m in value["matches"][:8] if isinstance(m, dict)]
+                return (f"بحث الكود عن {value.get('query')}: "
+                        f"{value.get('count', len(rows))} نتيجة"
+                        + (" — " + "، ".join(rows) if rows else ""))
+            if isinstance(value.get("results"), list):
+                rows = [f"{r.get('title')} ({r.get('url')})"
+                        for r in value["results"][:5] if isinstance(r, dict)]
+                return "نتائج البحث: " + ("؛ ".join(rows) or "مفيش نتائج")
+            if isinstance(value.get("reminders"), list):
+                titles = [str(r.get("title")) for r in value["reminders"][:10]
+                          if isinstance(r, dict)]
+                return "التذكيرات: " + ("، ".join(titles) or "مفيش")
+            if isinstance(value.get("entries"), list):
+                names = [str(e.get("name")) for e in value["entries"]
+                         if isinstance(e, dict) and e.get("name")][:MAX_LIST_NAMES]
                 if not names:
                     return "المجلد فارغ"
-                listed = "، ".join(names)
-                rest = len(entries) - len(names)
-                return f"{value['count']} عنصر: {listed}" + (f" و{rest} غيرها" if rest > 0 else "")
-            if "path" in value:
+                rest = len(value["entries"]) - len(names)
+                return (f"{value.get('count', len(names))} عنصر: "
+                        + "، ".join(names)
+                        + (f" و{rest} غيرها" if rest > 0 else ""))
+            if value.get("folder") and value.get("files"):
+                checks = (value.get("tests") or {}).get("checks") or value.get("checks") or []
+                passed = sum(1 for c in checks if isinstance(c, dict) and c.get("ok"))
+                text = (f"المشروع {value['folder']} "
+                        f"({len(value['files'])} ملف")
+                if checks:
+                    text += f"، فحوص {passed}/{len(checks)} عدّت"
+                text += ")"
+                if value.get("zip"):
+                    text += f"، ZIP جاهز: {value['zip']}"
+                if value.get("entry"):
+                    text += f"، البداية: {value['entry']}"
+                return text
+            if value.get("zip"):
+                return (f"ZIP جاهز للتنزيل: {value['zip']} "
+                        f"({value.get('zip_count', '?')} ملف)")
+            if value.get("output") and str(value["output"]).endswith(".mp4"):
+                return (f"الفيديو جاهز: {value['output']} "
+                        f"({value.get('duration_seconds') or '?'} ثانية)")
+            if value.get("saved") and value.get("title"):
+                return f"اتحفظ التذكير: {value['title']}"
+            if isinstance(value.get("checks"), list) and value.get("path"):
+                checks = value["checks"]
+                passed = sum(1 for c in checks if isinstance(c, dict) and c.get("ok"))
+                return f"فحص {value['path']}: {passed}/{len(checks)} عدّى"
+            if value.get("path") and value.get("bytes") is not None:
+                return f"{value['path']} ({value['bytes']} بايت)"
+            if value.get("path"):
                 return str(value["path"])
-            if "expression" in value:
+            if value.get("text"):
+                return str(value["text"])[:MAX_TOKEN_OUTPUT]
+            if value.get("expression") is not None:
                 return str(value["expression"])
-        return json.dumps(value, ensure_ascii=False)[:MAX_TOKEN_OUTPUT]
+            labels = {"count": "العدد", "rows": "الصفوف", "columns": "الأعمدة",
+                      "title": "العنوان", "kind": "النوع", "format": "الصيغة",
+                      "width": "العرض", "height": "الارتفاع",
+                      "duration_seconds": "المدة بالثواني", "bytes": "بايت",
+                      "query": "البحث", "note": "ملحوظة", "status": "الحالة"}
+            parts = []
+            for key, item in value.items():
+                if key in ("ok", "package_zip", "verified", "saved") or item in (None, "", False, [], {}):
+                    continue
+                if isinstance(item, (str, int, float)) and not isinstance(item, bool):
+                    parts.append(f"{labels.get(key, key)}: {item}")
+                if len(parts) >= 6:
+                    break
+            return "، ".join(parts) or "تم التنفيذ"
+        return str(value)[:MAX_TOKEN_OUTPUT]
 
     def _fill(self, value: str, outputs: dict[int, object]) -> str:
         def replace(match):
