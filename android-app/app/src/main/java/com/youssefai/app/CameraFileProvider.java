@@ -35,7 +35,8 @@ public class CameraFileProvider extends ContentProvider {
         File dir = new File(getContext().getCacheDir(), "camera");
         File file = new File(dir, name);
         try {
-            if (!file.getCanonicalPath().startsWith(dir.getCanonicalPath())) {
+            if (!file.getCanonicalPath().startsWith(
+                    dir.getCanonicalPath() + File.separator)) {
                 throw new FileNotFoundException("outside camera dir");
             }
         } catch (java.io.IOException e) {
@@ -49,16 +50,40 @@ public class CameraFileProvider extends ContentProvider {
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode)
             throws FileNotFoundException {
         File file = fileFor(uri);
-        if (mode != null && mode.contains("w")) {
+        // Honour the exact mode: some camera apps open "rw"/"rwt"
+        // and fail if handed a write-only descriptor.
+        String m = mode == null ? "r" : mode;
+        int flags;
+        switch (m) {
+            case "w":
+            case "wt":
+                flags = ParcelFileDescriptor.MODE_CREATE
+                        | ParcelFileDescriptor.MODE_WRITE_ONLY
+                        | ParcelFileDescriptor.MODE_TRUNCATE;
+                break;
+            case "wa":
+                flags = ParcelFileDescriptor.MODE_CREATE
+                        | ParcelFileDescriptor.MODE_WRITE_ONLY
+                        | ParcelFileDescriptor.MODE_APPEND;
+                break;
+            case "rw":
+                flags = ParcelFileDescriptor.MODE_CREATE
+                        | ParcelFileDescriptor.MODE_READ_WRITE;
+                break;
+            case "rwt":
+                flags = ParcelFileDescriptor.MODE_CREATE
+                        | ParcelFileDescriptor.MODE_READ_WRITE
+                        | ParcelFileDescriptor.MODE_TRUNCATE;
+                break;
+            default:
+                flags = ParcelFileDescriptor.MODE_READ_ONLY;
+                break;
+        }
+        if (m.contains("w")) {
             File parent = file.getParentFile();
             if (parent != null) parent.mkdirs();
-            return ParcelFileDescriptor.open(file,
-                    ParcelFileDescriptor.MODE_CREATE
-                            | ParcelFileDescriptor.MODE_WRITE_ONLY
-                            | ParcelFileDescriptor.MODE_TRUNCATE);
         }
-        return ParcelFileDescriptor.open(file,
-                ParcelFileDescriptor.MODE_READ_ONLY);
+        return ParcelFileDescriptor.open(file, flags);
     }
 
     @Override public Cursor query(Uri uri, String[] projection,

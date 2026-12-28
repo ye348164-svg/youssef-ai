@@ -219,6 +219,10 @@ _SUPABASE_FAIL_TTL = 10.0
 
 def _shadow_row(remote: dict) -> dict | None:
     username = f"sb:{remote['id']}"
+    # An unconfirmed Supabase email is not identity proof: never store
+    # it as the shadow row's verified email (owner-email takeover).
+    confirmed = bool(remote.get("email_confirmed"))
+    email = (remote.get("email") or "").strip().lower() if confirmed else ""
     with connect() as c:
         row = c.execute(
             "SELECT id, username, role, status FROM users WHERE username=?",
@@ -230,16 +234,17 @@ def _shadow_row(remote: dict) -> dict | None:
                 "INSERT INTO users(username, password_hash, salt, email) "
                 "VALUES (?, ?, ?, ?)",
                 (username, "supabase-external", "",
-                 (remote.get("email") or "").strip().lower()))
+                 email))
             return {"id": cur.lastrowid,
-                    "username": remote.get("email") or username,
-                    "email": remote.get("email", ""),
+                    "username": email or username,
+                    "email": email, "email_confirmed": confirmed,
                     "supabase_id": remote["id"]}
         c.execute("UPDATE users SET email=?,"
                   " last_seen_at=CURRENT_TIMESTAMP WHERE id=?",
-                  ((remote.get("email") or "").strip().lower(), row["id"]))
-    return {"id": row["id"], "username": remote.get("email") or username,
-            "email": remote.get("email", ""), "supabase_id": remote["id"],
+                  (email, row["id"]))
+    return {"id": row["id"], "username": email or username,
+            "email": email, "email_confirmed": confirmed,
+            "supabase_id": remote["id"],
             "role": row["role"], "status": row["status"]}
 
 

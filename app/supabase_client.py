@@ -217,7 +217,8 @@ class SupabaseClient:
         data = self._request("GET", "/auth/v1/user", token=access_token)
         if not isinstance(data, dict) or not data.get("id"):
             raise SupabaseError(401, "invalid Supabase session")
-        return {"id": data["id"], "email": data.get("email", "")}
+        return {"id": data["id"], "email": data.get("email", ""),
+                "email_confirmed": bool(data.get("email_confirmed_at"))}
 
     # -- PostgREST CRUD, always scoped by the user's own JWT (RLS) -----
     def _table(self, table: str) -> str:
@@ -381,7 +382,9 @@ def _session_payload(data) -> dict:
         "refresh_token": data.get("refresh_token"),
         "expires_in": data.get("expires_in"),
         # Sign-up with email confirmation returns a user but no session.
-        "needs_email_confirmation": not data.get("access_token"),
+        "email_confirmed": bool(user.get("email_confirmed_at")),
+        "needs_email_confirmation": not data.get("access_token")
+        or not user.get("email_confirmed_at"),
     }
 
 

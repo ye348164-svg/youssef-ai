@@ -263,6 +263,9 @@ class ChatInput(BaseModel):
     conversation_id: int | None = None
     continue_latest: bool = False
 
+class ConversationRenameInput(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
 class MemoryInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     kind: str = Field(default="note", max_length=40)
@@ -289,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.2", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.3", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.2", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.3", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -312,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.2", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.3", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -845,6 +848,50 @@ def conversations():
             (_current_user_id(),),
         ).fetchall()
     return [dict(r) for r in rows]
+
+def _owned_conversation_or_404(c, conversation_id: int):
+    owner = c.execute(
+        "SELECT user_id FROM conversations WHERE id=?", (conversation_id,)
+    ).fetchone()
+    if owner is None or owner["user_id"] != _current_user_id():
+        raise HTTPException(404, "المحادثة غير موجودة")
+    return owner
+
+
+@app.patch("/api/conversations/{conversation_id}")
+def rename_conversation(conversation_id: int, body: ConversationRenameInput):
+    """Rename one of the caller's own conversations (never another user's)."""
+    title = " ".join(body.title.split()).strip()
+    if not title:
+        raise HTTPException(400, "اكتب اسم للمحادثة")
+    with connect() as c:
+        _owned_conversation_or_404(c, conversation_id)
+        c.execute(
+            "UPDATE conversations SET title=? WHERE id=?",
+            (title[:120], conversation_id),
+        )
+    return {"id": conversation_id, "title": title[:120]}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: int):
+    """Delete one of the caller's own conversations and everything in it.
+
+    Messages, saved stream events/replies and the conversation row go
+    together; another user's conversation is a 404, never a delete.
+    """
+    with connect() as c:
+        _owned_conversation_or_404(c, conversation_id)
+        c.execute("DELETE FROM messages WHERE conversation_id=?",
+                  (conversation_id,))
+        c.execute("DELETE FROM stream_events WHERE conversation_id=?",
+                  (conversation_id,))
+        c.execute("DELETE FROM stream_replies WHERE conversation_id=?",
+                  (conversation_id,))
+        c.execute("DELETE FROM conversations WHERE id=?",
+                  (conversation_id,))
+    return {"deleted": True, "id": conversation_id}
+
 
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: int):

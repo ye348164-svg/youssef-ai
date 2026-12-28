@@ -85,7 +85,10 @@ final class Store {
         return prefs(c).getBoolean("wake_word_enabled", false);
     }
     static void setWakeWordEnabled(Context c, boolean v) {
-        prefs(c).edit().putBoolean("wake_word_enabled", v).apply();
+        // commit(): the wake service reads this from another thread
+        // and must never see a stale enabled flag after the user
+        // turned it off (or the reverse).
+        prefs(c).edit().putBoolean("wake_word_enabled", v).commit();
     }
     static boolean paired(Context c) { return !token(c).isEmpty(); }
 
@@ -97,7 +100,7 @@ final class Store {
             String body = Base64.encodeToString(
                     cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
             cachedToken = token;
-            prefs(c).edit().putString("token", iv + ":" + body).apply();
+            prefs(c).edit().putString("token", iv + ":" + body).commit();
         } catch (Exception e) {
             // Never fall back to plaintext for a credential.
             throw new IllegalStateException("تعذر حفظ توكن الجهاز بأمان", e);
@@ -155,7 +158,7 @@ final class Store {
             String body = Base64.encodeToString(
                     cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
             cachedSession = token;
-            prefs(c).edit().putString("session", iv + ":" + body).apply();
+            prefs(c).edit().putString("session", iv + ":" + body).commit();
         } catch (Exception e) {
             throw new IllegalStateException("تعذر حفظ الجلسة بأمان", e);
         }
@@ -182,7 +185,7 @@ final class Store {
         cachedAge = 0;
         prefs(c).edit().remove("session").remove("name").remove("age")
                 .remove("email").remove("is_owner").remove("role")
-                .remove("conversation_id").remove("draft").apply();
+                .remove("conversation_id").remove("draft").commit();
     }
     static void saveAccount(Context c, String email, boolean isOwner) {
         prefs(c).edit().putString("email", email == null ? "" : email)
@@ -217,7 +220,9 @@ final class Store {
         log(c, "تم إلغاء الإقران من التليفون");
     }
 
-    private static SecretKey key() throws Exception {
+    // Synchronized: two threads racing first use must not generate
+    // two keys and orphan the first encrypted credential.
+    private static synchronized SecretKey key() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (!ks.containsAlias(KEY_ALIAS)) {
@@ -241,7 +246,7 @@ final class Store {
         prefs(c).edit().putString("attachment_uri", uri == null ? "" : uri)
                 .putString("attachment_name", name == null ? "" : name)
                 .putString("attachment_type", type == null ? "" : type)
-                .putLong("attachment_size", size).apply();
+                .putLong("attachment_size", size).commit();
     }
     static String attachmentUri(Context c) {
         return prefs(c).getString("attachment_uri", "");
@@ -258,7 +263,7 @@ final class Store {
     static void clearAttachmentDraft(Context c) {
         prefs(c).edit().remove("attachment_uri")
                 .remove("attachment_name").remove("attachment_type")
-                .remove("attachment_size").apply();
+                .remove("attachment_size").commit();
     }
 
     // Executed phone-control command ids, persisted (bounded) so a

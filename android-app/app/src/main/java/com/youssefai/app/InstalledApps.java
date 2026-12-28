@@ -141,14 +141,27 @@ final class InstalledApps {
             PackageManager pm = context.getPackageManager();
             Intent launcher = new Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LAUNCHER);
-            List<ResolveInfo> found = pm.queryIntentActivities(launcher, 0);
+            List<ResolveInfo> found;
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                found = pm.queryIntentActivities(launcher,
+                        PackageManager.ResolveInfoFlags.of(0));
+            } else {
+                found = pm.queryIntentActivities(launcher, 0);
+            }
             List<Match> apps = new ArrayList<>();
             Set<String> seenPackages = new HashSet<>();
             for (ResolveInfo info : found) {
                 if (info.activityInfo == null) continue;
                 String pkg = info.activityInfo.packageName;
                 if (pkg == null || !seenPackages.add(pkg)) continue;
-                CharSequence rawLabel = info.loadLabel(pm);
+                CharSequence rawLabel;
+                try {
+                    rawLabel = info.loadLabel(pm);
+                } catch (Exception e) {
+                    // App removed mid-query (Realme updates): skip it
+                    // instead of failing the whole resolution.
+                    continue;
+                }
                 apps.add(new Match(pkg,
                         rawLabel == null ? pkg : rawLabel.toString(), 0));
             }

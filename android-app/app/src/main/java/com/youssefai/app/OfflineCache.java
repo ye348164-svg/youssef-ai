@@ -27,14 +27,22 @@ final class OfflineCache {
 
     private OfflineCache() {}
 
+    // pendingCount() is read on every connectivity/subtitle update on
+    // the UI thread; parsing the queue JSON each time is wasted work.
+    // All mutations below are synchronized and keep this in step.
+    private static volatile int cachedPendingCount = -1;
+
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    static void clear(Context c) { prefs(c).edit().clear().apply(); }
+    static synchronized void clear(Context c) {
+        cachedPendingCount = 0;
+        prefs(c).edit().clear().apply();
+    }
 
     // ------------------------------------------------ conversation list
-    static void saveConversations(Context c, JSONArray rows) {
+    static synchronized void saveConversations(Context c, JSONArray rows) {
         if (rows == null) return;
         JSONArray capped = new JSONArray();
         // Track the size incrementally: serialising the whole array
@@ -59,8 +67,36 @@ final class OfflineCache {
         } catch (Exception e) { return null; }
     }
 
+    /** Rename in the cached list so the UI is right even offline. */
+    static synchronized void renameConversation(Context c, long id,
+                                                String title) {
+        JSONArray rows = conversations(c);
+        if (rows == null) return;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null && row.optLong("id", 0) == id) {
+                try { row.put("title", title); } catch (Exception ignored) {}
+            }
+        }
+        prefs(c).edit().putString("conversations", rows.toString()).apply();
+    }
+
+    /** Drop a deleted conversation and its cached messages. */
+    static synchronized void deleteConversation(Context c, long id) {
+        JSONArray rows = conversations(c);
+        JSONArray kept = new JSONArray();
+        if (rows != null) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row != null && row.optLong("id", 0) != id) kept.put(row);
+            }
+        }
+        prefs(c).edit().putString("conversations", kept.toString())
+                .remove("messages_" + id).apply();
+    }
+
     // ------------------------------------------------------- messages
-    static void saveMessages(Context c, long conversationId, JSONArray rows) {
+    static synchronized void saveMessages(Context c, long conversationId, JSONArray rows) {
         if (conversationId <= 0 || rows == null) return;
         // Walk newest-first accumulating size once, then keep the
         // newest slice that fits both caps (no repeated serialising).
@@ -94,7 +130,7 @@ final class OfflineCache {
     }
 
     /** Append one message, skipping an exact repeat of the last one. */
-    static void appendMessage(Context c, long conversationId,
+    static synchronized void appendMessage(Context c, long conversationId,
                               String role, String content) {
         if (conversationId <= 0 || content == null || content.isEmpty()) return;
         if (content.length() > MAX_MESSAGE_CHARS) {
@@ -113,17 +149,26 @@ final class OfflineCache {
     }
 
     // ------------------------------------------------ pending queue
-    static JSONArray pending(Context c) {
+    static synchronized JSONArray pending(Context c) {
         try {
             String raw = prefs(c).getString("pending", "");
-            return raw.isEmpty() ? new JSONArray() : new JSONArray(raw);
-        } catch (Exception e) { return new JSONArray(); }
+            JSONArray queue = raw.isEmpty()
+                    ? new JSONArray() : new JSONArray(raw);
+            cachedPendingCount = queue.length();
+            return queue;
+        } catch (Exception e) {
+            cachedPendingCount = 0;
+            return new JSONArray();
+        }
     }
 
-    static int pendingCount(Context c) { return pending(c).length(); }
+    static int pendingCount(Context c) {
+        int hit = cachedPendingCount;
+        return hit >= 0 ? hit : pending(c).length();
+    }
 
     /** Queue a text message; returns false when the queue is full. */
-    static boolean queuePending(Context c, String text, long conversationId) {
+    static synchronized boolean queuePending(Context c, String text, long conversationId) {
         if (text == null || text.trim().isEmpty()
                 || text.length() > MAX_PENDING_TEXT_CHARS) return false;
         JSONArray queue = pending(c);
@@ -146,6 +191,7 @@ final class OfflineCache {
                     .put("ts", System.currentTimeMillis()));
         } catch (Exception e) { return false; }
         prefs(c).edit().putString("pending", queue.toString()).apply();
+        cachedPendingCount = queue.length();
         return true;
     }
 
@@ -154,7 +200,7 @@ final class OfflineCache {
      * (15s doubling, capped at 5 minutes) so a dead connection is not
      * hammered on every resume/connectivity blip.
      */
-    static void markPendingFailed(Context c, String id) {
+    static synchronized void markPendingFailed(Context c, String id) {
         JSONArray queue = pending(c);
         for (int i = 0; i < queue.length(); i++) {
             JSONObject item = queue.optJSONObject(i);
@@ -173,7 +219,7 @@ final class OfflineCache {
     }
 
     /** User tapped retry: make every queued message due right now. */
-    static void retryPendingNow(Context c) {
+    static synchronized void retryPendingNow(Context c) {
         JSONArray queue = pending(c);
         for (int i = 0; i < queue.length(); i++) {
             JSONObject item = queue.optJSONObject(i);
@@ -208,7 +254,7 @@ final class OfflineCache {
                 || item.optLong("next_retry_at", 0L) <= System.currentTimeMillis();
     }
 
-    static void removePending(Context c, String id) {
+    static synchronized void removePending(Context c, String id) {
         JSONArray queue = pending(c);
         JSONArray kept = new JSONArray();
         for (int i = 0; i < queue.length(); i++) {
@@ -216,5 +262,6 @@ final class OfflineCache {
             if (item != null && !id.equals(item.optString("id"))) kept.put(item);
         }
         prefs(c).edit().putString("pending", kept.toString()).apply();
+        cachedPendingCount = kept.length();
     }
 }
