@@ -21,14 +21,16 @@ rest — male and female), with speed, pitch and energy controls and
 presets, previews a candidate before choosing, and saves the choice on
 their own account. That choice changes only their own playback.
 
-Owner voice: later, only the verified owner may record/upload a sample
-of his own voice; it becomes the default X AI voice for everyone. A
-regular user cannot record, replace, disable or delete that global
-voice (403). We measure median pitch and speaking rate from the sample
-and apply them as pitch/rate offsets on the Egyptian edge-tts voice —
-a tone approximation, not voice cloning, and this module never claims
-otherwise. The sample is never published, never downloadable through
-the API, and owner delete removes the files for real.
+Owner voice: only the verified owner may record/upload a sample of his
+own voice; it becomes the default X AI voice for everyone. A regular
+user cannot record, replace, disable or delete that global voice (403).
+The owner supplied a 9.0s sample on 2026-12-28; measured locally at
+about 148 Hz median pitch, 5.2 syllables/sec and -16.5 dBFS RMS. Only
+those measurements are baked in below as the default tone — the audio
+sample itself is not in this repository, is never published, and is
+never downloadable through the API. Pitch/rate/energy offsets on the
+Egyptian Shakir voice are a tone approximation, not voice cloning,
+and this module never claims otherwise.
 """
 
 from __future__ import annotations
@@ -59,7 +61,14 @@ MIN_SAMPLE_SECONDS = 2.0
 MAX_SAMPLE_SECONDS = 60.0
 
 EGYPTIAN_VOICES = ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural")
-DEFAULT_VOICE = EGYPTIAN_VOICES[0]
+# Owner-measured default tone (sample analysed locally, audio not stored
+# in the repo): Shakir +28 Hz, +24% rate, energy 70. Approximation only.
+OWNER_TONE = {"base_voice": EGYPTIAN_VOICES[1], "pitch_hz": 28,
+              "rate_percent": 24, "energy": 70,
+              "measured_f0_hz": 148.1, "syllables_per_sec": 5.2,
+              "rms_dbfs": -16.5, "duration_s": 9.01,
+              "cloning": "approximation_only"}
+DEFAULT_VOICE = OWNER_TONE["base_voice"]
 
 # The Arabic edge-tts catalog, Egyptian voices first. Every id here is a
 # real Microsoft Edge neural voice (verified against edge-tts
@@ -122,8 +131,10 @@ PITCH_RANGE = (-50, 50)     # Hz offset
 ENERGY_RANGE = (0, 100)     # 50 = unchanged loudness
 PREVIEW_TEXT = ("أهلًا بيك في X AI. ده صوت تجريبي، "
                 "اسمعه كويس واختار الصوت اللي يعجبك.")
-DEFAULT_SETTINGS = {"voice": DEFAULT_VOICE, "preset": "natural",
-                    "rate_percent": 0, "pitch_hz": 0, "energy": 50}
+DEFAULT_SETTINGS = {"voice": DEFAULT_VOICE, "preset": "custom",
+                    "rate_percent": OWNER_TONE["rate_percent"],
+                    "pitch_hz": OWNER_TONE["pitch_hz"],
+                    "energy": OWNER_TONE["energy"]}
 
 _VOICE_ALIASES = {
     "": DEFAULT_VOICE,
@@ -220,6 +231,8 @@ def voice_options() -> dict:
             "energy": {"min": ENERGY_RANGE[0], "max": ENERGY_RANGE[1]},
         },
         "default_voice": DEFAULT_VOICE,
+        "default_settings": dict(DEFAULT_SETTINGS),
+        "owner_tone": dict(OWNER_TONE),
         "egyptian_voices": list(EGYPTIAN_VOICES),
         "preview_text": PREVIEW_TEXT,
         "settings": voice_settings(),
@@ -419,6 +432,8 @@ def status() -> dict:
             "egyptian_voices": list(EGYPTIAN_VOICES),
             "voice_count": len(ARABIC_VOICES),
             "default_voice": DEFAULT_VOICE,
+            "default_settings": dict(DEFAULT_SETTINGS),
+            "owner_tone": dict(OWNER_TONE),
             "options_url": "/api/voice/options",
             "preview_url": "/api/voice/preview",
             "settings": settings,
@@ -561,8 +576,31 @@ async def _edge_synthesize_async(text: str, voice: str, rate: str,
     return bytes(audio)
 
 
+_TTS_CACHE: dict[tuple, bytes] = {}
+_TTS_CACHE_ORDER: list[tuple] = []
+_TTS_CACHE_LOCK = threading.Lock()
+_TTS_CACHE_MAX = 64
+
+
 def _edge_synthesize(text: str, voice: str, rate: str, pitch: str,
                      volume: str = "+0%") -> bytes:
+    key = (text, voice, rate, pitch, volume)
+    with _TTS_CACHE_LOCK:
+        cached = _TTS_CACHE.get(key)
+    if cached:
+        return cached
+    audio = _edge_synthesize_uncached(text, voice, rate, pitch, volume)
+    with _TTS_CACHE_LOCK:
+        if key not in _TTS_CACHE:
+            _TTS_CACHE[key] = audio
+            _TTS_CACHE_ORDER.append(key)
+            while len(_TTS_CACHE_ORDER) > _TTS_CACHE_MAX:
+                _TTS_CACHE.pop(_TTS_CACHE_ORDER.pop(0), None)
+    return audio
+
+
+def _edge_synthesize_uncached(text: str, voice: str, rate: str, pitch: str,
+                              volume: str = "+0%") -> bytes:
     """Sync wrapper; safe from a threadpool endpoint or an event loop."""
     try:
         asyncio.get_running_loop()
@@ -649,10 +687,13 @@ def speak_with_info(text: str, voice: str = "",
         raise ValueError(
             "الصوت ده مش معروف. شوف الخيارات من /api/voice/options "
             "واختار صوت مصري أو عربي من الكتالوج.")
+    neutral = {"voice": requested or EGYPTIAN_VOICES[0],
+               "preset": "natural", "rate_percent": 0,
+               "pitch_hz": 0, "energy": 50}
     settings = normalize_voice_settings(
         voice=requested, preset=preset, rate_percent=rate_percent,
         pitch_hz=pitch_hz, energy=energy,
-        base=saved or DEFAULT_SETTINGS)
+        base=saved or (neutral if explicit else DEFAULT_SETTINGS))
     owner = None
     if owner_flag and not explicit and not saved:
         profile = _read_owner_profile()
@@ -665,15 +706,23 @@ def speak_with_info(text: str, voice: str = "",
     elif owner:
         source = "owner"
     else:
-        source = "default"
+        source = "owner_tone_default"
     base_voice = settings["voice"]
     owner_rate = owner_pitch = 0.0
+    energy = settings["energy"]
     if owner:
+        # DEFAULT_SETTINGS already carries the baked-in owner tone; an
+        # uploaded owner profile replaces it instead of stacking on it.
         base_voice = owner["tts"]["base_voice"]
         owner_rate = float(owner["tts"]["rate_percent"])
         owner_pitch = float(owner["tts"]["pitch_hz"])
+        energy = int(owner["tts"].get("energy", energy))
+        settings = {**settings, "voice": base_voice, "preset": "custom",
+                    "rate_percent": int(round(owner_rate)),
+                    "pitch_hz": int(round(owner_pitch)), "energy": energy}
+        owner_rate = owner_pitch = 0.0
     rate = _format_rate(settings["rate_percent"] + owner_rate)
-    volume = _format_volume(settings["energy"])
+    volume = _format_volume(energy)
 
     errors: list[str] = []
     # An unknown explicit voice name belongs to the configured provider;
@@ -697,12 +746,12 @@ def speak_with_info(text: str, voice: str = "",
                     "audio": audio, "media_type": "audio/mpeg",
                     "provider": "edge-tts", "voice": candidate,
                     "rate": rate, "pitch": cand_pitch, "volume": volume,
-                    "energy": settings["energy"],
+                    "energy": energy,
                     "preset": settings["preset"], "source": source,
                     "settings": settings,
-                    "owner_applied": owner_applied,
-                    "personal_applied": owner_applied,
-                    "cloning": "approximation_only" if owner else None,
+                    "owner_applied": bool(owner_applied or source == "owner_tone_default"),
+                    "personal_applied": bool(owner_applied or source == "owner_tone_default"),
+                    "cloning": "approximation_only" if owner or source == "owner_tone_default" else None,
                 }
             except Exception as exc:  # noqa: BLE001 - fallback chain
                 errors.append(f"{candidate}: {type(exc).__name__}")
@@ -714,7 +763,7 @@ def speak_with_info(text: str, voice: str = "",
             "provider": config.VOICE_PROVIDER or "configured",
             "voice": provider_voice or config.TTS_VOICE,
             "rate": rate, "pitch": _format_pitch(settings["pitch_hz"]),
-            "volume": volume, "energy": settings["energy"],
+            "volume": volume, "energy": energy,
             "preset": settings["preset"], "source": source,
             "settings": settings,
             # The configured provider has no pitch/rate/volume knobs here.
@@ -994,10 +1043,14 @@ def _tts_from_analysis(analysis: dict) -> dict:
     # ~4.2 syllables/sec is a neutral Egyptian pace for these voices.
     rate_percent = max(-20.0, min(25.0,
                                    (float(analysis["syllables_per_sec"]) / 4.2 - 1) * 100))
+    rms_dbfs = analysis.get("rms_dbfs")
+    energy = 50 if rms_dbfs is None else max(
+        25, min(90, round(50 + (float(rms_dbfs) + 23) * 3)))
     return {
         "base_voice": base,
         "pitch_hz": round(pitch_hz, 1),
         "rate_percent": round(rate_percent, 1),
+        "energy": energy,
     }
 
 

@@ -2,6 +2,7 @@ package com.youssefai.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -30,7 +31,9 @@ import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.animation.AlphaAnimation;
@@ -79,21 +82,21 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI 3.0 design tokens: original near-black identity with a lime
-    // glow corner, layered neutral surfaces, one lime accent (the dot
+    // X AI 3.1 design tokens: minimal chat simplicity, blue
+    // accent, calm blue-grey surfaces, one blue accent (the dot
     // in the X. mark) reserved for action/state. 8dp spacing rhythm,
     // 18-28dp radii, bold display type over quiet 13-14sp support text.
-    private static final int BG = Color.rgb(5, 6, 7);
-    private static final int BG2 = Color.rgb(16, 24, 11);
-    private static final int SURFACE = Color.rgb(16, 18, 21);
-    private static final int CARD = Color.rgb(23, 26, 31);
-    private static final int CARD2 = Color.rgb(32, 36, 44);
-    private static final int BORDER = Color.rgb(46, 52, 63);
-    private static final int BORDER_SOFT = Color.rgb(34, 39, 47);
-    private static final int GREEN = Color.rgb(170, 238, 58);
-    private static final int LIME_LIGHT = Color.rgb(205, 250, 120);
-    private static final int GREEN_DARK = Color.rgb(101, 163, 13);
-    private static final int GREEN_SOFT = Color.rgb(34, 46, 18);
+    private static final int BG = Color.rgb(5, 5, 5);
+    private static final int BG2 = Color.rgb(12, 12, 12);
+    private static final int SURFACE = Color.rgb(23, 23, 23);
+    private static final int CARD = Color.rgb(33, 33, 33);
+    private static final int CARD2 = Color.rgb(47, 47, 47);
+    private static final int BORDER = Color.rgb(64, 64, 64);
+    private static final int BORDER_SOFT = Color.rgb(43, 43, 43);
+    private static final int GREEN = Color.rgb(59, 130, 246);
+    private static final int LIME_LIGHT = Color.rgb(147, 197, 253);
+    private static final int GREEN_DARK = Color.rgb(37, 99, 235);
+    private static final int GREEN_SOFT = Color.rgb(30, 41, 59);
     private static final int WHITE = Color.rgb(250, 251, 252);
     private static final int MUTED = Color.rgb(166, 175, 188);
     private static final int FAINT = Color.rgb(116, 125, 139);
@@ -105,6 +108,7 @@ public class MainActivity extends Activity {
     private EditText chatInput;
     private TextView typing;
     private boolean sending;
+    private boolean deepThinking;
     private LinearLayout attachmentPreview;
     private Uri attachmentUri;
     private String attachmentName = "";
@@ -150,12 +154,12 @@ public class MainActivity extends Activity {
     // speed / pitch / energy. Draft values preview before saving;
     // the saved choice lives in prefs and drives every live reply.
     private static final String VOICE_CHOICE_PREFS = "xai_voice_choice";
-    private String draftVoice = "eg_female";
-    private float draftSpeed = 1.0f;
-    private float draftPitch = 1.0f;
-    private int draftEnergy = 50;
+    private String draftVoice = "eg_male";
+    private float draftSpeed = 1.24f;
+    private float draftPitch = 1.23f;
+    private int draftEnergy = 70;
     private boolean previewingDraft;
-    private String activeSpeakVoice = "eg_female";
+    private String activeSpeakVoice = "eg_male";
     private boolean voiceMode;
     private boolean liveConversation;
     private boolean muted;
@@ -253,7 +257,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 3.0 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 3.1 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -504,14 +508,14 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 3.0 · الحفظ تلقائي", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 3.1 · الحفظ تلقائي", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
         header.addView(titleBox, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button conversations = iconButton("☰", "المحادثات السابقة");
-        conversations.setOnClickListener(v -> showConversations());
+        Button conversations = iconButton("☰", "القائمة الجانبية");
+        conversations.setOnClickListener(v -> showDrawer());
         header.addView(conversations,
                 new LinearLayout.LayoutParams(dp(46), dp(46)));
         Button newChat = iconButton("＋", "محادثة جديدة");
@@ -554,8 +558,8 @@ public class MainActivity extends Activity {
         root.addView(attachmentPreview);
         refreshAttachmentPreview();
 
-        // Composer: ⋮ attachments, mic for live/record, writing box,
-        // black send arrow inside the lime circle. Same behaviour.
+        // Composer: grey rounded bar, + menu, mic, writing box, and a
+        // blue live/send circle (live when empty, send when typing).
         LinearLayout bar = row(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(7), dp(7), dp(7), dp(7));
         bar.setBackground(gradient(new int[]{CARD, SURFACE},
@@ -566,11 +570,11 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         barParams.setMargins(dp(12), dp(8), dp(12), dp(14));
         bar.setLayoutParams(barParams);
-        Button attach = roundButton("⋮", WHITE, CARD2, 26);
-        attach.setContentDescription("ارفع صورة أو ملف أو فيديو");
-        attach.setOnClickListener(v -> pickAttachment());
+        Button attach = roundButton("＋", WHITE, CARD2, 26);
+        attach.setContentDescription("كاميرا وصور وملفات وإضافات وتفكير أعمق");
+        attach.setOnClickListener(v -> showPlusMenu());
         bar.addView(attach, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        Button mic = roundButton("🎙", GREEN, GREEN_SOFT, 19);
+        Button mic = roundButton("🎙", WHITE, CARD2, 19);
         mic.setContentDescription("محادثة صوتية لايف وتسجيل ريكورد");
         mic.setOnClickListener(v -> showVoice());
         LinearLayout.LayoutParams micParams =
@@ -585,10 +589,25 @@ public class MainActivity extends Activity {
         chatInput.setPadding(dp(6), dp(10), dp(6), dp(10));
         bar.addView(chatInput, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button send = roundButton("←", BG, GREEN, 27);
-        send.setContentDescription("ابعت");
+        Button send = roundButton("≋", WHITE, GREEN, 24);
+        send.setContentDescription("محادثة لايف");
         send.setElevation(dp(6));
-        send.setOnClickListener(v -> sendMessage());
+        send.setOnClickListener(v -> {
+            if (chatInput.getText().toString().trim().isEmpty()
+                    && attachmentUri == null) showVoice();
+            else sendMessage();
+        });
+        chatInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence t, int a,
+                    int b, int c) {}
+            @Override public void onTextChanged(CharSequence t, int a,
+                    int b, int c) {
+                boolean hasText = t.toString().trim().length() > 0;
+                send.setText(hasText ? "↑" : "≋");
+                send.setContentDescription(hasText ? "ابعت" : "محادثة لايف");
+            }
+            @Override public void afterTextChanged(Editable t) {}
+        });
         bar.addView(send, new LinearLayout.LayoutParams(dp(52), dp(52)));
         root.addView(bar);
         root.addView(bottomNav("chat"), match());
@@ -606,6 +625,81 @@ public class MainActivity extends Activity {
                     + "اسألني أي حاجة، أو اختار بداية سريعة:", false);
             addSuggestionChips();
         }
+    }
+
+
+    /** Side drawer: images/library/customize/projects/control/explore,
+        conversations, and a blue new-chat button. */
+    private void showDrawer() {
+        voiceMode = false;
+        LinearLayout root = column();
+        root.setBackgroundColor(Color.rgb(12, 12, 12));
+        root.setPadding(dp(18), dp(22), dp(18), dp(18));
+        LinearLayout head = row(Gravity.CENTER_VERTICAL);
+        TextView title = text("X AI", 26, WHITE, true);
+        head.addView(title, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button close = iconButton("✕", "اقفل القائمة");
+        close.setOnClickListener(v -> showChat());
+        head.addView(close, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        root.addView(head, match());
+        Button fresh = primaryButton("＋  محادثة جديدة");
+        fresh.setOnClickListener(v -> {
+            Store.setConversationId(this, 0);
+            showChat();
+        });
+        root.addView(fresh, match());
+        String[][] items = {
+                {"🖼", "صور", "اعمل لي صورة حلوة"},
+                {"📚", "مكتبة", "افتح مكتبة ملفاتي ومشاريعي"},
+                {"🎨", "تخصيص", ""},
+                {"📁", "مشاريع", "وريني مشاريعي"},
+                {"📱", "تحكم", ""},
+                {"🧭", "استكشاف", "اقترح عليّ أفكار جديدة النهارده"},
+                {"💬", "المحادثات", ""},
+        };
+        for (String[] item : items) {
+            Button rowButton = secondaryButton(item[0] + "   " + item[1]);
+            rowButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            rowButton.setOnClickListener(v -> {
+                if ("المحادثات".equals(item[1])) showConversations();
+                else if ("تخصيص".equals(item[1])
+                        || "تحكم".equals(item[1])) showSettings();
+                else {
+                    Store.setConversationId(this, 0);
+                    showChat();
+                    sendChatMessage(item[2], false);
+                }
+            });
+            root.addView(rowButton, match());
+        }
+        root.addView(text("YE · صاحب المشروع يوسف", 12, FAINT, true), match());
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root);
+        setContentView(scroll);
+        animateScreen(scroll);
+    }
+
+    /** + menu: camera/photos/files/add-ons/deeper thinking. */
+    private void showPlusMenu() {
+        String[] options = {"📷  كاميرا", "🖼  صور", "📎  ملفات",
+                "🧩  إضافات وأدوات",
+                deepThinking ? "🧠  تفكير أعمق ✓" : "🧠  تفكير أعمق"};
+        new AlertDialog.Builder(this)
+                .setTitle("ضيف أو فعّل")
+                .setItems(options, (dialog, which) -> {
+                    if (which <= 2) pickAttachment();
+                    else if (which == 3) showSettings();
+                    else {
+                        deepThinking = !deepThinking;
+                        toast(deepThinking
+                                ? "التفكير الأعمق شغال"
+                                : "التفكير الأعمق وقف");
+                    }
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
     }
 
     // ------------------------------------------- saved conversations (auto)
@@ -709,7 +803,9 @@ public class MainActivity extends Activity {
         if ((message.isEmpty() && attachmentUri == null) || sending) return;
         chatInput.setText("");
         if (attachmentUri == null) {
-            sendChatMessage(message, false);
+            sendChatMessage(deepThinking
+                    ? "فكّر بعمق خطوة خطوة قبل ما ترد: " + message
+                    : message, false);
             return;
         }
         Uri uri = attachmentUri;
@@ -956,8 +1052,8 @@ public class MainActivity extends Activity {
     }
 
     private void addBubble(String value, boolean mine) {
-        // Own message: lime gradient pill, black text (the X AI accent).
-        // Assistant: quiet layered card with the X AI label and lime dot.
+        // Own message: blue pill, white text (the X AI accent).
+        // Assistant: quiet layered card with the X AI label and blue dot.
         // Long-press any bubble to copy it.
         LinearLayout wrap = column();
         if (!mine) {
@@ -971,7 +1067,7 @@ public class MainActivity extends Activity {
             who.addView(name);
             wrap.addView(who);
         }
-        TextView bubble = text(value, 16, mine ? BG : WHITE, mine);
+        TextView bubble = text(value, 16, WHITE, mine);
         bubble.setLineSpacing(dp(3), 1.14f);
         bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.86f));
         bubble.setPadding(dp(17), dp(13), dp(17), dp(13));
@@ -1005,10 +1101,10 @@ public class MainActivity extends Activity {
     /** Quick starters under the greeting; tapping one sends it. */
     private void addSuggestionChips() {
         String[][] starters = {
-                {"💡", "اشرح لي حاجة صعبة ببساطة"},
-                {"🎮", "اعمل لي لعبة صغيرة"},
-                {"📖", "اكتب لي قصة قصيرة"},
-                {"📚", "ساعدني أذاكر"},
+                {"🎓", "تعلّم: اشرح لي حاجة جديدة"},
+                {"🖼", "صورة: اعمل لي صورة حلوة"},
+                {"✍", "كتابة: اكتب لي نص قصير"},
+                {"🎮", "لعبة: اعمل لي لعبة صغيرة"},
         };
         LinearLayout chips = column();
         for (int i = 0; i < starters.length; i += 2) {
@@ -1076,12 +1172,12 @@ public class MainActivity extends Activity {
         View halo = new View(this);
         halo.setBackground(gradient(new int[]{GREEN_SOFT, BG},
                 GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
-        orbWrap.addView(halo, new FrameLayout.LayoutParams(dp(238), dp(238)));
+        orbWrap.addView(halo, new FrameLayout.LayoutParams(dp(280), dp(280)));
         View ring = new View(this);
         ring.setBackground(gradient(new int[]{CARD, SURFACE},
                 GradientDrawable.Orientation.TL_BR, dp(999), dp(1), BORDER));
         FrameLayout.LayoutParams ringParams =
-                new FrameLayout.LayoutParams(dp(206), dp(206));
+                new FrameLayout.LayoutParams(dp(248), dp(248));
         ringParams.gravity = Gravity.CENTER;
         orbWrap.addView(ring, ringParams);
         voiceCircle = text("X.", 56, WHITE, true);
@@ -1090,11 +1186,11 @@ public class MainActivity extends Activity {
         voiceCircle.setBackground(orbBg(GREEN));
         voiceCircle.setElevation(dp(14));
         FrameLayout.LayoutParams orbParams =
-                new FrameLayout.LayoutParams(dp(178), dp(178));
+                new FrameLayout.LayoutParams(dp(220), dp(220));
         orbParams.gravity = Gravity.CENTER;
         orbWrap.addView(voiceCircle, orbParams);
         LinearLayout.LayoutParams wrapParams =
-                new LinearLayout.LayoutParams(dp(238), dp(238));
+                new LinearLayout.LayoutParams(dp(280), dp(280));
         wrapParams.setMargins(0, dp(22), 0, dp(10));
         root.addView(orbWrap, wrapParams);
         pulseVoiceCircle(1500);
@@ -1212,7 +1308,7 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable orbBg(int accent) {
-        return gradient(new int[]{CARD2, SURFACE},
+        return gradient(new int[]{LIME_LIGHT, GREEN, GREEN_DARK},
                 GradientDrawable.Orientation.TL_BR, dp(999), dp(2), accent);
     }
 
@@ -1243,8 +1339,7 @@ public class MainActivity extends Activity {
         if (voiceCircle != null) {
             voiceCircle.setBackground(orbBg(
                     "بيفكر".equals(state) ? AMBER : GREEN));
-            voiceCircle.setTextColor(
-                    "بيتكلم".equals(state) ? GREEN : WHITE);
+            voiceCircle.setTextColor(WHITE);
         }
         if ("بيسمع".equals(state)) pulseVoiceCircle(650);
         else if ("بيفكر".equals(state)) pulseVoiceCircle(420);
@@ -2161,7 +2256,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 3.0 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 3.1 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -2188,7 +2283,7 @@ public class MainActivity extends Activity {
      */
     private String savedVoice() {
         return getSharedPreferences(VOICE_CHOICE_PREFS, MODE_PRIVATE)
-                .getString("voice", "eg_female");
+                .getString("voice", "eg_male");
     }
 
     /** Canonical server voice name for a choice id. */
@@ -2205,17 +2300,17 @@ public class MainActivity extends Activity {
     }
 
     private float effectiveSpeed() {
-        return previewingDraft ? draftSpeed : savedFloat("speed", 1.0f);
+        return previewingDraft ? draftSpeed : savedFloat("speed", 1.24f);
     }
 
     private float effectivePitch() {
-        return previewingDraft ? draftPitch : savedFloat("pitch", 1.0f);
+        return previewingDraft ? draftPitch : savedFloat("pitch", 1.23f);
     }
 
     private int effectiveEnergy() {
         return previewingDraft ? draftEnergy
                 : getSharedPreferences(VOICE_CHOICE_PREFS, MODE_PRIVATE)
-                        .getInt("energy", 50);
+                        .getInt("energy", 70);
     }
 
     /**
@@ -2228,17 +2323,17 @@ public class MainActivity extends Activity {
     private LinearLayout voiceChoiceCard() {
         SharedPreferences prefs =
                 getSharedPreferences(VOICE_CHOICE_PREFS, MODE_PRIVATE);
-        draftVoice = prefs.getString("voice", "eg_female");
-        draftSpeed = savedFloat("speed", 1.0f);
-        draftPitch = savedFloat("pitch", 1.0f);
-        draftEnergy = prefs.getInt("energy", 50);
+        draftVoice = prefs.getString("voice", "eg_male");
+        draftSpeed = savedFloat("speed", 1.24f);
+        draftPitch = savedFloat("pitch", 1.23f);
+        draftEnergy = prefs.getInt("energy", 70);
 
         LinearLayout card = card();
         card.addView(sectionHeader("🔊", "صوت X AI",
                 "اختار الصوت اللي يعجبك: مصري أو عربي، رجل أو ست، "
                 + "وظبط السرعة والنبرة والطاقة، اسمع معاينة الأول، "
                 + "وبعدين احفظ اختيارك. تسجيل أو تغيير الصوت العام "
-                + "نفسه للمالك فقط، وصوت المالك هييجي لاحقًا للمالك فقط."));
+                + "نفسه للمالك فقط، والافتراضي صوت شاكر مضبوط على نبرة المالك تقريبًا، مش استنساخ."));
 
         String[][] options = {
                 {"eg_male", "🇪🇬 مصري رجل\nشاكر"},
@@ -2338,7 +2433,7 @@ public class MainActivity extends Activity {
     }
 
     private void styleVoiceOption(Button button, boolean selected) {
-        button.setTextColor(selected ? BG : WHITE);
+        button.setTextColor(WHITE);
         button.setBackground(selected
                 ? gradient(new int[]{LIME_LIGHT, GREEN},
                         GradientDrawable.Orientation.TL_BR, dp(19), 0, 0)
@@ -2349,7 +2444,7 @@ public class MainActivity extends Activity {
 
     private interface SliderChange { void onChange(int progress); }
 
-    /** Label + value pill + lime slider (0..100). */
+    /** Label + value pill + blue slider (0..100). */
     private LinearLayout sliderRow(String label, TextView valuePill,
                                    int initial, SliderChange change) {
         LinearLayout box = column();
@@ -3090,7 +3185,7 @@ public class MainActivity extends Activity {
     }
 
     /** Bottom navigation: شات / لايف / محادثات / إعدادات. The active
-     *  tab is a lime pill with black text; the rest stay quiet. */
+     *  tab is a blue pill with black text; the rest stay quiet. */
     private LinearLayout bottomNav(String active) {
         LinearLayout nav = row(Gravity.CENTER);
         nav.setPadding(dp(6), dp(6), dp(6), dp(6));
@@ -3422,11 +3517,11 @@ public class MainActivity extends Activity {
         return view;
     }
 
-    /** Main action: lime gradient pill, black text. */
+    /** Main action: blue pill, white text. */
     private Button primaryButton(String label) {
         Button view = new Button(this);
         view.setText(label);
-        view.setTextColor(BG);
+        view.setTextColor(WHITE);
         view.setTextSize(16);
         view.setTypeface(Typeface.DEFAULT_BOLD);
         view.setPadding(dp(20), dp(15), dp(20), dp(15));
