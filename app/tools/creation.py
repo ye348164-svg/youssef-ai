@@ -38,7 +38,7 @@ from .base import (
 )
 from .sandbox import resolve_path, scrub_environment, workspace_root
 
-KINDS = ("python-app", "web-app", "game", "android-game")
+KINDS = ("python-app", "web-app", "game", "android-game", "company-app")
 MAX_ZIP_FILES = 2000
 MAX_ZIP_BYTES = 50 * 1024 * 1024
 _SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".pytest_cache"}
@@ -659,12 +659,51 @@ def _android_files(slug: str, title: str, spec: str) -> dict[str, str]:
     return files
 
 
+def _company_files(slug: str, title: str, spec: str) -> dict[str, str]:
+    """Company-scale layout: layered package, API surface, reports, CI, docs."""
+    files = _python_files(slug, title, spec)
+    pkg = re.sub(r"[^a-z0-9_]", "_", slug.lower())
+    if pkg[0].isdigit(): pkg = "app_" + pkg
+    files[f"{pkg}/api.py"] = (
+        '"""HTTP-free API surface: plain dict in/out, testable anywhere."""\n'
+        f"from {pkg}.service import TaskService\nfrom {pkg}.storage import JsonStore\n\n\n"
+        "def handle(action: str, payload: dict | None = None, store_path: str = 'tasks.json') -> dict:\n"
+        "    svc = TaskService(JsonStore(store_path)); payload = payload or {}\n"
+        "    if action == 'add': return {'ok': True, 'task': svc.add(payload['title']).to_dict()}\n"
+        "    if action == 'list': return {'ok': True, 'tasks': [t.to_dict() for t in svc.list()]}\n"
+        "    if action == 'stats': return {'ok': True, 'stats': svc.stats()}\n"
+        "    return {'ok': False, 'error': f'unknown action: {action}'}\n")
+    files[f"{pkg}/reports.py"] = (
+        '"""Reports over the task service."""\n'
+        f"from {pkg}.service import TaskService\n\n\n"
+        "def summary(svc: TaskService) -> str:\n"
+        "    st = svc.stats()\n"
+        "    return f\"total={st['total']} open={st['open']} done={st['done']}\"\n")
+    files["tests/test_api.py"] = (
+        "import tempfile, unittest\nfrom pathlib import Path\n"
+        f"from {pkg}.api import handle\n\n\n"
+        "class ApiTest(unittest.TestCase):\n"
+        "    def test_add_list_stats(self):\n"
+        "        with tempfile.TemporaryDirectory() as d:\n"
+        "            store = str(Path(d) / 't.json')\n"
+        "            self.assertTrue(handle('add', {'title': 'x'}, store)['ok'])\n"
+        "            self.assertEqual(len(handle('list', {}, store)['tasks']), 1)\n"
+        "            self.assertEqual(handle('stats', {}, store)['stats']['total'], 1)\n"
+        "            self.assertFalse(handle('nope', {}, store)['ok'])\n")
+    files["docs/ARCHITECTURE.md"] = f"# Architecture — {title}\n\nLayers: models → storage → service → api/cli → reports. Tests cover service, CLI and API.\n"
+    files["docs/REVIEW.md"] = "# Self-review\n\n- Layered package, no global state.\n- Storage isolated behind JsonStore.\n- API returns plain dicts.\n- Tests run before delivery; failures block the ZIP.\n"
+    files[".github/workflows/ci.yml"] = "name: ci\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with: {python-version: '3.12'}\n      - run: python -m unittest discover -s tests -v\n"
+    files["CHANGELOG.md"] = "# Changelog\n\n## 1.0.0\n- Initial company-scale build by X Ai.\n"
+    return files
+
+
 def _files_for(slug: str, kind: str, spec: str) -> tuple[str, dict[str, str]]:
     if kind not in KINDS:
         raise ToolError(f"kind must be one of {list(KINDS)}")
     title = _title(slug, spec)
     builder = {"python-app": _python_files, "web-app": _web_files,
-               "game": _game_files, "android-game": _android_files}[kind]
+               "game": _game_files, "android-game": _android_files,
+               "company-app": _company_files}[kind]
     return title, builder(slug, title, (spec or "").strip()[:500])
 
 
@@ -879,10 +918,11 @@ def project_build(name: str, kind: str = "python-app", spec: str = "",
             + "; ".join(f"{c['name']}: {c['detail']}"
                         for c in result["checks"] if not c["ok"])
             + f" (folder {slug} kept for inspection, no ZIP delivered)")
-    entry = {"python-app": "main.py", "web-app": "index.html",
+    entry = {"python-app": "main.py", "company-app": "main.py", "web-app": "index.html",
              "game": "index.html",
              "android-game": "app/src/main/AndroidManifest.xml"}[kind]
     run = {"python-app": f"python3 {slug}/main.py list",
+           "company-app": f"python3 {slug}/main.py list",
            "web-app": f"افتح {slug}/index.html في المتصفح",
            "game": f"افتح {slug}/index.html والعب",
            "android-game": "ابنِ بـAndroid Studio/Gradle (APK محتاج SDK)"}[kind]
@@ -906,7 +946,7 @@ CREATION_TOOLS = [
     Tool(name="project_build",
          description=("ابنِ مشروعًا كاملًا متعدد الملفات: تخطيط وكتابة واختبار "
                       "وإصلاح وتسليم ZIP (بايثون أو ويب أو لعبة قابلة للعب)."),
-         params={"name": "اسم المشروع", "kind": "python-app أو web-app أو game أو android-game",
+         params={"name": "اسم المشروع", "kind": "python-app أو web-app أو game أو android-game أو company-app",
                  "spec": "وصف المشروع المطلوب", "package": "اعمل ZIP للتسليم"},
          func=project_build, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_PROCESS,
          timeout=180, dry_run=preview_build),

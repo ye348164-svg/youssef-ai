@@ -416,3 +416,48 @@ def recent_memories(limit: int = 20, kind: str | None = None):
                 (_owner_id(), limit),
             ).fetchall()
     return [dict(row) for row in rows]
+
+
+# ------------------------------------------------------- auto profile facts
+# Facts the user stated in chat («ساكن في حدايق حلوان وبحب الأخضر») are
+# saved the moment they are said, tagged ``auto:<topic>``, so a brand-new
+# conversation still knows them. One row per topic: a correction replaces
+# the older row instead of contradicting it in the prompt.
+def upsert_auto_fact(content: str, kind: str, topic: str | None) -> dict:
+    clean = (content or "").strip()
+    if not clean:
+        return {"saved": False, "id": None}
+    tag = f"auto:{topic}" if topic else "auto:explicit"
+    folded = normalize(clean)
+    with connect() as c:
+        if topic:
+            c.execute(
+                "DELETE FROM memories WHERE user_id IS ? AND tags=?",
+                (_owner_id(), tag),
+            )
+        else:
+            row = c.execute(
+                "SELECT id FROM memories WHERE user_id IS ? AND tags=? "
+                "AND content_key=?",
+                (_owner_id(), tag, folded),
+            ).fetchone()
+            if row is not None:
+                return {"saved": False, "id": row["id"], "duplicate_of": row["id"]}
+        cur = c.execute(
+            "INSERT INTO memories(content, kind, tags, content_key, search_text, user_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (clean, (kind or "fact").strip() or "fact", tag, folded, folded,
+             _owner_id()),
+        )
+        return {"saved": True, "id": cur.lastrowid, "tag": tag}
+
+
+def auto_facts(limit: int = 50) -> list[dict]:
+    """Auto-saved profile facts for the current user, newest first."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT id, content, kind, tags, created_at, updated_at FROM memories "
+            "WHERE user_id IS ? AND tags LIKE 'auto:%' ORDER BY id DESC LIMIT ?",
+            (_owner_id(), max(1, min(int(limit or 50), 200))),
+        ).fetchall()
+    return [dict(row) for row in rows]

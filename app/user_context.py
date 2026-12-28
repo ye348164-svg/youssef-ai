@@ -18,6 +18,18 @@ neither of these tables).
 """
 
 from . import config, memory
+from .relevance import normalize
+
+# A personal question («رشح لي حاجة على ذوقي», «إيه أقرب مكان ليا؟») needs
+# the saved profile even when it shares no content word with the fact
+# rows — the coverage gate alone dropped «ساكن في حدايق حلوان» from
+# «أنا ساكن فين وبحب لون إيه؟» (1 of 3 words). An unrelated question
+# still gets no profile: it is the user's data, sent only when relevant.
+_PERSONAL_MARKERS = tuple(normalize(w) for w in (
+    "أنا", "فاكر", "عني", "ذوقي", "ليا", "ليّا", "عندي", "اسمي", "ساكن",
+    "عايش", "بحب", "مبحبش", "المفضل", "لوني", "عمري", "منطقتي", "قريب مني",
+    "يناسبني", "هوايتي", "مدرستي", "جامعتي", "شغلي", "عنواني", "منين",
+    "about me", "my favourite", "my favorite", "i like", "where i live"))
 
 # The closed set. "note" stays because memory written before this module existed
 # uses it; the rest name what the user told the agent.
@@ -82,11 +94,22 @@ def render(query: str, char_cap: int) -> dict:
     """
     cap = min(max(0, int(char_cap)), config.MEMORY_MAX_CHARS)
     found = memory.find_relevant(query)
+    rows = list(found["results"])
+    folded = normalize(query)
+    tokens = set(folded.split()) | {w[1:] for w in folded.split()
+                                     if len(w) > 3 and w[0] in "وف"}
+    if any(marker in tokens or (" " in marker and marker in folded)
+           for marker in _PERSONAL_MARKERS):
+        # Saved profile facts first (newest first), then relevant rows
+        # that are not already there. Bounded: at most 8 profile rows.
+        profile = memory.auto_facts(limit=8)
+        known = {row["id"] for row in profile}
+        rows = profile + [row for row in rows if row["id"] not in known]
     lines: list[str] = []
     used: list[int] = []
     chars = 0
     dropped = 0
-    for row in found["results"]:
+    for row in rows:
         line = _line(row)
         if chars + len(line) + 1 > cap:
             dropped += 1

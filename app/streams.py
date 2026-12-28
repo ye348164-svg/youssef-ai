@@ -316,6 +316,7 @@ async def stream_reply(
         # instead. It travels with the end event, not as a fake token.
         answered["notice"] = text
 
+    injected = provider_stream is not None
     provider_stream = provider_stream or (
         lambda messages: llm.chat_stream(
             messages, on_answer=_note_provider, on_notice=_note_notice
@@ -327,6 +328,28 @@ async def stream_reply(
     _started = _time.monotonic()
     _first_token_ms = None
     cid, messages = open_turn(conversation_id, message)
+    # Same deterministic fast path as /api/chat: identity, calculator
+    # and saved-fact recall answer at once, with no model call, and
+    # stated facts are saved across conversations. An injected fake
+    # provider (tests) keeps full control of its stream.
+    fast = None
+    if not injected:
+        from . import fast_path
+
+        saved_facts = fast_path.capture_facts(message)
+        fast = fast_path.fast_answer(message)
+        if fast is None:
+            ack = fast_path.fact_acknowledgement(message, saved_facts)
+            if ack:
+                fast = {"answer": ack, "tool": "memory_save"}
+        if fast is not None:
+            answered["provider"] = "deterministic"
+            answered["model"] = fast["tool"]
+
+            async def _fast_stream(_messages, _answer=fast["answer"]):
+                yield _answer
+
+            provider_stream = _fast_stream
 
     # A client that reconnects with a cursor gets what it missed before anything
     # new is produced on this connection.

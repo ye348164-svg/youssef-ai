@@ -862,6 +862,32 @@ async def send_chat(body: ChatInput):
         history = c.execute("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 12", (cid,)).fetchall()
         c.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, 'user', ?)", (cid, message))
     history_messages = [{"role": r["role"], "content": r["content"]} for r in reversed(history)]
+    # Deterministic fast path first: identity, arithmetic (calculator
+    # tool) and saved-fact recall never wait on a model, and stated
+    # facts are saved to long-term memory before anything else runs,
+    # so a new conversation still knows them.
+    from . import fast_path
+
+    saved_facts = fast_path.capture_facts(message)
+    fast = fast_path.fast_answer(message)
+    if fast is None:
+        ack = fast_path.fact_acknowledgement(message, saved_facts)
+        if ack:
+            fast = {"answer": ack, "tool": "memory_save"}
+    if fast is not None:
+        with connect() as c:
+            c.execute(
+                "INSERT INTO messages(conversation_id, role, content, provider, model) "
+                "VALUES (?, 'assistant', ?, ?, ?)",
+                (cid, fast["answer"], "deterministic", fast["tool"]),
+            )
+        return {
+            "conversation_id": cid, "answer": fast["answer"],
+            "provider": "deterministic", "model": fast["tool"],
+            "fell_back": False, "notice": "", "tool": fast["tool"],
+            "task_id": None, "task_status": None, "approval_id": None,
+            "latency_ms": int((_time.monotonic() - _started) * 1000),
+        }
     routed = _chat_tool_route(message)
     if routed is not None:
         answer = routed["answer"]

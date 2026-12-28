@@ -333,7 +333,8 @@ class BasicPlanner:
             # Creation agent: plan -> write multi-file -> test -> fix -> ZIP.
             # Two approval-gated steps so the user sees the build plan first
             # and the packaging second; nothing is a one-file stub any more.
-            kind = ("android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
+            kind = ("company-app" if any(w in lowered for w in ("شركة", "شركه", "company", "مشروع كبير", "كود كبير"))
+                    else "android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
                     else "python-app" if any(w in lowered for w in ("بايثون", "python"))
                     else "game" if any(w in lowered for w in ("لعبة", "game"))
                     else "web-app" if any(w in lowered for w in ("تطبيق", "موقع", "ويب", "web app"))
@@ -572,7 +573,11 @@ class BasicPlanner:
 
     @staticmethod
     def _expression(text: str):
-        for match in MATH_RE.finditer(text or ""):
+        # Arabic-Indic digits and ×/÷ are arithmetic too («احسب ١٢×٣»).
+        text = (text or "").translate(
+            str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+        text = text.replace("×", "*").replace("÷", "/").replace("−", "-")
+        for match in MATH_RE.finditer(text):
             candidate = match.group(0).strip()
             if len(candidate) < 3:
                 continue
