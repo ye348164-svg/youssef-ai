@@ -24,11 +24,14 @@ never runs without a human approving the exact URL.
 
 import http.client
 import ipaddress
+import os
 import re
 import socket
 import ssl
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
+
+import httpx
 
 from .base import SANDBOX_NONE, TIER_DESTRUCTIVE, Tool, ToolError
 
@@ -95,13 +98,110 @@ def _parse_url(url: str):
     return parts, host, default_port
 
 
+def _operator_proxy() -> str | None:
+    for name in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        value = os.getenv(name, "").strip()
+        if value and urlsplit(value).scheme in ("http", "https"):
+            return value
+    return None
+
+
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".intranet",
+                          ".home", ".corp", ".lan")
+
+
+def _refuse_blocked_host(host: str) -> None:
+    """Proxy-path SSRF guard: the proxy resolves DNS, so name-level
+    blocks plus literal-IP checks are what can be verified locally.
+    Only an operator-configured proxy takes this path; direct fetches
+    keep the full resolve-and-pin validation below."""
+    lowered = host.lower().rstrip(".")
+    if lowered == "localhost" or lowered == "metadata.google.internal" \
+            or lowered.endswith(_BLOCKED_HOST_SUFFIXES) or "." not in lowered:
+        raise ToolError(f"refusing to fetch non-public host: {host}")
+    try:
+        address = ipaddress.ip_address(lowered)
+    except ValueError:
+        return
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if not address.is_global:
+        raise ToolError(
+            f"refusing to fetch {host}: it is a non-public address")
+
+
+def _proxy_get(url: str) -> tuple[int, dict, bytes]:
+    """One GET through the operator proxy. A seam tests can replace."""
+    cafile = os.getenv("SSL_CERT_FILE", "").strip()
+    verify = cafile if cafile and os.path.isfile(cafile) else True
+    with httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False,
+                      trust_env=False, proxy=_operator_proxy(),
+                      verify=verify) as client:
+        with client.stream(
+                "GET", url,
+                headers={"User-Agent": _USER_AGENT,
+                         "Accept": "text/html, text/plain, "
+                                   "application/json;q=0.9, */*;q=0.1"}) as response:
+            body = b""
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > MAX_BODY_BYTES:
+                    break
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            return response.status_code, headers, body[:MAX_BODY_BYTES + 1]
+
+
+def _fetch_via_proxy(url: str) -> dict:
+    current = (url or "").strip()
+    for hop in range(MAX_REDIRECTS + 1):
+        _parts, host, _port = _parse_url(current)
+        _refuse_blocked_host(host)
+        try:
+            status, headers, body = _proxy_get(current)
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ToolError(
+                f"could not fetch {host} ({type(exc).__name__})") from None
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get("location", "").strip()
+            if not location:
+                raise ToolError(f"{host} redirected without a destination")
+            if hop == MAX_REDIRECTS:
+                raise ToolError("too many redirects")
+            current = urljoin(current, location)
+            continue
+        if status >= 400:
+            raise ToolError(f"{host} answered HTTP {status}")
+        content_type = headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type and not content_type.startswith(_TEXT_TYPES):
+            raise ToolError(f"refusing non-text content type: {content_type}")
+        charset_match = re.search(
+            r"charset=([\w.-]+)", headers.get("content-type", ""), re.I)
+        body_truncated = len(body) > MAX_BODY_BYTES
+        body = body[:MAX_BODY_BYTES]
+        title, text, text_truncated = _readable_text(
+            body, content_type,
+            charset_match.group(1) if charset_match else None)
+        return {
+            "url": current, "status": status,
+            "content_type": content_type or "unknown", "title": title,
+            "text": text, "bytes": len(body),
+            "truncated": bool(body_truncated or text_truncated),
+        }
+    raise ToolError("too many redirects")  # pragma: no cover
+
+
 def _open_connection(scheme: str, address: str, port: int, host: str):
     """Connect to the already-validated address, keeping the host name.
 
     A seam tests can replace; production always dials the checked address.
     """
     if scheme == "https":
-        context = ssl.create_default_context()
+        cafile = os.getenv("SSL_CERT_FILE", "").strip()
+        context = ssl.create_default_context(
+            cafile=cafile if cafile and os.path.isfile(cafile) else None)
         raw = socket.create_connection((address, port), timeout=TIMEOUT_SECONDS)
         try:
             wrapped = context.wrap_socket(raw, server_hostname=host)
@@ -167,6 +267,8 @@ def _readable_text(body: bytes, content_type: str, charset: str | None):
 
 def fetch_url(url: str) -> dict:
     """Fetch one approved public URL and return its readable text."""
+    if _operator_proxy():
+        return _fetch_via_proxy(url)
     current = (url or "").strip()
     for hop in range(MAX_REDIRECTS + 1):
         parts, host, port = _parse_url(current)

@@ -61,7 +61,12 @@ def test_keys_card_all_fields_encrypted_and_isolated(client, monkeypatch):
 def test_voice_status_honest_fallback_and_groq_path(client):
     status = voice.status()
     assert status["fallback"] == "android_speech_recognizer"
-    if not status["configured"]:
+    assert status["google_used"] is False
+    # TTS is free Egyptian edge-tts; STT still needs a Groq/configured key.
+    if status["tts"]["available"]:
+        assert status["tts"]["requires_key"] is False
+        assert "ar-EG-SalmaNeural" in status["tts"]["voices"]
+    if not status["stt"]["available"]:
         assert "Groq" in status["reason"]
         assert "أندرويد" in status["reason"]
 

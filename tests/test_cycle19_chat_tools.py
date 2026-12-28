@@ -49,16 +49,20 @@ def test_planner_routes_chat_requests_to_tools(goal, tool):
 
 
 def test_web_search_parses_results(monkeypatch):
-    class Response:
-        text = ('<a class="result__a" href="//duckduckgo.com/l/?uddg='
-                'https%3A%2F%2Fexample.com">Example</a>'
-                '<a class="result__snippet">نتيجة</a>')
-        def raise_for_status(self):
-            return None
-    monkeypatch.setattr(practical.httpx, "get", lambda *a, **k: Response())
+    page = ('<a class="result__a" href="//duckduckgo.com/l/?uddg='
+            'https%3A%2F%2Fexample.com">Example</a>'
+            '<a class="result__snippet">نتيجة</a>')
+    seen = []
+
+    def fake_get(url):
+        seen.append(url)
+        return 200, {}, page
+
+    monkeypatch.setattr(practical, "_search_http_get", fake_get)
     out = practical.web_search("example")
     assert out["count"] == 1
     assert out["results"][0]["url"] == "https://example.com"
+    assert seen[0].startswith("https://html.duckduckgo.com/html/?q=")
 
 
 def test_csv_poster_text_and_reminder_tools(client, monkeypatch):

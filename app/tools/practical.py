@@ -8,12 +8,13 @@ the destructive tier, so the approval gate decides before they run.
 import csv
 import html
 import io
+import os
 import re
 import shutil
 import subprocess
 import zlib
 from pathlib import Path
-from urllib.parse import quote_plus, unquote
+from urllib.parse import quote_plus, unquote, urlsplit
 
 import httpx
 
@@ -26,40 +27,121 @@ from .base import (
 from .sandbox import resolve_path, scrub_environment, workspace_root
 
 
+def _operator_proxy() -> str | None:
+    """Egress proxy the operator configured, if any (never user input)."""
+    for name in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        value = os.getenv(name, "").strip()
+        if value and urlsplit(value).scheme in ("http", "https"):
+            return value
+    return None
+
+
+def _search_http_get(url: str) -> tuple[int, dict, str]:
+    """One GET to a fixed search host. A seam tests can replace.
+
+    Redirects are not followed blindly: the caller re-checks the
+    Location host against the fixed search hosts. An operator proxy
+    (HTTPS_PROXY) and CA bundle (SSL_CERT_FILE) are honoured when the
+    deployment sets them; on Railway neither is set and it goes direct.
+    """
+    cafile = os.getenv("SSL_CERT_FILE", "").strip()
+    verify = cafile if cafile and os.path.isfile(cafile) else True
+    with httpx.Client(timeout=15, follow_redirects=False, trust_env=False,
+                      proxy=_operator_proxy(), verify=verify) as client:
+        with client.stream(
+                "GET", url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; X-AI/1.0)",
+                         "Accept-Language": "ar-EG,ar;q=0.9,en;q=0.5"}) as response:
+            body = b""
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > 1024 * 1024:
+                    break
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            return response.status_code, headers, body.decode(
+                response.encoding or "utf-8", errors="replace")
+
+
+_SEARCH_HOSTS = ("html.duckduckgo.com", "lite.duckduckgo.com")
+
+
+def _search_page(url: str) -> str:
+    for _ in range(3):
+        status, headers, text = _search_http_get(url)
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get("location", "").strip()
+            parts = urlsplit(location)
+            if parts.scheme != "https" or parts.hostname not in _SEARCH_HOSTS:
+                raise ToolError("البحث على النت فشل: تحويل لعنوان مش متوقع")
+            url = location
+            continue
+        if status >= 400:
+            raise ToolError(f"البحث على النت فشل: HTTP {status}")
+        return text
+    raise ToolError("البحث على النت فشل: تحويلات كتير")
+
+
+def _clean_result_link(href: str) -> str | None:
+    link = html.unescape(href or "").strip()
+    if "uddg=" in link:
+        link = unquote(link.split("uddg=", 1)[1].split("&", 1)[0])
+    if link.startswith("//"):
+        link = "https:" + link
+    parts = urlsplit(link)
+    if parts.scheme not in ("http", "https") or not parts.hostname \
+            or parts.username or parts.password:
+        return None
+    return link
+
+
 def web_search(query: str, limit: int = 5) -> dict:
-    """Search the open web through a fixed public search host."""
+    """Search the open web through fixed public search hosts only."""
     q = (query or "").strip()
     if not q:
         raise ToolError("اكتب كلمة البحث")
     count = max(1, min(int(limit), 10))
-    url = "https://html.duckduckgo.com/html/?q=" + quote_plus(q)
-    try:
-        response = httpx.get(
-            url, timeout=20, follow_redirects=True, trust_env=False,
-            headers={"User-Agent": "YOUSSEF-AI/1.0"},
-        )
-        response.raise_for_status()
-    except Exception as exc:
-        raise ToolError(f"البحث على النت فشل: {type(exc).__name__}") from None
-    results = []
-    pattern = re.compile(
-        r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>'
-        r'(?:.*?<a[^>]+class="result__snippet"[^>]*>(.*?)</a>)?',
-        re.I | re.S,
+    clean = lambda value: " ".join(
+        html.unescape(re.sub(r"<[^>]+>", "", value or "")).split())
+    patterns = (
+        re.compile(
+            r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>'
+            r'(?:.*?<a[^>]+class="result__snippet"[^>]*>(.*?)</a>)?',
+            re.I | re.S),
+        re.compile(
+            r'<a[^>]+class=[\'"]result-link[\'"][^>]+href="([^"]+)"[^>]*>(.*?)</a>'
+            r'(?:.*?<td[^>]+class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>)?',
+            re.I | re.S),
     )
-    for href, title, snippet in pattern.findall(response.text):
-        clean = lambda value: html.unescape(re.sub(r"<[^>]+>", "", value)).strip()
-        link = html.unescape(href)
-        if "uddg=" in link:
-            link = unquote(link.split("uddg=", 1)[1].split("&", 1)[0])
-        if link.startswith("//"):
-            link = "https:" + link
-        results.append({"title": clean(title), "url": link,
-                        "snippet": clean(snippet or "")})
-        if len(results) >= count:
-            break
-    return {"query": q, "count": len(results), "results": results,
-            "source": "DuckDuckGo HTML"}
+    last_error: Exception | None = None
+    for host, path in (("html.duckduckgo.com", "/html/"),
+                       ("lite.duckduckgo.com", "/lite/")):
+        try:
+            text = _search_page(f"https://{host}{path}?q=" + quote_plus(q))
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - try the other host
+            last_error = exc
+            continue
+        results, seen = [], set()
+        for pattern in patterns:
+            for href, title, snippet in pattern.findall(text):
+                link = _clean_result_link(href)
+                if not link or link in seen:
+                    continue
+                seen.add(link)
+                results.append({"title": clean(title), "url": link,
+                                "snippet": clean(snippet)})
+                if len(results) >= count:
+                    break
+            if results:
+                break
+        if results:
+            return {"query": q, "count": len(results), "results": results,
+                    "source": "DuckDuckGo"}
+    if last_error is not None:
+        raise ToolError(
+            f"البحث على النت فشل: {type(last_error).__name__}") from None
+    return {"query": q, "count": 0, "results": [], "source": "DuckDuckGo"}
 
 
 def _safe_output(path: str, suffix: str) -> Path:
