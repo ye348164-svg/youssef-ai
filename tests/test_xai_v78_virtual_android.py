@@ -40,11 +40,11 @@ def test_efootball_compatibility_honest():
 
 def test_android_version_78():
     from pathlib import Path
-    assert 'versionName "7.9"' in Path(
+    assert 'versionName "7.10"' in Path(
         "android-app/app/build.gradle").read_text()
     java = Path("android-app/app/src/main/java/com/youssefai/app/"
                 "MainActivity.java").read_text()
-    assert "efootball-compatibility" in java and "X AI 7.9" in java
+    assert "efootball-compatibility" in java and "X AI 7.10" in java
 
 
 def test_adb_rejects_ambiguous_multiple_devices(monkeypatch):
@@ -55,12 +55,14 @@ def test_adb_rejects_ambiguous_multiple_devices(monkeypatch):
 
     monkeypatch.delenv("ANDROID_SERIAL", raising=False)
     monkeypatch.setattr(vr.shutil, "which", lambda name: "/usr/bin/adb")
-    monkeypatch.setattr(vr.subprocess, "run", lambda *a, **k: Result())
+    monkeypatch.setattr(vr, "_adb_devices", lambda timeout=10:
+                        "List of devices attached\nemulator-5554\tdevice\n"
+                        "emulator-5556\tdevice\n")
     try:
-        vr._adb("devices")
+        vr._adb("shell", "getprop", "sys.boot_completed")
         assert False, "ambiguous devices must be rejected"
     except vr.Blocked as exc:
-        assert "multiple Android devices" in str(exc)
+        assert "multiple Android emulators" in str(exc)
 
 
 def test_adb_honors_explicit_serial(monkeypatch):
@@ -72,8 +74,10 @@ def test_adb_honors_explicit_serial(monkeypatch):
     calls = []
     monkeypatch.setenv("ANDROID_SERIAL", "emulator-5556")
     monkeypatch.setattr(vr.shutil, "which", lambda name: "/usr/bin/adb")
+    monkeypatch.setattr(vr, "_adb_devices", lambda timeout=10:
+                        "List of devices attached\nemulator-5556\tdevice\n")
     monkeypatch.setattr(vr.subprocess, "run",
                         lambda command, **kw: calls.append(command) or Result())
-    result = vr._adb("devices")
+    result = vr._adb("shell", "getprop", "sys.boot_completed")
     assert result["returncode"] == 0
     assert calls[0][:3] == ["/usr/bin/adb", "-s", "emulator-5556"]

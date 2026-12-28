@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.9", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.10", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.9", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.10", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.9", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.10", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -2941,6 +2941,26 @@ def virtual_android_session():
 @app.get("/api/devices/virtual/android/boot")
 def virtual_android_boot():
     return _vr_call(lambda vr: vr.android_boot_completed())
+
+
+class AndroidWaitInput(BaseModel):
+    timeout_seconds: int = Field(default=180, ge=1, le=300)
+    poll_interval: float = Field(default=2.0, ge=0.25, le=5.0)
+
+
+@app.post("/api/devices/virtual/android/wait-for-boot")
+def virtual_android_wait_for_boot(body: AndroidWaitInput):
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "virtual Android is owner-or-local only")
+    return _vr_call(lambda vr: vr.android_wait_for_boot(
+        body.timeout_seconds, body.poll_interval))
+
+
+@app.post("/api/devices/virtual/android/efootball/launch")
+def virtual_android_launch_efootball():
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "virtual Android is owner-or-local only")
+    return _vr_call(lambda vr: vr.android_launch_efootball())
 
 
 @app.post("/api/devices/virtual/android/install")

@@ -56,8 +56,15 @@ Owner-only API endpoints:
 - `POST /api/devices/virtual/phone/android/stop`
 - `GET /api/devices/virtual/android/efootball-compatibility`
 
-If more than one ADB device is online, set `ANDROID_SERIAL` to the exact
-intended serial. X AI now refuses to send input to an arbitrary device.
+X AI 7.10 controls only `emulator-NNNN` ADB serials; physical/remote devices
+are ignored. If more than one emulator is online, set `ANDROID_SERIAL` to the
+exact intended emulator serial.
+
+Additional owner-only endpoints:
+
+- `POST /api/devices/virtual/android/wait-for-boot`
+- `POST /api/devices/virtual/android/efootball/launch` (launch-command
+  acceptance only; not proof of menu/gameplay)
 
 ## eFootball caveat
 

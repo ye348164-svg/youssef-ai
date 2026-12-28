@@ -965,38 +965,72 @@ def close_session(user_id, session_id) -> bool:
 _ANDROID_PROC = {"proc": None, "avd": None}
 
 
-def _adb(*args, timeout=20, binary=False):
-    """Run adb against an explicitly selected or unambiguous device.
-
-    ANDROID_SERIAL can pin a persistent emulator/device. Without it, a
-    single online device is selected automatically; multiple online devices
-    are rejected instead of sending input to an arbitrary phone.
-    """
+def _adb_devices(timeout=10):
+    """List adb devices without selecting or touching any device."""
     adb = shutil.which("adb")
     if not adb:
         raise Blocked("adb not installed",
                       probe()["virtual_phone_android"]["blockers"])
-    serial = os.getenv("ANDROID_SERIAL", "").strip()
-    command = [adb]
-    if serial:
-        command.extend(["-s", serial])
-    else:
-        listing = subprocess.run([adb, "devices"], capture_output=True,
-                                 timeout=min(timeout, 10))
-        online = []
-        for line in listing.stdout.decode("utf-8", "replace").splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device":
-                online.append(parts[0])
-        if len(online) > 1:
-            raise Blocked(
-                "multiple Android devices are connected; set ANDROID_SERIAL",
-                ["online devices: " + ", ".join(online[:8]),
-                 "set ANDROID_SERIAL to the intended emulator serial"])
-        if len(online) == 1:
-            command.extend(["-s", online[0]])
-    result = subprocess.run([*command, *args], capture_output=True,
+    result = subprocess.run([adb, "devices"], capture_output=True,
                             timeout=timeout)
+    return result.stdout.decode("utf-8", "replace")
+
+
+def _virtual_serial(devices=None):
+    """Return one explicitly selected emulator serial, never a physical phone.
+
+    This feature is for X AI's own virtual Android. Physical devices are
+    deliberately excluded so a stale/misconfigured ADB connection cannot
+    receive game or touch commands.
+    """
+    if devices is None:
+        raw = _adb_devices()
+        devices = []
+        for line in raw.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2:
+                devices.append({"serial": parts[0], "state": parts[1]})
+    online = [d["serial"] for d in devices
+              if d.get("state") == "device"
+              and str(d.get("serial", "")).startswith("emulator-")]
+    configured = os.getenv("ANDROID_SERIAL", "").strip()
+    if configured:
+        if not configured.startswith("emulator-"):
+            raise Blocked("ANDROID_SERIAL must identify an Android Emulator",
+                          ["physical ADB devices are not controlled by the virtual-phone engine",
+                           "set ANDROID_SERIAL to an emulator-NNNN serial"])
+        if configured not in online:
+            raise Blocked("configured Android Emulator is not online",
+                          [f"ANDROID_SERIAL={configured}",
+                           "start the AVD and wait until adb reports state=device"])
+        return configured
+    if len(online) > 1:
+        raise Blocked("multiple Android emulators are connected; set ANDROID_SERIAL",
+                      ["online emulators: " + ", ".join(online[:8]),
+                       "set ANDROID_SERIAL to the intended emulator serial"])
+    if not online:
+        physical = [d.get("serial") for d in devices
+                    if d.get("state") == "device"]
+        extra = (["physical/non-emulator devices were detected but are intentionally ignored: "
+                  + ", ".join(str(x) for x in physical[:8])] if physical else [])
+        raise Blocked("no online virtual Android Emulator is connected",
+                      ["start an AVD on a KVM-capable host"] + extra)
+    return online[0]
+
+
+def _adb(*args, timeout=20, binary=False):
+    """Run adb only against one unambiguous Android Emulator serial."""
+    adb = shutil.which("adb")
+    if not adb:
+        raise Blocked("adb not installed",
+                      probe()["virtual_phone_android"]["blockers"])
+    if args and args[0] == "devices":
+        result = subprocess.run([adb, *args], capture_output=True,
+                                timeout=timeout)
+    else:
+        serial = _virtual_serial()
+        result = subprocess.run([adb, "-s", serial, *args],
+                                capture_output=True, timeout=timeout)
     if binary:
         return result
     return {"returncode": result.returncode,
@@ -1008,25 +1042,40 @@ def android_status() -> dict:
     info = probe()["virtual_phone_android"]
     devices = []
     if info["adb"]:
-        out = _adb("devices", timeout=10)["stdout"]
-        for line in out.splitlines()[1:]:
+        raw = _adb_devices(timeout=10)
+        for line in raw.splitlines()[1:]:
             parts = line.split()
             if len(parts) >= 2:
-                devices.append({"serial": parts[0], "state": parts[1]})
+                devices.append({"serial": parts[0], "state": parts[1],
+                                "kind": "emulator" if parts[0].startswith("emulator-")
+                                else "physical_or_remote"})
+    virtual_devices = [d for d in devices
+                       if d["kind"] == "emulator" and d["state"] == "device"]
+    selected = None
+    selection_error = None
+    try:
+        selected = _virtual_serial(devices)
+    except Blocked as exc:
+        selection_error = str(exc)
     proc = _ANDROID_PROC["proc"]
     return info | {
         "devices": devices,
-        "emulator_running": bool(proc and proc.poll() is None),
+        "virtual_emulator_devices": virtual_devices,
+        "selected_serial": selected,
+        "selection_error": selection_error,
+        "emulator_running": bool(proc and proc.poll() is None) or bool(virtual_devices),
         "avd": _ANDROID_PROC["avd"],
     }
 
 
 def android_start(avd: str | None = None) -> dict:
     status = android_status()
-    if [d for d in status["devices"] if d["state"] == "device"]:
+    if status.get("selected_serial"):
         return status | {"reused": True,
-                         "note": "an adb Android device/emulator is "
-                                 "already ready; screenshot/input use it"}
+                         "note": "the selected Android Emulator is already online"}
+    if status.get("virtual_emulator_devices") and not status.get("selected_serial"):
+        raise Blocked("multiple emulators or an ambiguous emulator selection",
+                      [status.get("selection_error") or "set ANDROID_SERIAL"])
     info = probe()["virtual_phone_android"]
     if not config.VIRTUAL_ANDROID_ENABLED:
         raise Blocked("virtual Android not enabled",
@@ -1056,23 +1105,41 @@ def android_start(avd: str | None = None) -> dict:
 
 def android_stop() -> dict:
     proc = _ANDROID_PROC["proc"]
+    stopped_by_adb = False
     if proc and proc.poll() is None:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except OSError:
-            proc.terminate()
+            proc.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+    else:
+        # After an API/server restart the emulator may outlive its parent
+        # process. Use the pinned emulator serial to stop only that AVD.
+        try:
+            status = android_status()
+            if status.get("selected_serial"):
+                _adb("emu", "kill", timeout=10)
+                stopped_by_adb = True
+        except (Blocked, OSError, subprocess.TimeoutExpired):
+            pass
     _ANDROID_PROC["proc"] = None
-    _save_android_state({"running": False})
-    return android_status()
+    _ANDROID_PROC["avd"] = None
+    _save_android_state({"running": False, "boot_completed": False})
+    return android_status() | {"stopped_by_adb": stopped_by_adb}
 
 
 def android_screenshot_png() -> bytes:
     status = android_status()
-    ready = [d for d in status["devices"] if d["state"] == "device"]
-    if not ready:
-        raise Blocked("no ready Android device/emulator over adb",
-                      status["blockers"] or
-                      ["emulator not booted yet; poll android status"])
+    if not status.get("selected_serial"):
+        raise Blocked("no ready virtual Android Emulator over adb",
+                      [status.get("selection_error") or "emulator not booted yet"])
     result = _adb("exec-out", "screencap", "-p", timeout=30, binary=True)
     if result.returncode != 0 or not result.stdout.startswith(b"\x89PNG"):
         raise Blocked("adb screencap failed",
@@ -1083,9 +1150,9 @@ def android_screenshot_png() -> bytes:
 def android_input(action: str, **kw) -> dict:
     """Real adb input. Only reachable with a ready device (see above)."""
     status = android_status()
-    if not [d for d in status["devices"] if d["state"] == "device"]:
-        raise Blocked("no ready Android device/emulator over adb",
-                      status["blockers"] or ["emulator not booted yet"])
+    if not status.get("selected_serial"):
+        raise Blocked("no ready virtual Android Emulator over adb",
+                      [status.get("selection_error") or "emulator not booted yet"])
     if action == "tap":
         args = ["shell", "input", "tap",
                 str(int(kw["x"])), str(int(kw["y"]))]
@@ -1131,6 +1198,10 @@ def _save_android_state(extra: dict) -> dict:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state))
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         tmp.replace(path)
     except OSError:
         pass
@@ -1147,22 +1218,26 @@ def android_saved_session() -> dict:
 
 def android_boot_completed() -> dict:
     status = android_status()
-    ready = [d for d in status["devices"] if d["state"] == "device"]
-    if not ready:
+    if not status.get("selected_serial"):
         return {"boot_completed": False, "devices": status["devices"],
-                "blockers": status["blockers"]}
+                "blockers": [status.get("selection_error") or "no emulator"]}
     out = _adb("shell", "getprop", "sys.boot_completed", timeout=15)
-    done = out["stdout"].strip() == "1"
+    boot_flag = out["stdout"].strip() == "1"
+    anim = _adb("shell", "getprop", "init.svc.bootanim", timeout=10)
+    animation_stopped = anim["stdout"].strip() in ("", "stopped")
+    done = boot_flag and animation_stopped
     _save_android_state({"boot_completed": done})
-    return {"boot_completed": done, "devices": status["devices"]}
+    return {"boot_completed": done, "boot_property": boot_flag,
+            "boot_animation_stopped": animation_stopped,
+            "devices": status["devices"]}
 
 
 def android_install_apk(apk_path: str) -> dict:
     """Install a real APK from the server workspace onto the device."""
     status = android_status()
-    if not [d for d in status["devices"] if d["state"] == "device"]:
-        raise Blocked("no ready Android device/emulator over adb",
-                      status["blockers"] or ["emulator not booted yet"])
+    if not status.get("selected_serial"):
+        raise Blocked("no ready virtual Android Emulator over adb",
+                      [status.get("selection_error") or "emulator not booted yet"])
     root = Path(config.WORKSPACE_DIR).resolve()
     target = (root / apk_path).resolve()
     if root not in target.parents or target.suffix.lower() != ".apk" \
@@ -1175,11 +1250,54 @@ def android_install_apk(apk_path: str) -> dict:
     return result | {"installed": ok, "apk": target.name}
 
 
+def android_wait_for_boot(timeout_seconds: int = 180,
+                          poll_interval: float = 2.0) -> dict:
+    """Wait for the selected virtual emulator to finish booting.
+
+    This is a bounded operator/API action; it never waits indefinitely.
+    """
+    timeout_seconds = max(1, min(int(timeout_seconds), 300))
+    poll_interval = max(0.25, min(float(poll_interval), 5.0))
+    deadline = time.monotonic() + timeout_seconds
+    last = None
+    while time.monotonic() < deadline:
+        last = android_boot_completed()
+        if last.get("boot_completed"):
+            return last | {"timed_out": False}
+        time.sleep(poll_interval)
+    return (last or {"boot_completed": False}) | {
+        "timed_out": True,
+        "timeout_seconds": timeout_seconds,
+    }
+
+
+def android_launch_efootball() -> dict:
+    """Launch the installed eFootball package; does not automate gameplay."""
+    status = android_status()
+    if not status.get("selected_serial"):
+        raise Blocked("no ready virtual Android Emulator",
+                      [status.get("selection_error") or "emulator unavailable"])
+    packages = _adb("shell", "pm", "list", "packages", timeout=20)["stdout"]
+    package = "jp.konami.pesam"
+    if not any(line.strip() == f"package:{package}"
+               for line in packages.splitlines()):
+        raise Blocked("eFootball is not installed on the virtual device",
+                      [f"install the official package {package} first"])
+    result = _adb("shell", "monkey", "-p", package, "-c",
+                  "android.intent.category.LAUNCHER", "1", timeout=45)
+    ok = result["returncode"] == 0 and "No activities found" not in result["stdout"]
+    _save_android_state({"last_efootball_launch": {
+        "attempted": True, "command_ok": ok, "at": int(time.time())}})
+    return result | {"launch_command_accepted": ok,
+                     "gameplay_automated": False,
+                     "note": "launch acceptance is not proof the game reached its main menu"}
+
+
 def efootball_compatibility() -> dict:
     """Inspect a ready device; do not infer compatibility from an AVD name."""
     info = probe()["virtual_phone_android"]
     status = android_status()
-    ready = [d for d in status["devices"] if d["state"] == "device"]
+    ready = bool(status.get("selected_serial"))
     installed = None
     abi_list = None
     play_services = None
