@@ -770,15 +770,15 @@ public class MainActivity extends Activity {
         String text;
         int color;
         if (!isOnline()) {
-            text = "● من غير نت · X AI 7.4"
+            text = "● من غير نت · X AI 7.5"
                     + (pending > 0 ? " · " + pending + " في الانتظار" : "");
             color = AMBER;
         } else if (isMeteredOrWeak()) {
-            text = "● نت ضعيف/محدود · X AI 7.4"
+            text = "● نت ضعيف/محدود · X AI 7.5"
                     + (pending > 0 ? " · بنبعت المحفوظ…" : "");
             color = AMBER;
         } else {
-            text = "● متصل · X AI 7.4";
+            text = "● متصل · X AI 7.5";
             color = GREEN;
         }
         if (lastModelLabel.isEmpty()) {
@@ -990,7 +990,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 7.4 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 7.5 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -1384,7 +1384,7 @@ public class MainActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        chatSubtitle = text("● متصل · X AI 7.4", 12, GREEN, true);
+        chatSubtitle = text("● متصل · X AI 7.5", 12, GREEN, true);
         chatSubtitle.setSingleLine(true);
         chatSubtitle.setEllipsize(
                 android.text.TextUtils.TruncateAt.END);
@@ -5394,7 +5394,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 7.4 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 7.5 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 

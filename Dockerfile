@@ -5,7 +5,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core nodejs \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core nodejs xvfb \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv/youssef-ai
@@ -41,7 +41,13 @@ ENV AUTH_MODE=public \
     SUPABASE_SNAPSHOT_INTERVAL_SECONDS=60 \
     AI_PROVIDER=auto \
     OLLAMA_ENABLED=0 \
+    VIRTUAL_TERMINAL_ENABLED=1 \
+    VIRTUAL_X11_ENABLED=1 \
     YOUSSEF_RUNTIME=server
+# VIRTUAL_TERMINAL/X11 are still owner-or-local gated in code: a regular
+# public account gets the software framebuffer/browser state, never a
+# shell. VIRTUAL_ANDROID_ENABLED stays unset: no KVM/SDK on free tiers,
+# the probe reports that honestly instead of faking an Android phone.
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

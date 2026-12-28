@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
@@ -292,11 +292,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "X AI", "version": "7.4", "creator": "يوسف", "owner": "يوسف",
+        return {"status": "ok", "app": "X AI", "version": "7.5", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "X AI", "version": "7.4", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "version": "7.5", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -315,7 +315,7 @@ def ready():
         chain=[p.get("name") if isinstance(p,dict) else str(p) for p in providers.chain()]
     except Exception:
         chain=[]
-    return {"ready": db_ok, "app":"X AI", "version":"7.4", "db_ok":db_ok,
+    return {"ready": db_ok, "app":"X AI", "version":"7.5", "db_ok":db_ok,
             "model_chain":chain, "external_keyless_enabled":providers.keyless_enabled()}
 
 class UserInput(BaseModel):
@@ -2882,6 +2882,225 @@ def efootball_division_workflow(body: WorkflowInput, request: Request):
 def efootball_observation(workflow_id: str, body: ObservationInput):
     return _vd_call(lambda vd: vd.submit_screen_observation(
         _phone_user(), workflow_id, body.labels))
+
+
+# ------------------------------------------- virtual runtime + unified agent
+class RuntimeStartInput(BaseModel):
+    width: int = Field(default=1280, ge=320, le=1920)
+    height: int = Field(default=720, ge=240, le=1200)
+
+
+class RuntimeInput(BaseModel):
+    type: str = Field(max_length=20)
+    x: int = 0
+    y: int = 0
+    text: str = Field(default="", max_length=8192)
+    key: str = Field(default="", max_length=40)
+
+
+class UnifiedAgentInput(BaseModel):
+    action: str | None = Field(default=None, max_length=40)
+    intent: str = Field(default="", max_length=500)
+    target: str = Field(default="auto", max_length=30)
+    args: dict = Field(default_factory=dict)
+
+
+class EfootballAnalyzeInput(BaseModel):
+    labels: list[str] = Field(default_factory=list)
+    elements: list[dict] = Field(default_factory=list)
+    screen: dict | None = None
+    target_label: str = Field(default="Division", max_length=80)
+
+
+def _owner_or_local_bool() -> bool:
+    """True for the verified owner, or local single-owner mode."""
+    from . import identity as _identity
+
+    if _current_user_id() is None:
+        return config.AUTH_MODE != "public"
+    return bool(_identity.current_is_owner())
+
+
+def _vr_call(fn):
+    from . import virtual_runtime as vr
+
+    try:
+        return fn(vr)
+    except vr.Blocked as exc:
+        raise HTTPException(409, {"detail": str(exc),
+                                  "blockers": exc.blockers})
+    except vr.RuntimeError_ as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/devices/capabilities")
+def devices_capabilities():
+    """Honest probe: framebuffer/X11/terminal/browser/Android reality."""
+    from . import virtual_runtime as vr
+
+    return vr.probe()
+
+
+@app.post("/api/devices/virtual/computer/runtime/start")
+def virtual_runtime_start(body: RuntimeStartInput, request: Request):
+    limited = _public_rate_limit("tool_run", request)
+    if limited is not None:
+        return limited
+    owner = _owner_or_local_bool()
+    return _vr_call(lambda vr: vr.start_session(
+        _phone_user(), width=body.width, height=body.height,
+        terminal_allowed=owner, x11_allowed=owner))
+
+
+@app.get("/api/devices/virtual/computer/runtime/{session_id}")
+def virtual_runtime_state(session_id: str):
+    return _vr_call(lambda vr: vr.get_session(
+        _phone_user(), session_id).state())
+
+
+@app.delete("/api/devices/virtual/computer/runtime/{session_id}")
+def virtual_runtime_close(session_id: str):
+    closed = _vr_call(lambda vr: vr.close_session(
+        _phone_user(), session_id))
+    if not closed:
+        raise HTTPException(404, "session not found")
+    return {"closed": True, "id": session_id}
+
+
+@app.get("/api/devices/virtual/computer/runtime/{session_id}/frame.png")
+def virtual_runtime_frame(session_id: str, source: str = "software"):
+    def _frame(vr):
+        session = vr.get_session(_phone_user(), session_id)
+        if source == "x11":
+            return session.x11_frame_png()
+        return session.render().png()
+
+    return Response(content=_vr_call(_frame), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/devices/virtual/computer/runtime/{session_id}/input")
+def virtual_runtime_input(session_id: str, body: RuntimeInput):
+    return _vr_call(lambda vr: vr.get_session(
+        _phone_user(), session_id).handle_input(body.model_dump()))
+
+
+@app.post("/api/devices/virtual/computer/runtime/{session_id}/terminal/input")
+def virtual_runtime_terminal_input(session_id: str, body: RuntimeInput):
+    def _write(vr):
+        session = vr.get_session(_phone_user(), session_id)
+        session.view = "terminal"
+        session.terminal_write(body.text)
+        return {"ok": True, "terminal_tail": session.terminal_text(30)}
+
+    return _vr_call(_write)
+
+
+@app.get("/api/devices/virtual/computer/runtime/{session_id}/terminal/output")
+def virtual_runtime_terminal_output(session_id: str):
+    return _vr_call(lambda vr: {
+        "terminal_tail": vr.get_session(
+            _phone_user(), session_id).terminal_text(200)})
+
+
+@app.post("/api/devices/virtual/computer/runtime/{session_id}/browser/navigate")
+def virtual_runtime_navigate(session_id: str, body: NavigateInput):
+    def _nav(vr):
+        session = vr.get_session(_phone_user(), session_id)
+        try:
+            browser = session.navigate(body.url)
+        except Exception as exc:  # URL validation from virtual_devices
+            raise vr.RuntimeError_(str(exc))
+        return {k: v for k, v in browser.items() if k != "text"} | {
+            "text_excerpt": browser["text"][:2000]}
+
+    return _vr_call(_nav)
+
+
+@app.get("/api/devices/virtual/phone/android/probe")
+def virtual_android_probe():
+    from . import virtual_runtime as vr
+
+    return vr.android_status()
+
+
+@app.post("/api/devices/virtual/phone/android/start")
+def virtual_android_start(body: dict):
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "virtual Android is owner-or-local only")
+    return _vr_call(lambda vr: vr.android_start(body.get("avd")))
+
+
+@app.post("/api/devices/virtual/phone/android/stop")
+def virtual_android_stop():
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "virtual Android is owner-or-local only")
+    return _vr_call(lambda vr: vr.android_stop())
+
+
+@app.get("/api/devices/virtual/phone/android/screenshot.png")
+def virtual_android_screenshot():
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "virtual Android is owner-or-local only")
+    return Response(content=_vr_call(lambda vr: vr.android_screenshot_png()),
+                    media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/devices/virtual/phone/android/input")
+def virtual_android_input(body: dict):
+    if not _owner_or_local_bool():
+        raise HTTPException(403, "virtual Android is owner-or-local only")
+    action = str(body.get("action") or "")
+    return _vr_call(lambda vr: vr.android_input(action, **{
+        k: v for k, v in body.items() if k != "action"}))
+
+
+@app.post("/api/agent/unified")
+def unified_agent_run(body: UnifiedAgentInput, request: Request):
+    limited = _public_rate_limit("phone_command", request)
+    if limited is not None:
+        return limited
+    from . import unified_agent
+
+    try:
+        return unified_agent.run(
+            _phone_user(), action=body.action, intent=body.intent,
+            target=body.target, args=body.args,
+            owner_or_local=_owner_or_local_bool())
+    except unified_agent.UnifiedError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/agent/unified/runs")
+def unified_agent_runs(limit: int = 20):
+    from . import unified_agent
+
+    return {"runs": unified_agent.list_runs(_phone_user(), limit)}
+
+
+@app.post("/api/efootball/analyze")
+def efootball_analyze(body: EfootballAnalyzeInput):
+    from . import efootball_vision
+
+    analysis = efootball_vision.analyze_observation(
+        labels=body.labels, elements=body.elements, screen=body.screen,
+        target_label=body.target_label)
+    return {"analysis": analysis,
+            "study": efootball_vision.study(analysis)}
+
+
+@app.post("/api/efootball/analyze-screenshot")
+async def efootball_analyze_screenshot(file: UploadFile = File(...)):
+    from . import efootball_vision
+
+    data = await _read_upload_limited(file, 8 * 1024 * 1024)
+    try:
+        result = efootball_vision.analyze_screenshot(data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    result["study"] = efootball_vision.study(result["label_analysis"])
+    return result
 
 
 @app.get("/api/projects")
