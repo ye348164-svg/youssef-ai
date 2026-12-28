@@ -123,7 +123,10 @@ def timeout_for(tool) -> float:
     ceiling = max(1, int(config.TOOL_TIMEOUT_SECONDS))
     declared = getattr(tool, "timeout", None)
     if declared:
-        return max(1.0, min(float(declared), float(ceiling)))
+        # Long tools (video/project) declare their real budget; cap only by
+        # the long ceiling so they are not killed at the fast-tool limit.
+        long_ceiling = max(ceiling, int(getattr(config, "TOOL_LONG_TIMEOUT_SECONDS", 600)))
+        return max(1.0, min(float(declared), float(long_ceiling)))
     return float(ceiling)
 
 
