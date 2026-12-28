@@ -37,9 +37,10 @@ def _ok(text="أهلًا بيك"):
 
 def test_keyless_is_last_after_keyed_and_local(keyless, monkeypatch):
     monkeypatch.setattr(config, "OLLAMA_ENABLED", True)
+    monkeypatch.setattr(config, "EXTERNAL_PROVIDERS_ENABLED", True)
     keys.set_key("groq", "gsk-test-key-123456")
     try:
-        assert providers.chain() == ["groq", "ollama", "kilo", "pollinations"]
+        assert providers.chain() == ["ollama", "groq", "kilo", "pollinations"]
     finally:
         keys.clear_key("groq")
 

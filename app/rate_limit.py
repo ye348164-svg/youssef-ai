@@ -31,6 +31,16 @@ LIMITS = {
     # Phone pairing: guessing the 6-digit code, and minting codes.
     "phone_pair_failure": ("RATE_LIMIT_PHONE_PAIR_FAILURES", 10, 900),
     "phone_pairing_create": ("RATE_LIMIT_PHONE_PAIRING_CREATE", 20, 3600),
+    # Expensive public endpoints (per account, public mode only):
+    # external TTS/STT, uploads, agent/tool execution, phone commands.
+    # Generous for real use, bounded against quota/disk exhaustion.
+    "voice_speak": ("RATE_LIMIT_VOICE_SPEAK", 600, 3600),
+    "voice_preview": ("RATE_LIMIT_VOICE_PREVIEW", 120, 3600),
+    "voice_transcribe": ("RATE_LIMIT_VOICE_TRANSCRIBE", 120, 3600),
+    "file_upload": ("RATE_LIMIT_FILE_UPLOAD", 120, 3600),
+    "agent_run": ("RATE_LIMIT_AGENT_RUN", 120, 3600),
+    "tool_run": ("RATE_LIMIT_TOOL_RUN", 300, 3600),
+    "phone_command": ("RATE_LIMIT_PHONE_COMMAND", 300, 3600),
 }
 
 

@@ -19,7 +19,7 @@ PUBLISHABLE = "sb_publishable_test_value"
 def fake_client(handler, **cfg):
     config = SupabaseConfig(
         url="https://igmzssxemvwjqtcvhuun.supabase.co",
-        publishable_key=PUBLISHABLE, secret_key=SECRET, **cfg)
+        publishable_key=PUBLISHABLE, secret_key=SECRET, enabled=True, **cfg)
     return SupabaseClient(config, transport=httpx.MockTransport(handler))
 
 
@@ -31,7 +31,7 @@ def test_unconfigured_is_honest_503(client, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     status = client.get("/api/supabase/status").json()
     assert status["configured"] is False
-    assert "not configured" in status["reason"]
+    assert "not enabled" in status["reason"]
     r = client.post("/api/supabase/auth/refresh",
                     json={"refresh_token": "x"})
     assert r.status_code == 503
@@ -44,6 +44,7 @@ def test_status_never_exposes_keys(monkeypatch):
                        "https://igmzssxemvwjqtcvhuun.supabase.co")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", PUBLISHABLE)
     monkeypatch.setenv("SUPABASE_SECRET_KEY", SECRET)
+    monkeypatch.setenv("SUPABASE_ENABLED", "1")
     blob = json.dumps(supabase_client.status())
     assert SECRET not in blob and PUBLISHABLE not in blob
     assert supabase_client.status()["project_ref"] == "igmzssxemvwjqtcvhuun"

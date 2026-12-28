@@ -482,6 +482,17 @@ def security_alerts(user: dict, *, limit: int = 50) -> dict:
 
 
 # -- Supabase accounts (server secret key; honest 503 when absent) -------
+def _uuid_or_raise(value: str) -> str:
+    """PostgREST filter values are syntax, not just data: only a plain
+    UUID may reach an eq. filter, so commas/operators cannot widen it."""
+    import uuid
+
+    try:
+        return str(uuid.UUID(str(value or "").strip()))
+    except (ValueError, AttributeError):
+        raise LookupError("not found")
+
+
 def supabase_users(user: dict, *, page: int = 1, per_page: int = 50) -> dict:
     a = require_admin(user)
     result = supabase_client.client().admin_list_users(page, per_page)
@@ -493,6 +504,7 @@ def supabase_user_conversations(user: dict, supabase_user_id: str, *,
                                 page: int = 1, per_page: int = 50) -> dict:
     a = require_admin(user)
     page, per_page, offset = _page(page, per_page)
+    supabase_user_id = _uuid_or_raise(supabase_user_id)
     rows = supabase_client.client().admin_select(
         "conversations", filters={"user_id": f"eq.{supabase_user_id}"},
         limit=per_page, offset=offset)
@@ -510,6 +522,7 @@ def supabase_conversation_messages(user: dict, conversation_id: str, *,
     if len(reason) < 3:
         raise ValueError("اكتب سبب الاطلاع على المحادثة عشان يتسجل")
     page, per_page, offset = _page(page, per_page)
+    conversation_id = _uuid_or_raise(conversation_id)
     rows = supabase_client.client().admin_select(
         "messages", filters={"conversation_id": f"eq.{conversation_id}"},
         order="created_at.asc", limit=per_page, offset=offset)

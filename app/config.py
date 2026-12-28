@@ -26,7 +26,15 @@ def _float_env(name: str, default: float) -> float:
         return default
 
 
-AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama").strip().lower()
+def _flag_env(name: str) -> bool:
+    """Explicit opt-in only: unset/anything else means off."""
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Default routing is Cloudflare Workers AI (our control Worker, when its
+# address+token+model are configured) then local Ollama. ``auto`` is that
+# default; naming a provider here is itself an explicit activation of it.
+AI_PROVIDER = os.getenv("AI_PROVIDER", "auto").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
 # Keys from the environment, for the setups that already used .env. A key set
@@ -61,6 +69,31 @@ OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/ap
 # Worker (https://<worker>.workers.dev/v1). Empty means not configured, and
 # an unconfigured provider is never contacted. See cloudflare/control-worker.
 CLOUDFLARE_BASE_URL = os.getenv("CLOUDFLARE_BASE_URL", "").rstrip("/")
+# --- Explicit activation of external services ------------------------------
+# Nothing third-party runs by default. Each service below needs its own
+# documented opt-in (docs/external-activations.md); merely having a key in
+# the environment or saved in Settings is NOT activation for chat routing.
+# Cloudflare Workers AI (our Worker) and local Ollama are the only default
+# chat providers. A provider named by AI_PROVIDER / the Settings choice /
+# AI_FALLBACK_CHAIN is explicitly activated by that naming.
+EXTERNAL_PROVIDERS_ENABLED = _flag_env("EXTERNAL_PROVIDERS_ENABLED")
+# Granular alternative: EXTERNAL_PROVIDERS=groq,gemini,agnes,magic_hour
+EXTERNAL_PROVIDERS = frozenset(
+    part.strip().lower()
+    for part in os.getenv("EXTERNAL_PROVIDERS", "").split(",") if part.strip()
+)
+EDGE_TTS_ENABLED = _flag_env("EDGE_TTS_ENABLED")
+WEB_ACCESS_ENABLED = _flag_env("WEB_ACCESS_ENABLED")
+VIDEO_PROVIDER_ENABLED = _flag_env("VIDEO_PROVIDER_ENABLED")
+SUPABASE_ENABLED = _flag_env("SUPABASE_ENABLED")
+
+
+def external_service_enabled(name: str) -> bool:
+    """True only with EXTERNAL_PROVIDERS_ENABLED=1 or the name listed."""
+    return bool(EXTERNAL_PROVIDERS_ENABLED
+                or (name or "").strip().lower() in EXTERNAL_PROVIDERS)
+
+
 # Keyless free fallback (docs/free-providers.md): OFF by default.
 # Default routing is Cloudflare/Workers AI (our control Worker) and local
 # Ollama only; no third-party external provider is contacted silently.
@@ -234,15 +267,11 @@ MEMORY_MAX_CHARS = max(0, _int_env("MEMORY_MAX_CHARS", 600))
 # provider that was never configured is never called, never probed and never
 # used as a fallback: data does not leave the machine for a service nobody set
 # up, and a fake reply never stands in for a real model.
-# Ollama counts as configured when it is the chosen provider, when its address
-# was set explicitly, or when OLLAMA_ENABLED=1 says so. Turning it off is
-# allowed with OLLAMA_ENABLED=0.
+# Ollama is the local second default (after Cloudflare), so it is on unless
+# the operator explicitly turns it off with OLLAMA_ENABLED=0 — which is what
+# a cloud deployment with no local model must set (docs/railway-deploy.md).
 _ollama_flag = os.getenv("OLLAMA_ENABLED", "").strip().lower()
-OLLAMA_ENABLED = (
-    _ollama_flag not in {"0", "false", "no"}
-    if _ollama_flag
-    else (AI_PROVIDER == "ollama" or bool(os.getenv("OLLAMA_BASE_URL", "").strip()))
-)
+OLLAMA_ENABLED = _ollama_flag not in {"0", "false", "no", "off"}
 # The order tried after the chosen provider. Empty means: the other configured
 # provider, in the order ollama then openai_compatible. "mock" is never added
 # automatically: a test reply must not stand in for a real answer.

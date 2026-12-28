@@ -11,7 +11,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -23,9 +23,15 @@ import java.util.Set;
  * at any moment. No game-play automation is implemented.
  */
 public class ControlService extends AccessibilityService {
+    private static final int MAX_SEEN_COMMANDS = 200;
+    private static final int MAX_COMMANDS_PER_POLL = 20;
+    private static final int MAX_TEXT_CHARS = 4000;
     private volatile boolean running;
     private Thread worker;
-    private final Set<String> seen = new HashSet<>();
+    // Bounded replay memory: oldest ids fall out instead of growing
+    // for the whole life of the accessibility service.
+    private final Set<String> seen = new LinkedHashSet<>();
+    private String lastLoggedError = "";
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
     @Override public void onInterrupt() {}
@@ -46,18 +52,57 @@ public class ControlService extends AccessibilityService {
         return super.onUnbind(intent);
     }
 
+    @Override public void onDestroy() {
+        running = false;
+        if (worker != null) worker.interrupt();
+        super.onDestroy();
+    }
+
+    /** True the instant the owner taps stop (persisted with commit()). */
+    private boolean stopRequested() {
+        return !running || Store.stopped(this);
+    }
+
+    private void requireNotStopped() {
+        if (stopRequested()) {
+            throw new IllegalStateException(
+                    "الإيقاف الفوري شغال، الأمر ما اتنفذش");
+        }
+    }
+
     private void loop() {
+        long backoffMs = 3000;
         while (running) {
             try {
-                if (Store.paired(this) && !Store.stopped(this)) pollOnce();
+                if (Store.paired(this) && !Store.stopped(this)) {
+                    if (!Api.isValidServer(Store.server(this))) {
+                        logOnce("مفيش رابط سيرفر HTTPS صالح للتحكم؛ "
+                                + "ظبطه من الإعدادات");
+                        Thread.sleep(30000);
+                        continue;
+                    }
+                    pollOnce();
+                }
+                backoffMs = 3000;
+                lastLoggedError = "";
                 Thread.sleep(3000);
             } catch (InterruptedException e) {
                 return;
             } catch (Exception e) {
-                Store.log(this, "خطأ اتصال: " + safe(e));
-                try { Thread.sleep(8000); } catch (InterruptedException ie) { return; }
+                // Exponential backoff (3s -> 30s cap) and no repeated
+                // identical log lines while the network is down.
+                logOnce("خطأ اتصال: " + safe(e));
+                try { Thread.sleep(backoffMs); }
+                catch (InterruptedException ie) { return; }
+                backoffMs = Math.min(30000, backoffMs * 2);
             }
         }
+    }
+
+    private void logOnce(String message) {
+        if (message.equals(lastLoggedError)) return;
+        lastLoggedError = message;
+        Store.log(this, message);
     }
 
     private void pollOnce() throws Exception {
@@ -70,17 +115,32 @@ public class ControlService extends AccessibilityService {
         }
         JSONArray commands = reply.optJSONArray("commands");
         if (commands == null) return;
-        for (int i = 0; i < commands.length(); i++) {
-            if (Store.stopped(this)) return;
+        int limit = Math.min(commands.length(), MAX_COMMANDS_PER_POLL);
+        for (int i = 0; i < limit; i++) {
+            if (stopRequested()) {
+                Store.log(this, "الإيقاف الفوري وقف تنفيذ باقي الأوامر");
+                return;
+            }
             JSONObject command = commands.getJSONObject(i);
             String id = command.optString("id");
-            if (id.isEmpty() || seen.contains(id)) continue;
+            if (id.isEmpty() || id.length() > 128 || seen.contains(id)) continue;
             seen.add(id);
+            while (seen.size() > MAX_SEEN_COMMANDS) {
+                java.util.Iterator<String> it = seen.iterator();
+                it.next();
+                it.remove();
+            }
             boolean ok;
             String detail;
             try {
-                if (command.optDouble("expires_at") * 1000 < System.currentTimeMillis()) {
+                requireNotStopped();
+                double expiresAt = command.optDouble("expires_at", 0);
+                long now = System.currentTimeMillis();
+                if (expiresAt <= 0 || expiresAt * 1000 < now) {
                     throw new IllegalStateException("الأمر خلصت صلاحيته وما اتنفذش");
+                }
+                if (expiresAt * 1000 > now + 10 * 60 * 1000L) {
+                    throw new IllegalStateException("صلاحية الأمر مش منطقية وما اتنفذش");
                 }
                 detail = execute(command.optString("type"),
                         command.optJSONObject("payload") == null
@@ -93,12 +153,27 @@ public class ControlService extends AccessibilityService {
             Store.log(this, command.optString("type") + ": " + detail);
             JSONObject ack = new JSONObject()
                     .put("command_id", id).put("ok", ok).put("detail", detail);
-            Api.post(server, "/api/phone/ack", ack, token);
+            try {
+                Api.post(server, "/api/phone/ack", ack, token);
+            } catch (Exception ackError) {
+                // The command already ran (or was refused) exactly once;
+                // a lost ack must never make us execute it again.
+                Store.log(this, "تأكيد التنفيذ ما وصلش للسيرفر: "
+                        + safe(ackError));
+            }
         }
     }
 
     private String execute(String type, JSONObject payload) throws Exception {
-        switch (type) {
+        requireNotStopped();
+        String text = payload.optString("text");
+        if (text.length() > MAX_TEXT_CHARS
+                || payload.optString("contact").length() > 200
+                || payload.optString("app").length() > 200
+                || payload.optString("package").length() > 200) {
+            throw new IllegalStateException("بيانات الأمر أكبر من الحد المسموح");
+        }
+        switch (type == null ? "" : type) {
             case "open_app":
                 return "اتفتح التطبيق: " + openApp(
                         payload.optString("package"), payload.optString("app"));
@@ -153,6 +228,7 @@ public class ControlService extends AccessibilityService {
                 shown = pm.getApplicationLabel(info).toString();
             } catch (Exception ignored) {}
         }
+        requireNotStopped();
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
         sleep(1800);
@@ -163,13 +239,17 @@ public class ControlService extends AccessibilityService {
         // The server released this only after the owner confirmed the exact
         // contact and text. Still verify each screen step; abort on mismatch.
         openApp(payload.optString("package"), payload.optString("app"));
+        requireNotStopped();
         String contact = payload.optString("contact");
         if (!tapText(contact)) throw new IllegalStateException("مش لاقي المحادثة: " + contact);
         sleep(1200);
+        requireNotStopped();
         if (!typeText(payload.optString("text"))) {
             throw new IllegalStateException("مكان كتابة الرسالة مش ظاهر");
         }
         sleep(600);
+        // Last check before the irreversible tap: stop means stop.
+        requireNotStopped();
         if (!tapText("Send") && !tapText("إرسال") && !tapDescription("Send")) {
             throw new IllegalStateException("زرار الإرسال مش ظاهر؛ الرسالة اتكتبت وما اتبعتتش");
         }
@@ -234,7 +314,17 @@ public class ControlService extends AccessibilityService {
         return null;
     }
 
-    private static void sleep(long ms) throws InterruptedException { Thread.sleep(ms); }
+    /** Sleep in slices so the kill switch interrupts a command fast. */
+    private void sleep(long ms) throws InterruptedException {
+        long remaining = ms;
+        while (remaining > 0) {
+            requireNotStopped();
+            long slice = Math.min(200, remaining);
+            Thread.sleep(slice);
+            remaining -= slice;
+        }
+        requireNotStopped();
+    }
     private static String safe(Exception e) {
         String message = e.getMessage();
         return message == null ? e.getClass().getSimpleName() : message;

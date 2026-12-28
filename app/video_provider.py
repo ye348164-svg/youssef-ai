@@ -88,12 +88,27 @@ def _agnes_key() -> str:
     return _key("agnes", "AGNES_API_KEY")
 
 
+def _enabled(name: str) -> bool:
+    """External video providers: off unless explicitly activated.
+
+    VIDEO_PROVIDER_ENABLED=1, EXTERNAL_PROVIDERS_ENABLED=1, or the name
+    in EXTERNAL_PROVIDERS. A saved key alone sends nothing anywhere.
+    """
+    from . import config
+
+    return bool(config.VIDEO_PROVIDER_ENABLED
+                or config.external_service_enabled(name)
+                or config.external_service_enabled("video"))
+
+
 def provider_status() -> dict:
     """Honest status without exposing any secret."""
-    agnes, magic = bool(_agnes_key()), bool(_api_key())
+    agnes = bool(_agnes_key()) and _enabled("agnes")
+    magic = bool(_api_key()) and _enabled("magic_hour")
     return {
         "provider": "agnes" if agnes else "magic_hour" if magic else None,
         "configured": agnes or magic,
+        "enabled": _enabled("agnes") or _enabled("magic_hour"),
         "providers": {
             "agnes": {
                 "configured": agnes, "model": AGNES_MODEL,
@@ -369,22 +384,53 @@ class AgnesClient:
         return _download(url, output, video_id)
 
 
+MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+
+
 def _download(url: str, output: Path, project_id: str) -> dict:
-    if not str(url).startswith("https://"):
-        raise VideoProviderError("provider returned a non-HTTPS download URL")
+    # Provider-supplied URL: HTTPS at every hop, bounded size, streamed
+    # to disk instead of loaded whole into memory.
+    from urllib.parse import urljoin, urlsplit
+
+    current = str(url or "")
+    data = b""
     try:
         with httpx.Client(transport=TRANSPORT, trust_env=False,
                           timeout=httpx.Timeout(120.0),
-                          follow_redirects=True) as client:
-            got = client.get(url)
+                          follow_redirects=False) as client:
+            for _hop in range(4):
+                parts = urlsplit(current)
+                if parts.scheme != "https" or not parts.hostname \
+                        or parts.username or parts.password:
+                    raise VideoProviderError(
+                        "provider returned a non-HTTPS download URL")
+                with client.stream("GET", current) as got:
+                    if got.status_code in (301, 302, 303, 307, 308):
+                        location = got.headers.get("location", "")
+                        if not location:
+                            raise VideoProviderError(
+                                "downloading the video failed")
+                        current = urljoin(current, location)
+                        continue
+                    if got.status_code >= 300:
+                        raise VideoProviderError(
+                            "downloading the video failed")
+                    for chunk in got.iter_bytes():
+                        data += chunk
+                        if len(data) > MAX_DOWNLOAD_BYTES:
+                            raise VideoProviderError(
+                                "downloaded video is larger than the limit")
+                    break
+            else:
+                raise VideoProviderError("downloading the video failed")
     except httpx.HTTPError as exc:
         raise VideoProviderError(
             f"downloading the video failed ({type(exc).__name__})") from None
-    if got.status_code >= 300 or not got.content:
+    if not data:
         raise VideoProviderError("downloading the video failed")
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(got.content)
-    return {"project_id": project_id, "bytes": len(got.content)}
+    output.write_bytes(data)
+    return {"project_id": project_id, "bytes": len(data)}
 
 
 def generate_video(kind: str, prompt: str, seconds: int, aspect_ratio: str,
@@ -400,13 +446,14 @@ def generate_video(kind: str, prompt: str, seconds: int, aspect_ratio: str,
     Magic Hour only.  No key at all raises the explicit Arabic refusal.
     """
     agnes_error = None
-    if kind in _PROMPT_PREFIX and _agnes_key():
+    if kind in _PROMPT_PREFIX and _agnes_key() and _enabled("agnes"):
         client = AgnesClient()
         try:
             created = client.create(kind, prompt, seconds, aspect_ratio)
         except VideoProviderError as exc:
             agnes_error = exc
-            if not _api_key() or exc.status not in (402, 429, 500, 502, 503):
+            if (not _api_key() or not _enabled("magic_hour")
+                    or exc.status not in (402, 429, 500, 502, 503)):
                 raise
         else:
             video_id = created.get("video_id") or created.get("id")
@@ -418,8 +465,11 @@ def generate_video(kind: str, prompt: str, seconds: int, aspect_ratio: str,
                     "credits_charged": 0,
                     "note": "فيديو حقيقي مولّد بـAgnes ‏720p (مجاني حاليًا "
                             "بحدود، حوالي طلب كل دقيقة)"}
-    if not _api_key():
-        raise agnes_error or VideoProviderUnavailable(NO_KEY_MESSAGE)
+    if not _api_key() or not _enabled("magic_hour"):
+        raise agnes_error or VideoProviderUnavailable(
+            NO_KEY_MESSAGE if not (_agnes_key() or _api_key()) else
+            "مزود الفيديو الخارجي مش مفعّل على السيرفر ده "
+            "(VIDEO_PROVIDER_ENABLED=1 في إعدادات السيرفر).")
     client = MagicHourClient()
     created = client.create(
         kind, prompt, seconds, aspect_ratio, image_path=image_path,

@@ -42,6 +42,9 @@ def _routing(monkeypatch, **overrides):
         "CLOUD_BASE_URL": "",
         "CLOUD_API_KEY": "",
         "CLOUD_MODEL": "",
+        # This suite exercises an external provider: activate it
+        # explicitly, as production must (docs/external-activations.md).
+        "EXTERNAL_PROVIDERS_ENABLED": True,
     }
     base.update(overrides)
     for key, value in base.items():

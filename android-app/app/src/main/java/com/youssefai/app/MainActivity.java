@@ -69,15 +69,11 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -96,7 +92,13 @@ import java.util.regex.Pattern;
  * Phone control / pairing lives in Settings, never the first screen.
  */
 public class MainActivity extends Activity {
-    static final String SERVER = "https://youssef-ai-production.up.railway.app";
+    /**
+     * Effective server endpoint: saved HTTPS endpoint first, then the
+     * production endpoint injected at build time (XAI_server()_URL).
+     * No production host is committed in Android source, and an
+     * upgraded install keeps the endpoint it already uses.
+     */
+    private String server() { return Store.server(this); }
     // X AI 6.0 "2040" design tokens: deep-space black, electric
     // blue and cyan light, open layout with no cards/rectangles.
     // Content floats on an aurora field; only circular controls,
@@ -310,7 +312,8 @@ public class MainActivity extends Activity {
         if ("settings".equals(previous)) showSettings();
         else if ("conversations".equals(previous)) showConversations();
         else if ("drawer".equals(previous)) showDrawer();
-        else if ("owner".equals(previous) && Store.isOwner(this)) showOwnerPanel();
+        else if ("agent".equals(previous)) showAgentPanel();
+        else if ("owner".equals(previous) && Store.isAdminOrOwner(this)) showOwnerPanel();
         else showChat();
     }
 
@@ -348,11 +351,12 @@ public class MainActivity extends Activity {
                     if (queue.length() == 0) break;
                     JSONObject item = queue.optJSONObject(0);
                     if (item == null) break;
+                    if (!OfflineCache.pendingDue(item)) break;
                     String text = item.optString("text", "");
                     long cid = item.optLong("conversation_id", 0);
                     JSONObject body = new JSONObject().put("message", text);
                     if (cid > 0) body.put("conversation_id", cid);
-                    JSONObject reply = Api.post(SERVER, "/api/chat", body,
+                    JSONObject reply = Api.post(server(), "/api/chat", body,
                             "Bearer " + Store.session(this));
                     long newCid = reply.optLong("conversation_id", cid);
                     if (Store.conversationId(this) == 0 && newCid > 0) {
@@ -377,7 +381,14 @@ public class MainActivity extends Activity {
                     });
                 }
             } catch (Exception ignored) {
-                // Still offline / server down: keep the queue for next time.
+                // Still offline / server down: keep the queue, back off
+                // exponentially instead of retrying on every resume.
+                JSONArray queue = OfflineCache.pending(this);
+                JSONObject head = queue.optJSONObject(0);
+                if (head != null) {
+                    OfflineCache.markPendingFailed(this,
+                            head.optString("id", ""));
+                }
             } finally {
                 flushingPending = false;
             }
@@ -398,11 +409,11 @@ public class MainActivity extends Activity {
             boolean serverOk = false;
             try {
                 try {
-                    Api.post(SERVER, "/api/phone/stop",
+                    Api.post(server(), "/api/phone/stop",
                             new JSONObject().put("stopped", true),
                             "Bearer " + session);
                 } catch (Exception ignored) {}
-                Api.post(SERVER, "/api/users/logout", new JSONObject(),
+                Api.post(server(), "/api/users/logout", new JSONObject(),
                         "Bearer " + session);
                 serverOk = true;
             } catch (Exception ignored) {}
@@ -526,6 +537,10 @@ public class MainActivity extends Activity {
         features.addView(pill("🎮 إنشاء", WHITE, CARD));
         root.addView(features, match());
 
+        if (server().isEmpty()) {
+            root.addView(endpointCard(true), match());
+        }
+
         // Quick start card: name + age, straight into chat.
         LinearLayout quick = card();
         quick.addView(sectionHeader("⚡", "ابدأ على طول",
@@ -554,11 +569,10 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 try {
                     JSONObject body = new JSONObject().put("name", n).put("age", ageValue);
-                    JSONObject reply = Api.post(SERVER, "/api/users/guest", body, "");
+                    JSONObject reply = Api.post(server(), "/api/users/guest", body, "");
                     Store.saveSession(this, reply.getString("token"));
                     Store.saveProfile(this, reply.optString("display_name", n), ageValue);
-                    Store.setServer(this, SERVER);
-                    runOnUiThread(this::showChat);
+                                        runOnUiThread(this::showChat);
                 } catch (Exception e) {
                     runOnUiThread(() -> {
                         start.setEnabled(true);
@@ -698,7 +712,7 @@ public class MainActivity extends Activity {
                 if (!displayName.isEmpty()) {
                     body.put("display_name", displayName).put("age", ageFinal);
                 }
-                JSONObject reply = Api.post(SERVER, path, body, "");
+                JSONObject reply = Api.post(server(), path, body, "");
                 if (!reply.has("token")) {
                     runOnUiThread(() -> {
                         button.setEnabled(true); button.setText(label);
@@ -714,8 +728,7 @@ public class MainActivity extends Activity {
                         reply.optInt("age", ageFinal > 0 ? ageFinal : Store.age(this)));
                 Store.saveAccount(this, email, reply.optBoolean("is_owner", false));
                 Store.saveRole(this, reply.optString("effective_role", "user"));
-                Store.setServer(this, SERVER);
-                runOnUiThread(() -> {
+                                runOnUiThread(() -> {
                     toast(Store.isOwner(this)
                             ? "أهلًا بيك يا صاحب المشروع 👑"
                             : "تمام، سجلت دخول");
@@ -759,7 +772,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 6.2 · 2040", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 7.1 · 2040", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -958,6 +971,21 @@ public class MainActivity extends Activity {
             root.addView(rowButton, match());
         }
         // Live / keys / wake-word shortcuts with their real state.
+        Button agentRow = secondaryButton("🤖  الوكيل والمهام والموافقات");
+        agentRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        agentRow.setOnClickListener(v -> showAgentPanel());
+        root.addView(agentRow, match());
+        if (Store.paired(this)) {
+            boolean stoppedNow = Store.stopped(this);
+            Button stopRow = stoppedNow
+                    ? secondaryButton("▶  التحكم في التليفون موقوف — شغّله")
+                    : dangerButton("⛔  إيقاف فوري لتحكم التليفون");
+            stopRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            stopRow.setOnClickListener(v ->
+                    setPhoneControlStopped(!Store.stopped(this),
+                            this::showDrawer));
+            root.addView(stopRow, match());
+        }
         Button liveRow = primaryButton("🎙  لايف — كلمني بصوت مصري");
         liveRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         liveRow.setOnClickListener(v -> showVoice());
@@ -1051,7 +1079,7 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             try {
-                JSONArray rows = Api.getArray(SERVER, "/api/conversations",
+                JSONArray rows = Api.getArray(server(), "/api/conversations",
                         "Bearer " + Store.session(this));
                 OfflineCache.saveConversations(this, rows);
                 runOnUiThread(() -> {
@@ -1135,7 +1163,7 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             try {
-                JSONArray rows = Api.getArray(SERVER,
+                JSONArray rows = Api.getArray(server(),
                         "/api/conversations/" + conversationId,
                         "Bearer " + Store.session(this));
                 OfflineCache.saveMessages(this, conversationId, rows);
@@ -1199,7 +1227,7 @@ public class MainActivity extends Activity {
             File copy = null;
             try {
                 copy = copyAttachmentToCache(uri, name);
-                JSONObject uploaded = Api.uploadFile(SERVER, "/api/files/upload",
+                JSONObject uploaded = Api.uploadFile(server(), "/api/files/upload",
                         copy, type.isEmpty() ? "application/octet-stream" : type,
                         "Bearer " + Store.session(this));
                 String note = uploaded.optString("message", "");
@@ -1233,6 +1261,37 @@ public class MainActivity extends Activity {
                 if (copy != null) copy.delete();
             }
         }).start();
+    }
+
+    /** Client-side mirror of the upload allowlist in Api. */
+    private boolean isAllowedAttachment(String type, String name) {
+        String mime = type == null ? "" : type.toLowerCase(Locale.US);
+        if (mime.startsWith("image/") || mime.startsWith("video/")
+                || mime.startsWith("audio/") || mime.startsWith("text/")) {
+            return !"text/html".equals(mime);
+        }
+        switch (mime) {
+            case "application/pdf":
+            case "application/msword":
+            case "application/vnd.ms-excel":
+            case "application/vnd.ms-powerpoint":
+            case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+            case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+            case "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+            case "application/zip":
+            case "application/x-zip-compressed":
+            case "application/json":
+                return true;
+            case "application/octet-stream":
+            case "":
+                String lower = name == null ? ""
+                        : name.toLowerCase(Locale.US);
+                return lower.matches(".*\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|"
+                        + "zip|txt|md|csv|json|jpg|jpeg|png|gif|webp|"
+                        + "mp4|mov|mp3|m4a|wav|ogg)$");
+            default:
+                return false;
+        }
     }
 
     private void pickAttachment() { pickAttachment("*/*"); }
@@ -1287,6 +1346,10 @@ public class MainActivity extends Activity {
                 if (resultCode == RESULT_OK) toast("الصورة ما اتسجلتش، جرب تاني.");
                 return;
             }
+            if (cameraFile.length() > MAX_ATTACHMENT_BYTES) {
+                toast("الصورة أكبر من 25MB، صوّر بجودة أقل أو اختار صورة أصغر.");
+                return;
+            }
             attachmentUri = CameraFileProvider.uriFor(cameraFile);
             attachmentType = "image/jpeg";
             attachmentName = cameraFile.getName();
@@ -1317,6 +1380,14 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         if (attachmentSize > MAX_ATTACHMENT_BYTES) {
             toast("الملف أكبر من 25MB، اختار ملف أصغر.");
+            clearAttachment();
+            return;
+        }
+        // Size 0 here can mean "provider did not report it"; the copy
+        // step and Api both reject a truly empty/oversize file.
+        if (!isAllowedAttachment(attachmentType, attachmentName)) {
+            toast("نوع الملف ده مش مدعوم. اختار صورة أو فيديو أو صوت "
+                    + "أو PDF أو مستند أو ZIP.");
             clearAttachment();
             return;
         }
@@ -1382,7 +1453,9 @@ public class MainActivity extends Activity {
     private File copyAttachmentToCache(Uri uri, String name) throws Exception {
         String safe = name.replaceAll("[^A-Za-z0-9._-]+", "_");
         if (safe.isEmpty()) safe = "attachment";
-        File copy = new File(getCacheDir(), "upload-" + safe);
+        if (safe.length() > 80) safe = safe.substring(safe.length() - 80);
+        File copy = new File(getCacheDir(),
+                "upload-" + System.currentTimeMillis() + "-" + safe);
         long total = 0;
         try (InputStream in = getContentResolver().openInputStream(uri);
              FileOutputStream out = new FileOutputStream(copy)) {
@@ -1397,6 +1470,10 @@ public class MainActivity extends Activity {
                 }
                 out.write(buffer, 0, read);
             }
+        }
+        if (total <= 0) {
+            copy.delete();
+            throw new IllegalStateException("الملف فاضي");
         }
         return copy;
     }
@@ -1445,7 +1522,7 @@ public class MainActivity extends Activity {
                 JSONObject body = new JSONObject().put("message", message);
                 long cid = Store.conversationId(this);
                 if (cid > 0) body.put("conversation_id", cid);
-                JSONObject reply = Api.post(SERVER, "/api/chat", body,
+                JSONObject reply = Api.post(server(), "/api/chat", body,
                         "Bearer " + Store.session(this));
                 long newCid = reply.optLong("conversation_id", cid);
                 Store.setConversationId(this, newCid);
@@ -2063,11 +2140,22 @@ public class MainActivity extends Activity {
             recorder.setAudioSamplingRate(44100);
             recorder.setAudioEncodingBitRate(96000);
             recorder.setOutputFile(recordFile.getAbsolutePath());
+            // Hard caps below the server limit (15MB): 3 minutes and
+            // 14MB, whichever comes first, then it sends itself.
+            try { recorder.setMaxDuration(180000); } catch (Exception ignored) {}
+            try { recorder.setMaxFileSize(14L * 1024 * 1024); }
+            catch (Exception ignored) {}
             recorder.prepare();
             recorder.start();
             recording = true;
             updateVoiceButtons();
-            setVoiceStatus("بسجل ريكورد… دوس «وقف وابعت الريكورد» لما تخلص.");
+            setVoiceStatus("بسجل ريكورد (لحد 3 دقايق)… دوس «وقف وابعت الريكورد» لما تخلص.");
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (recording) {
+                    setVoiceStatus("وصلنا لحد الريكورد، بنبعته دلوقتي…");
+                    stopRecordingAndSend();
+                }
+            }, 180000);
         } catch (Exception e) {
             recording = false;
             releaseRecorder();
@@ -2089,15 +2177,20 @@ public class MainActivity extends Activity {
         recording = false;
         releaseRecorder();
         updateVoiceButtons();
-        if (recordFile == null || !recordFile.isFile() || recordFile.length() == 0) {
-            setVoiceStatus("التسجيل طلع فاضي. جرب تاني.");
+        if (recordFile == null || !recordFile.isFile()
+                || recordFile.length() < 1024) {
+            setVoiceStatus("التسجيل قصير أو فاضي. سجل جملة كاملة وحاول تاني.");
+            return;
+        }
+        if (recordFile.length() > Api.MAX_AUDIO_BYTES) {
+            setVoiceStatus("الريكورد أكبر من 15MB. سجل ريكورد أقصر.");
             return;
         }
         setVoiceStatus("ببعت الريكورد للسيرفر عشان يتفرغ…");
         sending = true;
         new Thread(() -> {
             try {
-                JSONObject reply = Api.uploadAudio(SERVER,
+                JSONObject reply = Api.uploadAudio(server(),
                         "/api/voice/transcribe?language=ar", recordFile,
                         "audio/mp4", "Bearer " + Store.session(this));
                 String message = reply.optString("text", "").trim();
@@ -2355,29 +2448,20 @@ public class MainActivity extends Activity {
                 + "|" + effectiveEnergy() + "|" + text;
         if (text.length() <= 140) {
             File cached = speechFileCache.get(cacheKey);
-            if (cached != null && cached.isFile() && cached.length() > 0) {
+            if (cached != null && cached.isFile() && cached.length() >= 1024
+                    && cached.length() <= 8L * 1024 * 1024) {
                 return cached;
             }
             File onDisk = new File(getCacheDir(),
                     "voice-cache-" + Integer.toHexString(cacheKey.hashCode())
                             + ".mp3");
-            if (onDisk.isFile() && onDisk.length() > 0) {
+            if (onDisk.isFile() && onDisk.length() >= 1024
+                    && onDisk.length() <= 8L * 1024 * 1024) {
                 speechFileCache.put(cacheKey, onDisk);
                 return onDisk;
             }
+            if (onDisk.isFile()) onDisk.delete();
             fileName = onDisk.getName();
-        }
-        HttpURLConnection conn = (HttpURLConnection)
-                new URL(SERVER + endpoint).openConnection();
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(35000);
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        conn.setRequestProperty("Accept", "audio/mpeg");
-        String session = Store.session(this);
-        if (session != null && !session.isEmpty()) {
-            conn.setRequestProperty("Authorization", "Bearer " + session);
         }
         JSONObject body = new JSONObject().put("text", text)
                 .put("voice", voiceServerName(activeSpeakVoice))
@@ -2385,35 +2469,28 @@ public class MainActivity extends Activity {
                 .put("pitch_hz", effectivePitchHz())
                 .put("energy", effectiveEnergy())
                 .put("use_personal_voice", !preview);
-        try (OutputStream out = conn.getOutputStream()) {
-            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        int status = conn.getResponseCode();
-        InputStream stream = status >= 400
-                ? conn.getErrorStream() : conn.getInputStream();
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        if (stream != null) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = stream.read(buffer)) > 0) bytes.write(buffer, 0, read);
-        }
-        if (status >= 400) {
-            String detail = "السيرفر رد بخطأ " + status;
-            try {
-                detail = new JSONObject(bytes.toString("UTF-8"))
-                        .optString("detail", detail);
-            } catch (Exception ignored) {}
-            throw new IllegalStateException(detail);
-        }
-        if (bytes.size() == 0) {
-            throw new IllegalStateException("السيرفر ما بعتش صوت");
+        String session = Store.session(this);
+        byte[] bytes = Api.postBytes(server(), endpoint, body,
+                session == null || session.isEmpty()
+                        ? "" : "Bearer " + session,
+                "audio/mpeg", 8 * 1024 * 1024);
+        if (bytes.length < 1024 || !looksLikeMp3(bytes)) {
+            throw new IllegalStateException(
+                    "السيرفر ما بعتش صوت صالح للتشغيل");
         }
         File audio = new File(getCacheDir(), fileName);
         try (FileOutputStream out = new FileOutputStream(audio)) {
-            out.write(bytes.toByteArray());
+            out.write(bytes);
         }
         if (text.length() <= 140) speechFileCache.put(cacheKey, audio);
         return audio;
+    }
+
+    private boolean looksLikeMp3(byte[] bytes) {
+        if (bytes.length >= 3 && bytes[0] == 'I' && bytes[1] == 'D'
+                && bytes[2] == '3') return true;
+        return bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF
+                && (bytes[1] & 0xE0) == 0xE0;
     }
 
     private void releasePlayer() {
@@ -2574,6 +2651,9 @@ public class MainActivity extends Activity {
         ownerPanel.setVisibility(Store.isOwner(this) ? View.VISIBLE : View.GONE);
         ownerPanel.setOnClickListener(v -> showOwnerPanel());
         account.addView(ownerPanel, match());
+        Button agentPanel = secondaryButton("🤖 الوكيل والمهام والموافقات");
+        agentPanel.setOnClickListener(v -> showAgentPanel());
+        account.addView(agentPanel, match());
         account.addView(text("تنبيه خصوصية: إدارة خدمة X AI (صاحب "
                 + "المشروع) قد تطلع على الحسابات والمحادثات لأغراض "
                 + "التشغيل والأمان والدعم، وكل اطلاع بيتسجل.",
@@ -2582,7 +2662,7 @@ public class MainActivity extends Activity {
         // Refresh owner flag from the server (never trusted from the phone).
         new Thread(() -> {
             try {
-                JSONObject me = Api.get(SERVER, "/api/users/me",
+                JSONObject me = Api.get(server(), "/api/users/me",
                         "Bearer " + Store.session(this));
                 String mail = me.optString("email", "");
                 if (mail.isEmpty() && me.optString("username", "").contains("@"))
@@ -2611,6 +2691,9 @@ public class MainActivity extends Activity {
         root.addView(ownerVoiceSlot, match());
         refreshOwnerVoiceSlot(Store.isOwner(this));
 
+        // ---- رابط السيرفر ----
+        root.addView(endpointCard(false), match());
+
         // ---- المفاتيح ----
         LinearLayout keys = card();
         keys.addView(sectionHeader("🔑", "المفاتيح المتاحة (اختياري)",
@@ -2623,10 +2706,10 @@ public class MainActivity extends Activity {
             {"gemini", "مفتاح Gemini", "ذكاء Google بحدود مجانية"},
             {"agnes", "مفتاح Agnes", "فيديو سينمائي وأنمي حقيقي 720p مجاني حاليًا بحدود"},
             {"magic_hour", "مفتاح Magic Hour", "فيديو سينمائي وأنمي احتياطي بحدود مجانية"},
-            {"supabase_url", "رابط Supabase", "https://...supabase.co"},
-            {"supabase_publishable", "مفتاح Supabase العام", "Publishable key"},
-            {"supabase_secret", "مفتاح Supabase السري", "Secret key — للسيرفر بس"},
         };
+        // Server-side database credentials are deliberately not
+        // collectable in the app: they belong in server configuration
+        // only, never on a phone.
         java.util.Map<String, TextView> keyStatus = new java.util.HashMap<>();
         for (String[] field : keyFields) {
             String provider = field[0];
@@ -2657,7 +2740,7 @@ public class MainActivity extends Activity {
                     try {
                         JSONObject body = new JSONObject()
                                 .put("provider", provider).put("key", value);
-                        Api.post(SERVER, "/api/settings/keys-card", body,
+                        Api.post(server(), "/api/settings/keys-card", body,
                                 "Bearer " + Store.session(this));
                         runOnUiThread(() -> {
                             keyInput.setText("");
@@ -2696,11 +2779,15 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             keyActions.addView(spacer(dp(8)));
             Button deleteKey = dangerButton("حذف المحفوظ");
-            deleteKey.setOnClickListener(v -> {
+            deleteKey.setOnClickListener(v -> confirmAction(
+                    "حذف " + field[1] + "؟",
+                    "المفتاح المحفوظ هيتمسح من حسابك على السيرفر، "
+                            + "والخدمة اللي بيستخدمها ممكن تقف لحد ما تحط مفتاح جديد.",
+                    "أيوه، احذف", () -> {
                 deleteKey.setEnabled(false);
                 new Thread(() -> {
                     try {
-                        Api.delete(SERVER, "/api/settings/keys/" + provider,
+                        Api.delete(server(), "/api/settings/keys/" + provider,
                                 "Bearer " + Store.session(this));
                         runOnUiThread(() -> {
                             stylePill(statusLine, "مش محفوظ", MUTED, CARD2);
@@ -2714,7 +2801,7 @@ public class MainActivity extends Activity {
                         });
                     }
                 }).start();
-            });
+                    }));
             keyActions.addView(deleteKey, new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             keys.addView(keyActions, match());
@@ -2723,7 +2810,7 @@ public class MainActivity extends Activity {
         root.addView(keys, match());
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER, "/api/settings/keys-card",
+                JSONObject reply = Api.get(server(), "/api/settings/keys-card",
                         "Bearer " + Store.session(this));
                 org.json.JSONArray fields = reply.optJSONArray("fields");
                 runOnUiThread(() -> {
@@ -2828,7 +2915,7 @@ public class MainActivity extends Activity {
             createPairing.setText("بيتعمل الرمز…");
             new Thread(() -> {
                 try {
-                    JSONObject reply = Api.post(SERVER, "/api/phone/pairing",
+                    JSONObject reply = Api.post(server(), "/api/phone/pairing",
                             new JSONObject(), "Bearer " + Store.session(this));
                     String created = reply.getString("code");
                     int expires = reply.optInt("expires_in_seconds", 600);
@@ -2872,10 +2959,9 @@ public class MainActivity extends Activity {
                 try {
                     JSONObject body = new JSONObject().put("code", c)
                             .put("name", android.os.Build.MODEL);
-                    JSONObject reply = Api.post(SERVER, "/api/phone/pair", body, "");
+                    JSONObject reply = Api.post(server(), "/api/phone/pair", body, "");
                     Store.saveToken(this, reply.getString("device_token"));
-                    Store.setServer(this, SERVER);
-                    Store.setStopped(this, false);
+                                        Store.setStopped(this, false);
                     Store.log(this, "التليفون اتقرن بنجاح");
                     runOnUiThread(() -> { toast("اتقرن. فعّل إذن التحكم من الإعدادات."); refreshSettings(status); });
                 } catch (Exception e) {
@@ -2888,18 +2974,45 @@ public class MainActivity extends Activity {
         permission.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         phone.addView(permission, match());
-        Button stop = secondaryButton("");
-        stop.setOnClickListener(v -> {
-            boolean next = !Store.stopped(this);
-            Store.setStopped(this, next);
-            Store.log(this, next ? "إيقاف فوري من التليفون" : "تشغيل التحكم من التليفون");
-            refreshSettings(status);
-            stop.setText(Store.stopped(this) ? "شغّل التحكم" : "إيقاف فوري");
-        });
-        stop.setText(Store.stopped(this) ? "شغّل التحكم" : "إيقاف فوري");
+        Button stop = Store.stopped(this)
+                ? secondaryButton("▶ تشغيل تحكم التليفون تاني")
+                : dangerButton("⛔ إيقاف فوري لتحكم التليفون");
+        stop.setTextSize(17);
+        stop.setOnClickListener(v ->
+                setPhoneControlStopped(!Store.stopped(this),
+                        this::showSettings));
         phone.addView(stop, match());
+        phone.addView(text(Store.stopped(this)
+                        ? "التحكم موقوف دلوقتي"
+                                + (Store.stoppedAt(this) > 0
+                                        ? " من " + new java.text.SimpleDateFormat(
+                                                "HH:mm", Locale.US).format(
+                                                new java.util.Date(
+                                                        Store.stoppedAt(this)))
+                                        : "")
+                                + ". ولا أمر هيتنفذ لحد ما تشغّله بنفسك."
+                        : "زرار الإيقاف بيوقف التنفيذ فورًا على التليفون "
+                                + "وبيبلّغ السيرفر، حتى لو فيه أمر في الطريق.",
+                13, Store.stopped(this) ? DANGER : MUTED, false), match());
         Button unpair = dangerButton("إلغاء الإقران");
-        unpair.setOnClickListener(v -> { Store.unpair(this); refreshSettings(status); });
+        unpair.setOnClickListener(v -> confirmAction("إلغاء إقران التليفون؟",
+                "توكن التحكم هيتمسح من التليفون والتحكم هيتوقف فورًا. "
+                        + "هتحتاج رمز إقران جديد عشان ترجع تشغّله.",
+                "أيوه، ألغي الإقران", () -> {
+                    Store.setStopped(this, true);
+                    new Thread(() -> {
+                        try {
+                            Api.post(server(), "/api/phone/stop",
+                                    new JSONObject().put("stopped", true),
+                                    "Bearer " + Store.session(this));
+                        } catch (Exception ignored) {}
+                        runOnUiThread(() -> {
+                            Store.unpair(this);
+                            toast("اتلغى الإقران والتحكم اتوقف");
+                            showSettings();
+                        });
+                    }).start();
+                }));
         phone.addView(unpair, match());
         root.addView(phone, match());
 
@@ -2917,7 +3030,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 6.2 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 7.1 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -3066,7 +3179,7 @@ public class MainActivity extends Activity {
         // the four above stay as the offline fallback.
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER, "/api/voice/options",
+                JSONObject reply = Api.get(server(), "/api/voice/options",
                         "Bearer " + Store.session(this));
                 JSONArray voices = reply.optJSONArray("voices");
                 if (voices == null || voices.length() == 0) return;
@@ -3189,7 +3302,7 @@ public class MainActivity extends Activity {
                             .put("pitch_hz",
                                     Math.round((draftPitch - 1f) * 122f))
                             .put("energy", draftEnergy);
-                    Api.post(SERVER, "/api/voice/settings", body,
+                    Api.post(server(), "/api/voice/settings", body,
                             "Bearer " + Store.session(this));
                     runOnUiThread(() -> status.setText(
                             "اتحفظ اختيارك على حسابك ✓ هيشتغل في اللايف "
@@ -3413,7 +3526,7 @@ public class MainActivity extends Activity {
     private void fetchVoiceProfile() {
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER, "/api/voice/profile",
+                JSONObject reply = Api.get(server(), "/api/voice/profile",
                         "Bearer " + Store.session(this));
                 runOnUiThread(() -> {
                     profileHasVoice = reply.optBoolean("exists",
@@ -3528,65 +3641,21 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** Multipart POST /api/voice/profile: file + consent + prompt. */
+    /** Multipart POST /api/voice/sample: file + consent + prompt,
+     *  size/type validated and response-capped by Api. */
     private JSONObject uploadVoiceProfile(File file) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection)
-                new URL(SERVER + "/api/voice/sample").openConnection();
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(60000);
-        String boundary = "----XAiVoice" + System.currentTimeMillis();
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type",
-                "multipart/form-data; boundary=" + boundary);
-        conn.setRequestProperty("Authorization",
-                "Bearer " + Store.session(this));
-        try (OutputStream out = conn.getOutputStream()) {
-            String head = "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"consent\"\r\n\r\n"
-                    + "true\r\n"
-                    + "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
-                    + VOICE_PROMPT + "\r\n"
-                    + "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"file\"; "
-                    + "filename=\"my-voice.m4a\"\r\n"
-                    + "Content-Type: audio/mp4\r\n\r\n";
-            out.write(head.getBytes(StandardCharsets.UTF_8));
-            try (FileInputStream in = new FileInputStream(file)) {
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-            }
-            out.write(("\r\n--" + boundary + "--\r\n")
-                    .getBytes(StandardCharsets.UTF_8));
+        if (file == null || !file.isFile() || file.length() < 1024) {
+            throw new IllegalStateException("عينة الصوت قصيرة أو فاضية");
         }
-        return readJson(conn, "السيرفر لسه ما فعّلش حفظ «صوت X AI»");
-    }
-
-    private JSONObject readJson(HttpURLConnection conn, String notReady)
-            throws Exception {
-        int status = conn.getResponseCode();
-        InputStream stream = status >= 400
-                ? conn.getErrorStream() : conn.getInputStream();
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        if (stream != null) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = stream.read(buffer)) > 0) bytes.write(buffer, 0, read);
+        if (file.length() > Api.MAX_VOICE_SAMPLE_BYTES) {
+            throw new IllegalStateException("عينة الصوت أكبر من 10MB");
         }
-        String text = bytes.toString("UTF-8");
-        if (status == 404 || status == 405) {
-            throw new IllegalStateException(notReady + " (خطأ " + status + ")");
-        }
-        if (status >= 400) {
-            String detail = "السيرفر رد بخطأ " + status;
-            try {
-                detail = new JSONObject(text).optString("detail", detail);
-            } catch (Exception ignored) {}
-            throw new IllegalStateException(detail);
-        }
-        return text.isEmpty() ? new JSONObject() : new JSONObject(text);
+        java.util.Map<String, String> fields = new java.util.LinkedHashMap<>();
+        fields.put("consent", "true");
+        fields.put("prompt", VOICE_PROMPT);
+        return Api.uploadMultipart(server(), "/api/voice/sample", file,
+                "audio/mp4", "Bearer " + Store.session(this), fields,
+                Api.MAX_VOICE_SAMPLE_BYTES);
     }
 
     private void setUseMyVoice(boolean enabled) {
@@ -3599,7 +3668,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject().put("enabled", enabled);
-                Api.post(SERVER, "/api/voice/profile/use", body,
+                Api.post(server(), "/api/voice/profile/use", body,
                         "Bearer " + Store.session(this));
                 runOnUiThread(() -> {
                     refreshVoiceProfileUi();
@@ -3686,14 +3755,8 @@ public class MainActivity extends Activity {
         setProfileStatus("بنحذف صوت X AI العام من السيرفر…");
         new Thread(() -> {
             try {
-                HttpURLConnection conn = (HttpURLConnection)
-                        new URL(SERVER + "/api/voice/profile").openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
-                conn.setRequestMethod("DELETE");
-                conn.setRequestProperty("Authorization",
+                Api.delete(server(), "/api/voice/profile",
                         "Bearer " + Store.session(this));
-                readJson(conn, "السيرفر لسه ما فعّلش حذف «صوت X AI»");
                 runOnUiThread(() -> {
                     profileHasVoice = false;
                     profileUseMine = false;
@@ -3716,10 +3779,713 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    // ------------------------------------------- confirmations + endpoint
+    /** One explicit confirmation before any consequential action. */
+    private void confirmAction(String title, String message,
+                               String positive, Runnable action) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(positive, (dialog, which) -> action.run())
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    private String truncate(String value, int max) {
+        String text = value == null ? "" : value.trim();
+        return text.length() <= max ? text
+                : text.substring(0, max) + "…";
+    }
+
+    /**
+     * Server endpoint card: shows the effective HTTPS endpoint and where
+     * it came from (saved on this phone vs injected at build time),
+     * tests a candidate against /api/health without saving it, and
+     * saves only validated HTTPS. Changing endpoint while signed in
+     * signs out + unpairs first, because the old session/device token
+     * belong to the old server.
+     */
+    private LinearLayout endpointCard(boolean welcome) {
+        LinearLayout card = card();
+        String effective = server();
+        String source = !Store.savedServer(this).isEmpty()
+                ? "محفوظ على التليفون"
+                : (!Store.injectedServer().isEmpty()
+                        ? "افتراضي الإنتاج من نسخة التطبيق"
+                        : "لسه مش متظبط");
+        card.addView(sectionHeader("🌐", "رابط السيرفر",
+                effective.isEmpty()
+                        ? "اكتب رابط السيرفر بصيغة https://… عشان التطبيق يقدر يتصل."
+                        : "المتصل بيه دلوقتي: " + effective + " (" + source + "). "
+                                + "تقدر تختبر رابط تاني أو تغيّره، ولازم يكون HTTPS."));
+        EditText field = input("https://…",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setText(effective);
+        field.setSingleLine(true);
+        card.addView(field, match());
+        TextView status = text("", 13, MUTED, false);
+        LinearLayout actions = row(Gravity.CENTER);
+        Button test = secondaryButton("اختبار الاتصال");
+        test.setOnClickListener(v -> {
+            String candidate;
+            try {
+                candidate = Api.validateServer(field.getText().toString());
+            } catch (Exception e) {
+                status.setText(e.getMessage());
+                shake(field);
+                return;
+            }
+            test.setEnabled(false);
+            status.setText("بنختبر " + candidate + " …");
+            new Thread(() -> {
+                try {
+                    JSONObject health = Api.get(candidate, "/api/health", "");
+                    runOnUiThread(() -> {
+                        test.setEnabled(true);
+                        status.setText("الاتصال شغال ✓ السيرفر رد: "
+                                + truncate(health.toString(), 120));
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        test.setEnabled(true);
+                        status.setText("الاتصال ما نفعش: " + e.getMessage());
+                    });
+                }
+            }).start();
+        });
+        actions.addView(test, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        actions.addView(spacer(dp(8)));
+        Button save = primaryButton("حفظ الرابط");
+        save.setOnClickListener(v -> {
+            String candidate;
+            try {
+                candidate = Api.validateServer(field.getText().toString());
+            } catch (Exception e) {
+                status.setText(e.getMessage());
+                shake(field);
+                return;
+            }
+            if (candidate.equals(server())) {
+                toast("ده نفس رابط السيرفر الحالي");
+                return;
+            }
+            if (!Store.session(this).isEmpty()) {
+                confirmAction("تغيير رابط السيرفر؟",
+                        "هتتسجل خروجك من السيرفر الحالي وهيتلغي إقران "
+                                + "التليفون، لأن الجلسة والتوكن بتوع السيرفر القديم. "
+                                + "المحادثات المحفوظة على السيرفر القديم مش هتظهر "
+                                + "على الجديد.",
+                        "أيوه، غيّر وسجل خروجي",
+                        () -> applyEndpointChange(candidate));
+            } else {
+                Store.setServer(this, candidate);
+                toast("اتحفظ رابط السيرفر");
+                if (welcome) showWelcome(); else showSettings();
+            }
+        });
+        actions.addView(save, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(actions, match());
+        if (!Store.savedServer(this).isEmpty()
+                && !Store.injectedServer().isEmpty()) {
+            Button reset = secondaryButton("ارجع لرابط الإنتاج الافتراضي");
+            reset.setOnClickListener(v -> {
+                if (Store.injectedServer().equals(server())) {
+                    toast("انت أصلًا على الافتراضي");
+                    return;
+                }
+                if (!Store.session(this).isEmpty()) {
+                    confirmAction("الرجوع للرابط الافتراضي؟",
+                            "هتتسجل خروجك وهيتلغي إقران التليفون، وبعدها "
+                                    + "سجل دخولك على سيرفر الإنتاج.",
+                            "أيوه، ارجع وسجل خروجي",
+                            () -> applyEndpointChange(null));
+                } else {
+                    Store.clearServer(this);
+                    toast("رجعنا لرابط الإنتاج الافتراضي");
+                    if (welcome) showWelcome(); else showSettings();
+                }
+            });
+            card.addView(reset, match());
+        }
+        card.addView(status, match());
+        return card;
+    }
+
+    /** Switch endpoint: stop control on the old server, wipe local
+     *  session/pairing/cache, then save (or clear to the default). */
+    private void applyEndpointChange(String candidateOrNull) {
+        final String oldServer = server();
+        final String session = Store.session(this);
+        new Thread(() -> {
+            try {
+                if (!oldServer.isEmpty() && !session.isEmpty()) {
+                    Api.post(oldServer, "/api/phone/stop",
+                            new JSONObject().put("stopped", true),
+                            "Bearer " + session);
+                }
+            } catch (Exception ignored) {}
+            runOnUiThread(() -> {
+                chatGeneration++;
+                sending = false;
+                stopVoice();
+                stopSpeech();
+                WakeWordService.stop(this);
+                Store.setWakeWordEnabled(this, false);
+                Store.unpair(this);
+                Store.clearSession(this);
+                OfflineCache.clear(this);
+                if (candidateOrNull == null) Store.clearServer(this);
+                else Store.setServer(this, candidateOrNull);
+                backStack.clear();
+                toast("اتغيّر رابط السيرفر. سجل دخولك من جديد.");
+                showWelcome();
+            });
+        }).start();
+    }
+
+    /**
+     * Immediate phone-control stop/start. Stopping is local-first and
+     * instant (persisted with commit, checked between command steps),
+     * then mirrored to the server kill switch. Re-enabling asks first
+     * and rolls back locally if the server cannot confirm.
+     */
+    private void setPhoneControlStopped(boolean stopped, Runnable refresh) {
+        String screenAtTap = currentScreen;
+        Runnable safeRefresh = () -> {
+            if (refresh != null && screenAtTap.equals(currentScreen)) {
+                refresh.run();
+            }
+        };
+        if (stopped) {
+            Store.setStopped(this, true);
+            Store.log(this, "إيقاف فوري من التليفون");
+            toast("⛔ اتوقف تحكم التليفون فورًا");
+            safeRefresh.run();
+            new Thread(() -> {
+                try {
+                    Api.post(server(), "/api/phone/stop",
+                            new JSONObject().put("stopped", true),
+                            "Bearer " + Store.session(this));
+                } catch (Exception e) {
+                    runOnUiThread(() -> toast(
+                            "التحكم موقوف على التليفون نفسه، بس السيرفر "
+                                    + "ما أكدش الإيقاف: " + e.getMessage()));
+                }
+            }).start();
+            return;
+        }
+        confirmAction("تشغيل تحكم التليفون تاني؟",
+                "X AI هيقدر ينفذ أوامر التحكم المؤكدة على تليفونك تاني. "
+                        + "تقدر توقفه فورًا في أي وقت من هنا أو من القائمة.",
+                "أيوه، شغّل التحكم", () -> {
+                    Store.setStopped(this, false);
+                    Store.log(this, "تشغيل التحكم من التليفون");
+                    safeRefresh.run();
+                    new Thread(() -> {
+                        try {
+                            Api.post(server(), "/api/phone/stop",
+                                    new JSONObject().put("stopped", false),
+                                    "Bearer " + Store.session(this));
+                            runOnUiThread(() -> toast("التحكم اشتغل تاني"));
+                        } catch (Exception e) {
+                            Store.setStopped(this, true);
+                            Store.log(this,
+                                    "التشغيل اتلغى: السيرفر ما أكدش");
+                            runOnUiThread(() -> {
+                                toast("السيرفر ما أكدش التشغيل، فالتحكم "
+                                        + "فضل موقوف: " + e.getMessage());
+                                safeRefresh.run();
+                            });
+                        }
+                    }).start();
+                });
+    }
+
+    // ------------------------------------------------- agent / tasks
+    private String agentTaskFilter = "all";
+    private String agentApprovalFilter = "pending";
+    private String agentGoalDraft = "";
+
+    private String taskStatusAr(String status) {
+        switch (status == null ? "" : status) {
+            case "queued": return "في الطابور";
+            case "running": return "شغالة";
+            case "awaiting_approval": return "مستنية موافقتك";
+            case "completed": return "خلصت ✓";
+            case "failed": return "وقعت ✗";
+            case "rejected": return "اترفضت";
+            case "canceled": return "اتلغت";
+            case "interrupted": return "اتقطعت";
+            default: return status == null ? "" : status;
+        }
+    }
+
+    /**
+     * Agent screen: queue a task (single or multi), follow tasks,
+     * and decide pending tool approvals — all on existing endpoints
+     * (/api/agent/run, /api/agent/multi-run, /api/agent/tasks,
+     * /api/approvals, /api/worker/status). Nothing here bypasses the
+     * server approval gate; approving shows the exact preview first.
+     */
+    private void showAgentPanel() {
+        enterScreen("agent");
+        voiceMode = false;
+        LinearLayout root = column();
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("🤖 الوكيل والمهام",
+                "اكتب هدف والوكيل هيشتغل عليه في الخلفية. أي خطوة حساسة "
+                        + "هتقف لحد ما توافق عليها بنفسك هنا.",
+                "رجوع للشات", v -> showChat()));
+
+        LinearLayout goalCard = card();
+        goalCard.addView(sectionHeader("🎯", "مهمة جديدة",
+                "هدف واحد واضح، أو كذا هدف كل واحد في سطر لمهام متعددة."));
+        EditText goal = input("اكتب الهدف… مثال: اعمل لي خطة مذاكرة أسبوع",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        goal.setSingleLine(false);
+        goal.setMinLines(2);
+        goal.setMaxLines(5);
+        goal.setText(agentGoalDraft);
+        goalCard.addView(goal, match());
+        LinearLayout approvalsBox = column();
+        LinearLayout tasksBox = column();
+        TextView status = text("", 13, MUTED, false);
+        LinearLayout runRow = row(Gravity.CENTER);
+        Button run = primaryButton("▶ شغّل مهمة");
+        run.setOnClickListener(v -> startAgentTask(goal, false,
+                approvalsBox, tasksBox, status));
+        runRow.addView(run, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        runRow.addView(spacer(dp(8)));
+        Button multi = secondaryButton("مهام متعددة");
+        multi.setOnClickListener(v -> startAgentTask(goal, true,
+                approvalsBox, tasksBox, status));
+        runRow.addView(multi, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        goalCard.addView(runRow, match());
+        root.addView(goalCard, match());
+
+        LinearLayout headRow = row(Gravity.CENTER_VERTICAL);
+        TextView head = text("الموافقات والمهام", 18, WHITE, true);
+        headRow.addView(head, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button refresh = secondaryButton("↻ تحديث");
+        refresh.setOnClickListener(v -> {
+            agentGoalDraft = goal.getText().toString();
+            refreshAgent(approvalsBox, tasksBox, status);
+        });
+        headRow.addView(refresh);
+        root.addView(headRow, match());
+        root.addView(status, match());
+
+        String[][] approvalFilters = {
+                {"pending", "مستنية قراري"}, {"all", "كل الموافقات"}};
+        LinearLayout approvalRow = row(Gravity.CENTER);
+        for (String[] filter : approvalFilters) {
+            Button chip = segmentButton(filter[1]);
+            styleSegment(chip, filter[0].equals(agentApprovalFilter));
+            chip.setOnClickListener(v -> {
+                agentApprovalFilter = filter[0];
+                agentGoalDraft = goal.getText().toString();
+                showAgentPanel();
+            });
+            approvalRow.addView(chip, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        root.addView(approvalRow, match());
+        root.addView(approvalsBox, match());
+
+        String[][] taskFilters = {
+                {"all", "كل المهام"}, {"open", "شغالة"},
+                {"awaiting_approval", "مستنية موافقة"},
+                {"done", "خلصت"}, {"bad", "وقعت/اتلغت"}};
+        LinearLayout taskRow = row(Gravity.CENTER);
+        for (String[] filter : taskFilters) {
+            Button chip = segmentButton(filter[1]);
+            chip.setTextSize(13);
+            styleSegment(chip, filter[0].equals(agentTaskFilter));
+            chip.setOnClickListener(v -> {
+                agentTaskFilter = filter[0];
+                agentGoalDraft = goal.getText().toString();
+                showAgentPanel();
+            });
+            taskRow.addView(chip, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        root.addView(taskRow, match());
+        root.addView(tasksBox, match());
+        root.addView(bottomNav("settings"), match());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+        animateScreen(scroll);
+        refreshAgent(approvalsBox, tasksBox, status);
+    }
+
+    private void startAgentTask(EditText goalField, boolean multi,
+                                LinearLayout approvalsBox,
+                                LinearLayout tasksBox, TextView status) {
+        String goal = goalField.getText().toString().trim();
+        if (goal.isEmpty()) {
+            toast("اكتب الهدف الأول");
+            shake(goalField);
+            return;
+        }
+        if (goal.length() > 4000) {
+            toast("الهدف طويل أوي (الحد 4000 حرف)");
+            shake(goalField);
+            return;
+        }
+        confirmAction(multi ? "تشغيل مهام متعددة؟" : "تشغيل المهمة؟",
+                "الهدف:\n" + truncate(goal, 500)
+                        + "\n\nالوكيل هيشتغل في الخلفية، وأي خطوة حساسة "
+                        + "هتقف مستنية موافقتك قبل ما تتنفذ.",
+                "أيوه، شغّل", () -> {
+                    status.setText("بنبعت المهمة للوكيل…");
+                    new Thread(() -> {
+                        try {
+                            JSONObject body = new JSONObject()
+                                    .put("goal", goal);
+                            JSONObject reply = Api.post(server(),
+                                    multi ? "/api/agent/multi-run"
+                                            : "/api/agent/run",
+                                    body, "Bearer " + Store.session(this));
+                            runOnUiThread(() -> {
+                                agentGoalDraft = "";
+                                goalField.setText("");
+                                toast("المهمة #" + reply.optInt("id")
+                                        + " دخلت الطابور: "
+                                        + taskStatusAr(reply.optString("status")));
+                                refreshAgent(approvalsBox, tasksBox, status);
+                            });
+                        } catch (Exception e) {
+                            runOnUiThread(() -> status.setText(
+                                    "المهمة ما بدأتش: " + e.getMessage()));
+                        }
+                    }).start();
+                });
+    }
+
+    private void refreshAgent(LinearLayout approvalsBox,
+                              LinearLayout tasksBox, TextView status) {
+        approvalsBox.removeAllViews();
+        approvalsBox.addView(stateCard("⏳", "بنجيب الموافقات…", "لحظة واحدة."));
+        tasksBox.removeAllViews();
+        tasksBox.addView(stateCard("⏳", "بنجيب المهام…", "لحظة واحدة."));
+        String token = "Bearer " + Store.session(this);
+        new Thread(() -> {
+            StringBuilder note = new StringBuilder();
+            JSONArray approvals = null;
+            JSONArray tasks = null;
+            try {
+                JSONObject worker = Api.get(server(),
+                        "/api/worker/status", token);
+                note.append(worker.optBoolean("running")
+                                ? "● الوكيل شغال" : "○ الوكيل واقف")
+                        .append(" • في الطابور ").append(worker.optInt("queued"))
+                        .append(" • خلص ").append(worker.optInt("runs"))
+                        .append(" • وقع ").append(worker.optInt("failures"));
+            } catch (Exception e) {
+                note.append("حالة الوكيل مش معروفة: ").append(e.getMessage());
+            }
+            try {
+                String path = "/api/approvals?limit=50"
+                        + ("pending".equals(agentApprovalFilter)
+                                ? "&status=pending" : "");
+                approvals = Api.get(server(), path, token)
+                        .optJSONArray("approvals");
+            } catch (Exception e) {
+                note.append("\nالموافقات ما جتش: ").append(e.getMessage());
+            }
+            try {
+                tasks = Api.get(server(), "/api/agent/tasks?limit=50", token)
+                        .optJSONArray("tasks");
+            } catch (Exception e) {
+                note.append("\nالمهام ما جتش: ").append(e.getMessage());
+            }
+            final JSONArray approvalsFinal = approvals;
+            final JSONArray tasksFinal = tasks;
+            final String noteFinal = note.toString();
+            runOnUiThread(() -> {
+                if (!"agent".equals(currentScreen)) return;
+                status.setText(noteFinal);
+                approvalsBox.removeAllViews();
+                if (approvalsFinal == null || approvalsFinal.length() == 0) {
+                    approvalsBox.addView(stateCard("✅", "مفيش موافقات مستنية",
+                            "أي خطوة حساسة هتظهر هنا قبل ما تتنفذ."));
+                } else {
+                    for (int i = 0; i < approvalsFinal.length(); i++) {
+                        JSONObject approval = approvalsFinal.optJSONObject(i);
+                        if (approval != null) {
+                            approvalsBox.addView(approvalCard(approval,
+                                    () -> refreshAgent(approvalsBox,
+                                            tasksBox, status)), match());
+                        }
+                    }
+                }
+                tasksBox.removeAllViews();
+                int shown = 0;
+                if (tasksFinal != null) {
+                    for (int i = 0; i < tasksFinal.length(); i++) {
+                        JSONObject task = tasksFinal.optJSONObject(i);
+                        if (task == null || !taskMatchesFilter(task)) continue;
+                        tasksBox.addView(taskCard(task), match());
+                        shown++;
+                    }
+                }
+                if (shown == 0) {
+                    tasksBox.addView(stateCard("🗂", "مفيش مهام هنا",
+                            "شغّل مهمة من فوق أو غيّر الفلتر ودوس تحديث."));
+                }
+            });
+        }).start();
+    }
+
+    private boolean taskMatchesFilter(JSONObject task) {
+        String state = task.optString("status");
+        switch (agentTaskFilter) {
+            case "open":
+                return "queued".equals(state) || "running".equals(state)
+                        || "awaiting_approval".equals(state);
+            case "awaiting_approval":
+                return "awaiting_approval".equals(state);
+            case "done":
+                return "completed".equals(state);
+            case "bad":
+                return "failed".equals(state) || "rejected".equals(state)
+                        || "canceled".equals(state)
+                        || "interrupted".equals(state);
+            default:
+                return true;
+        }
+    }
+
+    private LinearLayout approvalCard(JSONObject approval, Runnable after) {
+        LinearLayout item = card();
+        int id = approval.optInt("id");
+        String state = approval.optString("status");
+        boolean pending = "pending".equals(state)
+                && !approval.optBoolean("expired");
+        item.addView(sectionHeader(pending ? "✋" : "🧾",
+                "موافقة #" + id + " — " + approval.optString("tool"),
+                "الحالة: " + state
+                        + (approval.optBoolean("expired") ? " (منتهية)" : "")
+                        + (approval.isNull("task_id") ? ""
+                                : " • مهمة #" + approval.optInt("task_id"))
+                        + "\n" + approval.optString("created_at")));
+        String preview = approval.optString("preview");
+        if (!preview.isEmpty()) {
+            item.addView(text("اللي هيتنفذ بالضبط:\n" + truncate(preview, 800),
+                    14, WHITE, false), match());
+        }
+        String reason = approval.optString("reason");
+        if (!reason.isEmpty()) {
+            item.addView(text("السبب: " + truncate(reason, 300),
+                    13, MUTED, false), match());
+        }
+        JSONObject args = approval.optJSONObject("args");
+        if (args != null && args.length() > 0) {
+            item.addView(text("المدخلات: " + truncate(args.toString(), 500),
+                    12, MUTED, false), match());
+        }
+        if (pending) {
+            LinearLayout actions = row(Gravity.CENTER);
+            Button approve = primaryButton("✅ أوافق");
+            approve.setOnClickListener(v -> decideApproval(approval, true, after));
+            actions.addView(approve, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            actions.addView(spacer(dp(8)));
+            Button reject = dangerButton("✗ أرفض");
+            reject.setOnClickListener(v -> decideApproval(approval, false, after));
+            actions.addView(reject, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            item.addView(actions, match());
+        }
+        return item;
+    }
+
+    private void decideApproval(JSONObject approval, boolean approve,
+                                Runnable after) {
+        int id = approval.optInt("id");
+        String preview = approval.optString("preview");
+        confirmAction(approve ? "تأكيد الموافقة" : "تأكيد الرفض",
+                (approve
+                        ? "الخطوة دي هتتنفذ مرة واحدة بس بالمدخلات دي:\n"
+                        : "الخطوة دي مش هتتنفذ:\n")
+                        + truncate(preview.isEmpty()
+                                ? approval.optString("tool") : preview, 600),
+                approve ? "أيوه، أوافق ونفّذ" : "أيوه، ارفض",
+                () -> agentPost("/api/approvals/" + id
+                                + (approve ? "/approve" : "/reject"),
+                        approve ? "اتسجلت موافقتك والخطوة دخلت التنفيذ"
+                                : "اتسجل رفضك والخطوة ما اتنفذتش",
+                        after));
+    }
+
+    private LinearLayout taskCard(JSONObject task) {
+        long id = task.optLong("id");
+        String state = task.optString("status");
+        String detail = task.optString("error");
+        if (detail.isEmpty()) detail = task.optString("result");
+        LinearLayout item = listCard(
+                "awaiting_approval".equals(state) ? "✋"
+                        : "completed".equals(state) ? "✅"
+                        : "failed".equals(state) ? "✗" : "🤖",
+                "#" + id + " — " + truncate(task.optString("goal"), 90),
+                taskStatusAr(state) + " • " + task.optString("created_at")
+                        + (detail.isEmpty() ? ""
+                                : "\n" + truncate(detail, 160)));
+        item.setOnClickListener(v -> showAgentTaskDetail(id));
+        return item;
+    }
+
+    private void showAgentTaskDetail(long taskId) {
+        enterScreen("agent");
+        LinearLayout root = column();
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("مهمة #" + taskId,
+                "الهدف والخطوات والنتيجة والموافقات المرتبطة بيها.",
+                "رجوع للمهام", v -> showAgentPanel()));
+        LinearLayout list = column();
+        root.addView(list, match());
+        list.addView(stateCard("⏳", "بنجيب المهمة…", "لحظة واحدة."));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+        animateScreen(scroll);
+        new Thread(() -> {
+            try {
+                JSONObject task = Api.get(server(),
+                        "/api/agent/tasks/" + taskId,
+                        "Bearer " + Store.session(this));
+                runOnUiThread(() -> renderAgentTaskDetail(list, task));
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(stateCard("⚠️", "المهمة ما جتش",
+                            e.getMessage()));
+                });
+            }
+        }).start();
+    }
+
+    private void renderAgentTaskDetail(LinearLayout list, JSONObject task) {
+        list.removeAllViews();
+        long id = task.optLong("id");
+        String state = task.optString("status");
+        StringBuilder body = new StringBuilder()
+                .append("الحالة: ").append(taskStatusAr(state))
+                .append("\nاتعملت: ").append(task.optString("created_at"))
+                .append("\nآخر تحديث: ").append(task.optString("updated_at"));
+        if (!task.optString("result").isEmpty()) {
+            body.append("\n\nالنتيجة:\n")
+                    .append(truncate(task.optString("result"), 3000));
+        }
+        if (!task.optString("error").isEmpty()) {
+            body.append("\n\nالخطأ:\n")
+                    .append(truncate(task.optString("error"), 1000));
+        }
+        list.addView(stateCard("🎯", truncate(task.optString("goal"), 160),
+                body.toString()), match());
+        JSONArray steps = task.optJSONArray("steps");
+        if (steps != null && steps.length() > 0) {
+            list.addView(text("الخطوات", 17, WHITE, true), match());
+            for (int i = 0; i < steps.length(); i++) {
+                JSONObject step = steps.optJSONObject(i);
+                if (step == null) continue;
+                String out = step.optString("output");
+                if (out.isEmpty()) out = step.optString("error");
+                list.addView(listCard("•",
+                        (i + 1) + ". " + truncate(
+                                step.optString("description",
+                                        step.optString("tool")), 120),
+                        step.optString("status")
+                                + (out.isEmpty() ? ""
+                                        : "\n" + truncate(out, 400))), match());
+            }
+        }
+        JSONArray approvals = task.optJSONArray("approvals");
+        if (approvals != null && approvals.length() > 0) {
+            list.addView(text("موافقات المهمة", 17, WHITE, true), match());
+            for (int i = 0; i < approvals.length(); i++) {
+                JSONObject approval = approvals.optJSONObject(i);
+                if (approval != null) {
+                    list.addView(approvalCard(approval,
+                            () -> showAgentTaskDetail(id)), match());
+                }
+            }
+        }
+        boolean open = "queued".equals(state) || "running".equals(state)
+                || "awaiting_approval".equals(state);
+        if (open) {
+            Button cancel = dangerButton("⛔ إلغاء المهمة");
+            cancel.setOnClickListener(v -> confirmAction("إلغاء المهمة؟",
+                    "المهمة وخطواتها اللي لسه ما اتنفذتش وموافقاتها "
+                            + "المفتوحة هيتوقفوا.",
+                    "أيوه، ألغي المهمة",
+                    () -> agentPost("/api/agent/tasks/" + id + "/cancel",
+                            "اتلغت المهمة", () -> showAgentTaskDetail(id))));
+            list.addView(cancel, match());
+        }
+        if ("running".equals(state) || "awaiting_approval".equals(state)) {
+            Button resume = secondaryButton("↻ كمّل المهمة");
+            resume.setOnClickListener(v -> agentPost(
+                    "/api/agent/tasks/" + id + "/resume",
+                    "المهمة رجعت للطابور عشان تكمل",
+                    () -> showAgentTaskDetail(id)));
+            list.addView(resume, match());
+        }
+        if ("failed".equals(state) || "rejected".equals(state)
+                || "canceled".equals(state)) {
+            Button retry = primaryButton("↻ حاول تاني كمهمة جديدة");
+            retry.setOnClickListener(v -> confirmAction("إعادة المحاولة؟",
+                    "هيتعمل محاولة جديدة لنفس الهدف، وأي خطوة حساسة "
+                            + "هتحتاج موافقة جديدة.",
+                    "أيوه، حاول تاني",
+                    () -> agentPost("/api/agent/tasks/" + id + "/retry",
+                            "بدأت محاولة جديدة", this::showAgentPanel)));
+            list.addView(retry, match());
+        }
+        Button refresh = secondaryButton("↻ تحديث المهمة");
+        refresh.setOnClickListener(v -> showAgentTaskDetail(id));
+        list.addView(refresh, match());
+    }
+
+    private void agentPost(String path, String successMessage, Runnable after) {
+        new Thread(() -> {
+            try {
+                JSONObject body = new JSONObject()
+                        .put("note", "من تطبيق أندرويد")
+                        .put("decided_by", "android-app")
+                        .put("reason", "من تطبيق أندرويد");
+                Api.post(server(), path, body,
+                        "Bearer " + Store.session(this));
+                runOnUiThread(() -> {
+                    toast(successMessage);
+                    if (after != null) after.run();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("ما نفعش: " + e.getMessage()));
+            }
+        }).start();
+    }
+
     /** Owner Admin Dashboard: stats -> search any user (e.g. محمد) ->
      *  account (email/id/dates/usage) -> conversations -> messages with a
      *  stated, audit-logged reason. Server enforces owner/admin roles. */
     private String ownerMyRole = "user";
+    private String ownerRoleFilter = "";
+    private String ownerStatusFilter = "";
+    private String ownerSort = "created_at";
 
     private void showOwnerPanel() { showOwnerPanel(""); }
 
@@ -3736,9 +4502,67 @@ public class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT);
         search.setText(query);
         root.addView(search, match());
+        LinearLayout searchRow = row(Gravity.CENTER);
         Button go = primaryButton("🔎 بحث");
         go.setOnClickListener(v -> showOwnerPanel(search.getText().toString().trim()));
-        root.addView(go, match());
+        searchRow.addView(go, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        searchRow.addView(spacer(dp(8)));
+        Button refreshOwner = secondaryButton("↻ تحديث");
+        refreshOwner.setOnClickListener(v ->
+                showOwnerPanel(search.getText().toString().trim()));
+        searchRow.addView(refreshOwner, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(searchRow, match());
+        // Role / status filters + sort, all applied by the server
+        // (role/status/sort query params), never faked locally.
+        String[][] roleFilters = {
+                {"", "كل الأدوار"}, {"admin", "مشرفين"},
+                {"user", "مستخدمين"}};
+        LinearLayout roleRow = row(Gravity.CENTER);
+        for (String[] filter : roleFilters) {
+            Button chip = segmentButton(filter[1]);
+            styleSegment(chip, filter[0].equals(ownerRoleFilter));
+            chip.setOnClickListener(v -> {
+                ownerRoleFilter = filter[0];
+                showOwnerPanel(search.getText().toString().trim());
+            });
+            roleRow.addView(chip, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        root.addView(roleRow, match());
+        String[][] statusFilters = {
+                {"", "كل الحالات"}, {"active", "نشطين"},
+                {"disabled", "موقوفين"}};
+        LinearLayout statusRow = row(Gravity.CENTER);
+        for (String[] filter : statusFilters) {
+            Button chip = segmentButton(filter[1]);
+            styleSegment(chip, filter[0].equals(ownerStatusFilter));
+            chip.setOnClickListener(v -> {
+                ownerStatusFilter = filter[0];
+                showOwnerPanel(search.getText().toString().trim());
+            });
+            statusRow.addView(chip, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        root.addView(statusRow, match());
+        String[][] sortOptions = {
+                {"created_at", "الأحدث"}, {"last_seen", "آخر نشاط"},
+                {"conversations", "الأكثر محادثات"},
+                {"requests", "الأكثر طلبات"}, {"username", "الاسم"}};
+        LinearLayout sortRow = row(Gravity.CENTER);
+        for (String[] filter : sortOptions) {
+            Button chip = segmentButton(filter[1]);
+            chip.setTextSize(12);
+            styleSegment(chip, filter[0].equals(ownerSort));
+            chip.setOnClickListener(v -> {
+                ownerSort = filter[0];
+                showOwnerPanel(search.getText().toString().trim());
+            });
+            sortRow.addView(chip, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        root.addView(sortRow, match());
         Button auditBtn = secondaryButton("🧾 سجل التدقيق والتنبيهات الأمنية (للمالك)");
         auditBtn.setOnClickListener(v -> showOwnerAudit());
         root.addView(auditBtn, match());
@@ -3755,11 +4579,14 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 String token = "Bearer " + Store.session(this);
-                JSONObject overview = Api.get(SERVER, "/api/admin/overview", token);
+                JSONObject overview = Api.get(server(), "/api/admin/overview", token);
                 ownerMyRole = overview.optString("your_role", "user");
-                String q = java.net.URLEncoder.encode(query, "UTF-8");
-                JSONObject reply = Api.get(SERVER,
-                        "/api/admin/users?per_page=100&q=" + q, token);
+                String usersPath = "/api/admin/users?per_page=100"
+                        + "&q=" + Api.queryEncode(query)
+                        + "&role=" + Api.queryEncode(ownerRoleFilter)
+                        + "&status=" + Api.queryEncode(ownerStatusFilter)
+                        + "&sort=" + Api.queryEncode(ownerSort);
+                JSONObject reply = Api.get(server(), usersPath, token);
                 JSONArray users = reply.optJSONArray("users");
                 JSONObject st = overview.optJSONObject("stats");
                 runOnUiThread(() -> {
@@ -3781,9 +4608,14 @@ public class MainActivity extends Activity {
                                 + " • جلسات نشطة " + st.optInt("active_sessions")
                                 + "\nدخول فاشل 24 ساعة " + st.optInt("failed_logins_24h")));
                     }
+                    list.addView(stateCard("👥",
+                            "النتائج: " + reply.optInt("total", 0)
+                                    + " مستخدم",
+                            "فلتر الدور والحالة والترتيب مطبقين من السيرفر. "
+                                    + "دوس تحديث لأحدث بيانات."));
                     if (users == null || users.length() == 0) {
                         list.addView(stateCard("👥", "لا نتائج",
-                                "مفيش مستخدم مطابق للبحث."));
+                                "مفيش مستخدم مطابق للبحث والفلاتر دي."));
                         return;
                     }
                     for (int i = 0; i < users.length(); i++) {
@@ -3824,10 +4656,18 @@ public class MainActivity extends Activity {
     }
 
     private void ownerPost(String path, JSONObject body, Runnable after) {
+        ownerPost(path, body, "اتنفذ الإجراء واتسجل في التدقيق", after);
+    }
+
+    private void ownerPost(String path, JSONObject body,
+                           String successMessage, Runnable after) {
         new Thread(() -> {
             try {
-                Api.post(SERVER, path, body, "Bearer " + Store.session(this));
-                runOnUiThread(after);
+                Api.post(server(), path, body, "Bearer " + Store.session(this));
+                runOnUiThread(() -> {
+                    toast(successMessage);
+                    if (after != null) after.run();
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> toast("ما نفعش: " + e.getMessage()));
             }
@@ -3853,7 +4693,7 @@ public class MainActivity extends Activity {
         animateScreen(scroll);
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER, "/api/admin/users/" + userId,
+                JSONObject reply = Api.get(server(), "/api/admin/users/" + userId,
                         "Bearer " + Store.session(this));
                 JSONObject u = reply.optJSONObject("user");
                 JSONArray usage = reply.optJSONArray("usage_by_kind");
@@ -3892,38 +4732,68 @@ public class MainActivity extends Activity {
                     Button convs = primaryButton("💬 محادثاته");
                     convs.setOnClickListener(v -> showOwnerConversations(userId, label));
                     list.addView(convs, match());
+                    Button refreshDetail = secondaryButton("↻ تحديث بيانات الحساب");
+                    refreshDetail.setOnClickListener(v ->
+                            showOwnerUserDetail(userId, label));
+                    list.addView(refreshDetail, match());
                     boolean targetOwner = "owner".equals(u.optString("effective_role"));
                     boolean canManage = !targetOwner && ("owner".equals(ownerMyRole)
                             || "user".equals(u.optString("effective_role")));
                     if (canManage) {
                         boolean active = "active".equals(u.optString("status"));
                         Button status = secondaryButton(active ? "⛔ إيقاف الحساب" : "✅ تفعيل الحساب");
-                        status.setOnClickListener(v -> {
-                            JSONObject body = new JSONObject();
-                            try { body.put("status", active ? "disabled" : "active"); }
-                            catch (Exception ignored) {}
-                            ownerPost("/api/admin/users/" + userId + "/status", body,
-                                    () -> showOwnerUserDetail(userId, label));
-                        });
+                        status.setOnClickListener(v -> confirmAction(
+                                active ? "إيقاف حساب " + label + "؟"
+                                        : "تفعيل حساب " + label + "؟",
+                                active
+                                        ? "المستخدم مش هيقدر يستخدم حسابه، "
+                                                + "وجلساته الحالية هتنتهي. "
+                                                + "الإجراء هيتسجل في التدقيق."
+                                        : "المستخدم هيقدر يدخل حسابه تاني. "
+                                                + "الإجراء هيتسجل في التدقيق.",
+                                active ? "أيوه، أوقف الحساب" : "أيوه، فعّل الحساب",
+                                () -> {
+                                    JSONObject body = new JSONObject();
+                                    try { body.put("status", active ? "disabled" : "active"); }
+                                    catch (Exception ignored) {}
+                                    ownerPost("/api/admin/users/" + userId + "/status", body,
+                                            active ? "اتوقف الحساب" : "اتفعّل الحساب",
+                                            () -> showOwnerUserDetail(userId, label));
+                                }));
                         list.addView(status, match());
                         Button revoke = secondaryButton("🔐 إنهاء كل جلساته");
-                        revoke.setOnClickListener(v -> ownerPost(
-                                "/api/admin/users/" + userId + "/revoke-sessions",
-                                new JSONObject(),
-                                () -> showOwnerUserDetail(userId, label)));
+                        revoke.setOnClickListener(v -> confirmAction(
+                                "إنهاء كل جلسات " + label + "؟",
+                                "هيتسجل خروجه من كل أجهزته فورًا وهيحتاج "
+                                        + "يدخل من جديد. الإجراء هيتسجل في التدقيق.",
+                                "أيوه، انهي الجلسات",
+                                () -> ownerPost(
+                                        "/api/admin/users/" + userId + "/revoke-sessions",
+                                        new JSONObject(), "انتهت كل جلساته",
+                                        () -> showOwnerUserDetail(userId, label))));
                         list.addView(revoke, match());
                     }
                     if ("owner".equals(ownerMyRole) && !targetOwner) {
                         boolean isAdmin = "admin".equals(u.optString("effective_role"));
                         Button role = secondaryButton(isAdmin
                                 ? "🛡️ إلغاء الإشراف" : "🛡️ تعيين مشرف");
-                        role.setOnClickListener(v -> {
-                            JSONObject body = new JSONObject();
-                            try { body.put("role", isAdmin ? "user" : "admin"); }
-                            catch (Exception ignored) {}
-                            ownerPost("/api/admin/users/" + userId + "/role", body,
-                                    () -> showOwnerUserDetail(userId, label));
-                        });
+                        role.setOnClickListener(v -> confirmAction(
+                                isAdmin ? "إلغاء إشراف " + label + "؟"
+                                        : "تعيين " + label + " مشرف؟",
+                                isAdmin
+                                        ? "هيفقد صلاحيات الإشراف ويرجع مستخدم عادي."
+                                        : "هيقدر يشوف المستخدمين والمحادثات ويدير "
+                                                + "المستخدمين العاديين، وكل اطلاع "
+                                                + "هيتسجل في التدقيق.",
+                                isAdmin ? "أيوه، ألغي الإشراف" : "أيوه، عيّنه مشرف",
+                                () -> {
+                                    JSONObject body = new JSONObject();
+                                    try { body.put("role", isAdmin ? "user" : "admin"); }
+                                    catch (Exception ignored) {}
+                                    ownerPost("/api/admin/users/" + userId + "/role", body,
+                                            isAdmin ? "اتلغى الإشراف" : "بقى مشرف",
+                                            () -> showOwnerUserDetail(userId, label));
+                                }));
                         list.addView(role, match());
                     }
                 });
@@ -3936,7 +4806,9 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showOwnerAudit() {
+    private void showOwnerAudit() { showOwnerAudit(""); }
+
+    private void showOwnerAudit(String query) {
         enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
@@ -3944,6 +4816,23 @@ public class MainActivity extends Activity {
         root.addView(topBar("🧾 التدقيق والتنبيهات",
                 "للمالك بس. كل اطلاع وإجراء ومحاولة مرفوضة متسجلة.",
                 "رجوع للوحة", v -> showOwnerPanel()));
+        EditText auditSearch = input("ابحث في سجل التدقيق (إجراء أو مستخدم)",
+                InputType.TYPE_CLASS_TEXT);
+        auditSearch.setText(query);
+        root.addView(auditSearch, match());
+        LinearLayout auditActions = row(Gravity.CENTER);
+        Button auditGo = primaryButton("🔎 بحث");
+        auditGo.setOnClickListener(v ->
+                showOwnerAudit(auditSearch.getText().toString().trim()));
+        auditActions.addView(auditGo, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        auditActions.addView(spacer(dp(8)));
+        Button auditRefresh = secondaryButton("↻ تحديث");
+        auditRefresh.setOnClickListener(v ->
+                showOwnerAudit(auditSearch.getText().toString().trim()));
+        auditActions.addView(auditRefresh, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(auditActions, match());
         LinearLayout list = column();
         root.addView(list, match());
         list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
@@ -3956,8 +4845,10 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 String token = "Bearer " + Store.session(this);
-                JSONObject alerts = Api.get(SERVER, "/api/admin/alerts?limit=50", token);
-                JSONObject audit = Api.get(SERVER, "/api/admin/audit?per_page=50", token);
+                JSONObject alerts = Api.get(server(), "/api/admin/alerts?limit=50", token);
+                JSONObject audit = Api.get(server(),
+                        "/api/admin/audit?per_page=50&q="
+                                + Api.queryEncode(query), token);
                 JSONArray alertRows = alerts.optJSONArray("alerts");
                 JSONArray entries = audit.optJSONArray("entries");
                 runOnUiThread(() -> {
@@ -3994,6 +4885,11 @@ public class MainActivity extends Activity {
     }
 
     private void showOwnerConversations(String userId, String username) {
+        showOwnerConversations(userId, username, "");
+    }
+
+    private void showOwnerConversations(String userId, String username,
+                                        String query) {
         enterScreen("owner");
         LinearLayout root = column();
         root.setBackground(screenBg());
@@ -4001,6 +4897,23 @@ public class MainActivity extends Activity {
         root.addView(topBar("محادثات " + username,
                 "دوس على أي محادثة واكتب سبب الاطلاع عشان يتسجل.",
                 "رجوع للحساب", v -> showOwnerUserDetail(userId, username)));
+        EditText convSearch = input("ابحث في عناوين محادثاته",
+                InputType.TYPE_CLASS_TEXT);
+        convSearch.setText(query);
+        root.addView(convSearch, match());
+        LinearLayout convActions = row(Gravity.CENTER);
+        Button convGo = primaryButton("🔎 بحث في المحادثات");
+        convGo.setOnClickListener(v -> showOwnerConversations(userId, username,
+                convSearch.getText().toString().trim()));
+        convActions.addView(convGo, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        convActions.addView(spacer(dp(8)));
+        Button convRefresh = secondaryButton("↻ تحديث");
+        convRefresh.setOnClickListener(v -> showOwnerConversations(
+                userId, username, convSearch.getText().toString().trim()));
+        convActions.addView(convRefresh, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(convActions, match());
         LinearLayout list = column();
         root.addView(list, match());
         list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
@@ -4012,15 +4925,23 @@ public class MainActivity extends Activity {
         animateScreen(scroll);
         new Thread(() -> {
             try {
-                JSONObject reply = Api.get(SERVER,
-                        "/api/admin/users/" + userId + "/conversations?per_page=100",
+                JSONObject reply = Api.get(server(),
+                        "/api/admin/users/" + userId
+                                + "/conversations?per_page=100&q="
+                                + Api.queryEncode(query),
                         "Bearer " + Store.session(this));
                 JSONArray convs = reply.optJSONArray("conversations");
                 runOnUiThread(() -> {
                     list.removeAllViews();
+                    list.addView(stateCard("💬",
+                            "المحادثات: " + reply.optInt("total", 0),
+                            query.isEmpty() ? "كل محادثات المستخدم ده."
+                                    : "نتائج البحث عن: " + query));
                     if (convs == null || convs.length() == 0) {
                         list.addView(stateCard("💬", "مفيش محادثات",
-                                "المستخدم ده لسه ما بدأش محادثة."));
+                                query.isEmpty()
+                                        ? "المستخدم ده لسه ما بدأش محادثة."
+                                        : "مفيش محادثة مطابقة للبحث ده."));
                         return;
                     }
                     for (int i = 0; i < convs.length(); i++) {
@@ -4082,9 +5003,9 @@ public class MainActivity extends Activity {
         animateScreen(scroll);
         new Thread(() -> {
             try {
-                String r = java.net.URLEncoder.encode(
-                        reason.isEmpty() ? "دعم فني" : reason, "UTF-8");
-                JSONObject reply = Api.get(SERVER,
+                String r = Api.queryEncode(
+                        reason.isEmpty() ? "دعم فني" : reason);
+                JSONObject reply = Api.get(server(),
                         "/api/admin/conversations/" + conversationId
                                 + "/messages?per_page=100&reason=" + r,
                         "Bearer " + Store.session(this));

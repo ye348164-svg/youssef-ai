@@ -55,6 +55,13 @@
      `OPENROUTER_MODEL=openrouter/free`، والمفاتيح
      `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `GEMINI_API_KEY` لما
      تتوفر (شروط المزودين 18+، فبحساب ولي أمر بالغ).
+   - **التفعيل الصريح للخدمات الخارجية** (انظر
+     `docs/external-activations.md`): الافتراضي Cloudflare ثم Ollama
+     بس، والمفتاح لوحده مش تفعيل. للحفاظ على سلوك النشر الحالي ضيف
+     `EXTERNAL_PROVIDERS_ENABLED=1`، `EDGE_TTS_ENABLED=1`،
+     `WEB_ACCESS_ENABLED=1`، `SUPABASE_ENABLED=1`،
+     `VIDEO_PROVIDER_ENABLED=1`. من غيرهم الخدمات دي بتظهر
+     «مش مفعّلة» ومش بتشتغل في صمت.
 5. قبل أول تشغيل ناجح: شغّل migration الـSQL في Supabase SQL Editor
    (انظر `docs/supabase-setup.md`) عشان الجداول وباكت `user-files`
    يبقوا موجودين.

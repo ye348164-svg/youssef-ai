@@ -5,8 +5,10 @@ Supabase holds the shared data layer for the public server: accounts
 and private files (Storage). The Agent brain stays on our own server
 (Render Free); Supabase is never asked to run agent code.
 
-Configuration comes from the server environment only:
+Configuration comes from the server environment only, and the whole
+integration is OFF unless explicitly activated:
 
+- ``SUPABASE_ENABLED=1``         explicit opt-in (docs/external-activations.md)
 - ``SUPABASE_URL``               e.g. https://<ref>.supabase.co
 - ``SUPABASE_PUBLISHABLE_KEY``   publishable/anon key (RLS-bound)
 - ``SUPABASE_SECRET_KEY``        secret/service-role key, SERVER ONLY.
@@ -60,10 +62,22 @@ class SupabaseConfig:
     publishable_key: str = ""
     secret_key: str = ""
     bucket: str = "user-files"
+    # Explicit activation. load_config only sets this from
+    # SUPABASE_ENABLED=1; code constructing a config directly (tests) is
+    # itself the explicit act and passes enabled=True.
+    enabled: bool = False
 
     @property
     def configured(self) -> bool:
-        return bool(self.url and self.publishable_key)
+        if not (self.enabled and self.url and self.publishable_key):
+            return False
+        parsed = urlparse(self.url)
+        # Keys/tokens must never travel to a plaintext or credentialed URL.
+        if parsed.username or parsed.password or not parsed.hostname:
+            return False
+        return parsed.scheme == "https" or (
+            parsed.scheme == "http"
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"})
 
     @property
     def server_key_configured(self) -> bool:
@@ -81,8 +95,12 @@ class SupabaseConfig:
             "server_key_configured": self.server_key_configured,
             "project_ref": self.project_ref or None,
             "bucket": self.bucket,
-            "enabled": self.configured,
+            "enabled": self.enabled,
             "reason": None if self.configured else (
+                "Supabase is not enabled on this server "
+                "(explicit SUPABASE_ENABLED=1 plus SUPABASE_URL / "
+                "SUPABASE_PUBLISHABLE_KEY are required)"
+                if not self.enabled else
                 "Supabase is not configured on this server "
                 "(SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY missing)"
             ),
@@ -100,6 +118,8 @@ def load_config(env: dict | None = None) -> SupabaseConfig:
             get("SUPABASE_SECRET_KEY") or get("SUPABASE_SERVICE_ROLE_KEY") or ""
         ).strip(),
         bucket=(get("SUPABASE_STORAGE_BUCKET") or "user-files").strip() or "user-files",
+        enabled=(get("SUPABASE_ENABLED") or "").strip().lower()
+        in {"1", "true", "yes", "on"},
     )
 
 
@@ -125,7 +145,8 @@ class SupabaseClient:
 
     def _request(self, method: str, path: str, *, token: str | None = None,
                  server: bool = False, json=None, content=None,
-                 headers: dict | None = None, params: dict | None = None):
+                 headers: dict | None = None, params: dict | None = None,
+                 max_bytes: int = 10 * 1024 * 1024):
         cfg = self._require()
         key = cfg.secret_key if server else cfg.publishable_key
         if server and not key:
@@ -136,20 +157,38 @@ class SupabaseClient:
             hdrs.update(headers)
         try:
             with httpx.Client(base_url=cfg.url, transport=self._transport,
-                              timeout=self._timeout) as client:
-                resp = client.request(method, path, json=json, content=content,
-                                      headers=hdrs, params=params)
+                              timeout=self._timeout,
+                              trust_env=False,
+                              follow_redirects=False) as client:
+                with client.stream(method, path, json=json, content=content,
+                                   headers=hdrs, params=params) as resp:
+                    body = b""
+                    for chunk in resp.iter_bytes():
+                        body += chunk
+                        if len(body) > max_bytes:
+                            raise SupabaseError(
+                                502, "Supabase response is too large")
+                    status = resp.status_code
+                    resp_headers = resp.headers
+        except SupabaseError:
+            raise
         except httpx.HTTPError:
             raise SupabaseError(502, "Supabase is unreachable right now")
-        if resp.status_code >= 400:
-            raise SupabaseError(_map_status(resp.status_code),
-                                _safe_message(resp))
-        if resp.status_code == 204 or not resp.content:
+        if status >= 400:
+            raise SupabaseError(_map_status(status),
+                                _safe_message(status, body))
+        if status == 204 or not body:
             return None
-        try:
-            return resp.json()
-        except ValueError:
-            return resp.content
+        if "application/json" in (resp_headers.get("content-type") or ""):
+            try:
+                import json as _json
+
+                return _json.loads(body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return body
+        # Storage downloads are bytes even when they happen to parse as
+        # JSON; only JSON-typed responses are decoded.
+        return body
 
     # -- Auth ----------------------------------------------------------
     def sign_up(self, email: str, password: str) -> dict:
@@ -265,6 +304,9 @@ class SupabaseClient:
                     access_token: str,
                     content_type: str = "application/octet-stream") -> dict:
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename or "file")[:120]
+        safe = safe.strip(".") or "file"  # ".." must never become a path part
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", str(user_id or "")):
+            raise SupabaseError(400, "invalid user id")
         path = f"{user_id}/{safe}"
         self._request(
             "POST",
@@ -274,8 +316,18 @@ class SupabaseClient:
         return {"bucket": self.config.bucket, "path": path,
                 "size": len(data)}
 
+    @staticmethod
+    def _safe_storage_path(path: str) -> str:
+        text = (path or "").strip().replace("\\", "/")
+        parts = text.split("/")
+        if (not text or text.startswith("/") or len(text) > 512
+                or any(part in {"", ".", ".."} for part in parts)):
+            raise SupabaseError(400, "invalid storage path")
+        return text
+
     def signed_url(self, path: str, access_token: str,
                    expires_in: int = 3600) -> dict:
+        path = self._safe_storage_path(path)
         data = self._request(
             "POST",
             f"/storage/v1/object/sign/{self.config.bucket}/{quote(path)}",
@@ -288,6 +340,7 @@ class SupabaseClient:
     # -- Server snapshot (secret key only; path is server-private) -----
     def server_upload(self, path: str, data: bytes,
                       content_type: str = "application/octet-stream") -> dict:
+        path = self._safe_storage_path(path)
         self._request(
             "POST",
             f"/storage/v1/object/{self.config.bucket}/{quote(path)}",
@@ -296,11 +349,12 @@ class SupabaseClient:
         return {"bucket": self.config.bucket, "path": path, "size": len(data)}
 
     def server_download(self, path: str) -> bytes:
+        path = self._safe_storage_path(path)
         try:
             data = self._request(
                 "GET",
                 f"/storage/v1/object/{self.config.bucket}/{quote(path)}",
-                server=True)
+                server=True, max_bytes=32 * 1024 * 1024)
         except SupabaseError as exc:
             if exc.status == 404:
                 return b""
@@ -308,10 +362,11 @@ class SupabaseClient:
         return data if isinstance(data, bytes) else b""
 
     def download_file(self, path: str, access_token: str) -> bytes:
+        path = self._safe_storage_path(path)
         data = self._request(
             "GET",
             f"/storage/v1/object/{self.config.bucket}/{quote(path)}",
-            token=access_token)
+            token=access_token, max_bytes=64 * 1024 * 1024)
         return data if isinstance(data, bytes) else b""
 
 
@@ -336,11 +391,15 @@ def _map_status(status: int) -> int:
     return 502
 
 
-def _safe_message(resp: httpx.Response) -> str:
+def _safe_message(status: int, raw: bytes) -> str:
     # Known, harmless upstream messages only; never echo the raw body.
     try:
-        body = resp.json()
-    except ValueError:
+        import json as _json
+
+        body = _json.loads(raw.decode("utf-8"))
+        if not isinstance(body, dict):
+            body = {}
+    except (ValueError, UnicodeDecodeError):
         body = {}
     text = str(body.get("msg") or body.get("message") or
                body.get("error_description") or "").strip()
@@ -352,9 +411,9 @@ def _safe_message(resp: httpx.Response) -> str:
     for prefix in known:
         if text.startswith(prefix):
             return text[:200]
-    if resp.status_code == 401:
+    if status == 401:
         return "invalid credentials or session"
-    if resp.status_code == 429:
+    if status == 429:
         return "too many requests, try again later"
     return "Supabase request failed"
 

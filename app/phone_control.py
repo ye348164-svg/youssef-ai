@@ -127,8 +127,16 @@ def _audit(user_id: str, event: str, detail: str) -> None:
         )
 
 
-def _sign(command_id: str, payload: dict, expires_at: float) -> str:
-    secret = (config.AUTH_SESSION_SECRET or "youssef-phone-control").encode()
+def _sign(command_id: str, payload: dict, expires_at: float,
+          device_token_hash: str = "") -> str:
+    # Keyed by the device's own token hash (the companion knows its
+    # token, so it can verify), plus the server session secret when set.
+    # The old known-constant fallback made signatures forgeable by
+    # anyone who read the source.
+    secret = ((config.AUTH_SESSION_SECRET or "") + "\0"
+              + (device_token_hash or "")).encode()
+    if secret == b"\0":
+        raise PhoneControlError("command signing is not configured")
     body = json.dumps(
         {"id": command_id, "payload": payload, "expires_at": expires_at},
         ensure_ascii=False, sort_keys=True,
@@ -136,8 +144,14 @@ def _sign(command_id: str, payload: dict, expires_at: float) -> str:
     return hmac.new(secret, body, hashlib.sha256).hexdigest()
 
 
-def verify_signature(command_id: str, payload: dict, expires_at: float, signature: str) -> bool:
-    return hmac.compare_digest(_sign(command_id, payload, expires_at), signature or "")
+def verify_signature(command_id: str, payload: dict, expires_at: float,
+                     signature: str, device_token: str = "") -> bool:
+    token_hash = _hash(device_token) if device_token else ""
+    try:
+        expected = _sign(command_id, payload, expires_at, token_hash)
+    except PhoneControlError:
+        return False
+    return hmac.compare_digest(expected, signature or "")
 
 
 def create_pairing(user_id: str) -> dict:
@@ -145,6 +159,11 @@ def create_pairing(user_id: str) -> dict:
     _ensure()
     code = f"{secrets.randbelow(1_000_000):06d}"
     with connect() as c:
+        # One live code per user: minting a new one kills the old ones,
+        # so guessing surface never multiplies.
+        c.execute(
+            "UPDATE phone_pairings SET used=1 WHERE user_id=? AND used=0",
+            (user_id,))
         c.execute(
             "INSERT OR REPLACE INTO phone_pairings(code_hash,user_id,expires_at,used) VALUES(?,?,?,0)",
             (_hash(code), user_id, _now() + PAIRING_TTL_SECONDS),
@@ -162,7 +181,12 @@ def pair_device(code: str, name: str) -> dict:
         ).fetchone()
         if row is None or row["used"] or row["expires_at"] < _now():
             raise PhoneControlError("رمز الإقران غلط أو خلصت صلاحيته. اعمل رمز جديد.")
-        c.execute("UPDATE phone_pairings SET used=1 WHERE code_hash=?", (row["code_hash"],))
+        # Atomic single use: a parallel request with the same code loses.
+        claimed = c.execute(
+            "UPDATE phone_pairings SET used=1 WHERE code_hash=? AND used=0 "
+            "AND expires_at>=?", (row["code_hash"], _now())).rowcount
+        if claimed != 1:
+            raise PhoneControlError("رمز الإقران غلط أو خلصت صلاحيته. اعمل رمز جديد.")
         device_id = uuid.uuid4().hex
         token = secrets.token_urlsafe(32)
         c.execute(
@@ -253,6 +277,14 @@ def enqueue(user_id: str, device_id: str, command_type: str, payload: dict) -> d
     if _stopped(user_id):
         raise PhoneControlError("التحكم في التليفون موقوف بزر الإيقاف. شغّله الأول.")
     payload = dict(payload or {})
+    if len(payload) > 20:
+        raise PhoneControlError("بيانات الأمر كبيرة زيادة.")
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False)
+    except (TypeError, ValueError):
+        raise PhoneControlError("بيانات الأمر مش صالحة.")
+    if len(encoded.encode("utf-8")) > 8192:
+        raise PhoneControlError("بيانات الأمر كبيرة زيادة (الحد 8KB).")
     if command_type in ("open_app", "send_message"):
         payload.update(resolve_app(str(payload.get("app") or "")))
     if command_type == "send_message" and not (payload.get("contact") and payload.get("text")):
@@ -264,6 +296,13 @@ def enqueue(user_id: str, device_id: str, command_type: str, payload: dict) -> d
         ).fetchone()
         if device is None:
             raise PhoneControlError("الجهاز ده مش مقترن بحسابك.")
+        pending = c.execute(
+            "SELECT COUNT(*) n FROM phone_commands WHERE device_id=? "
+            "AND status IN ('pending','awaiting_confirmation','delivered') "
+            "AND expires_at>=?", (device_id, _now())).fetchone()["n"]
+        if pending >= 20:
+            raise PhoneControlError(
+                "فيه أوامر معلقة كتير للجهاز ده؛ استنى لما تخلص أو تلغي.")
         command_id = uuid.uuid4().hex
         expires = _now() + COMMAND_TTL_SECONDS
         status = "awaiting_confirmation" if command_type in SENSITIVE else "pending"
@@ -293,7 +332,12 @@ def confirm(user_id: str, command_id: str, approve: bool) -> dict:
             c.execute("UPDATE phone_commands SET status='expired' WHERE id=?", (command_id,))
             raise PhoneControlError("الأمر خلصت صلاحيته. ابعته تاني.")
         status = "pending" if approve else "cancelled"
-        c.execute("UPDATE phone_commands SET status=? WHERE id=?", (status, command_id))
+        claimed = c.execute(
+            "UPDATE phone_commands SET status=? WHERE id=? AND user_id=? "
+            "AND status='awaiting_confirmation' AND expires_at>=?",
+            (status, command_id, user_id, _now())).rowcount
+        if claimed != 1:
+            raise PhoneControlError("الأمر ده مش مستني تأكيد.")
     _audit(user_id, "command_confirmed" if approve else "command_rejected", row["type"])
     return {"command_id": command_id, "status": status}
 
@@ -330,7 +374,8 @@ def poll(token: str) -> dict:
             commands.append({
                 "id": row["id"], "type": row["type"], "payload": payload,
                 "expires_at": row["expires_at"],
-                "signature": _sign(row["id"], payload, row["expires_at"]),
+                "signature": _sign(row["id"], payload, row["expires_at"],
+                                   device["token_hash"]),
             })
             c.execute("UPDATE phone_commands SET status='delivered' WHERE id=?", (row["id"],))
     return {"commands": commands, "stopped": _stopped(device["user_id"])}
@@ -340,10 +385,16 @@ def ack(token: str, command_id: str, ok: bool, detail: str = "") -> dict:
     device = _device_by_token(token)
     _ensure()
     with connect() as c:
-        c.execute(
-            "UPDATE phone_commands SET status=?, result=? WHERE id=? AND device_id=?",
-            ("done" if ok else "failed", (detail or "")[:300], command_id, device["id"]),
-        )
+        # Only a delivered command can be acked, exactly once: a replayed
+        # or forged ack cannot rewrite done/failed/cancelled history.
+        claimed = c.execute(
+            "UPDATE phone_commands SET status=?, result=? WHERE id=? "
+            "AND device_id=? AND status='delivered'",
+            ("done" if ok else "failed", (detail or "")[:300],
+             command_id, device["id"]),
+        ).rowcount
+    if claimed != 1:
+        raise PhoneControlError("الأمر ده مش في حالة تسمح بالتأكيد.")
     _audit(device["user_id"], "command_done" if ok else "command_failed", command_id)
     return {"ok": True}
 

@@ -19,7 +19,29 @@ echo "Building with targetSdk $TARGET_SDK (build-tools: $BT)"
 export JAVA_HOME="$TOOLS/jdk17"
 export PATH="$JAVA_HOME/bin:$PATH"
 OUT="$ROOT/build/manual"
-rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
+rm -rf "$OUT"; mkdir -p "$OUT/gen/com/youssefai/app" "$OUT/classes" "$OUT/dex"
+# Production endpoint is injected at build time, never a source literal:
+#   XAI_SERVER_URL=https://your-host bash build-apk.sh
+# Without it, upgraded installs keep their saved endpoint and fresh
+# installs ask for an HTTPS endpoint in the app.
+XAI_SERVER_URL="${XAI_SERVER_URL:-}"
+case "$XAI_SERVER_URL" in
+  ""|https://*) ;;
+  *) echo "ERROR: XAI_SERVER_URL must start with https://" >&2; exit 1 ;;
+esac
+if [ -z "$XAI_SERVER_URL" ]; then
+  echo "WARNING: XAI_SERVER_URL not set; no production endpoint injected." >&2
+  echo "         Existing installs keep their saved endpoint; fresh" >&2
+  echo "         installs will ask for an HTTPS endpoint in the app." >&2
+fi
+ESCAPED_URL="$(printf '%s' "$XAI_SERVER_URL" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+cat > "$OUT/gen/com/youssefai/app/BuildConfig.java" <<EOF
+package com.youssefai.app;
+public final class BuildConfig {
+    public static final String DEFAULT_SERVER_URL = "$ESCAPED_URL";
+    private BuildConfig() {}
+}
+EOF
 SRC="$ROOT/app/src/main"
 # aapt2 needs package= in the manifest for manual builds (Gradle injects it).
 sed 's/<manifest /<manifest package="com.youssefai.app" /' "$SRC/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"

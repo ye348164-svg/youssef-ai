@@ -90,7 +90,7 @@ def test_server_storage_uses_secret_key():
 
     client = SupabaseClient(
         SupabaseConfig(url="https://x.supabase.co", publishable_key="pub",
-                       secret_key="sec", bucket="user-files"),
+                       secret_key="sec", bucket="user-files", enabled=True),
         transport=httpx.MockTransport(handler))
     assert client.server_download("_server/snap.tar.gz") == b"data"
     assert seen["auth"] == "Bearer sec"

@@ -38,7 +38,8 @@ def test_android_app_is_native_chat_first():
     assert 'android:label="X AI"' in manifest and "android.webkit" not in main
     assert "اسمك إيه؟" in main and "سنك كام؟" in main and "ابدأ" in main
     assert "/api/users/guest" in main and "/api/chat" in main
-    assert "youssef-ai-production.up.railway.app" in main
+    assert "railway.app" not in main
+    assert "رابط السيرفر" in main
     assert "التحكم في التليفون" in main  # settings section, not first screen
     assert (base / "res/mipmap-xxxhdpi/ic_launcher.png").is_file()
 

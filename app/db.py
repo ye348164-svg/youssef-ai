@@ -201,8 +201,11 @@ CREATE TABLE IF NOT EXISTS stream_replies (
 
 def connect():
     Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DATABASE_PATH)
+    conn = sqlite3.connect(DATABASE_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    # Concurrent API/worker writers wait briefly instead of failing with
+    # "database is locked" on the first collision.
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -368,6 +371,20 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         c.execute("CREATE INDEX IF NOT EXISTS usage_user_time ON usage_events(user_id, created_at)")
         c.execute("CREATE INDEX IF NOT EXISTS usage_kind_time ON usage_events(kind, created_at)")
+        # Owner/agent list paths: per-user conversations, messages, tasks,
+        # approvals, jobs and sessions must not scan whole tables as the
+        # public server grows.
+        for _ddl in (
+            "CREATE INDEX IF NOT EXISTS conversations_user ON conversations(user_id, id)",
+            "CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id, id)",
+            "CREATE INDEX IF NOT EXISTS tasks_user_created ON tasks(user_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(status, id)",
+            "CREATE INDEX IF NOT EXISTS approvals_user_status ON approvals(user_id, status, id)",
+            "CREATE INDEX IF NOT EXISTS tool_jobs_user ON tool_jobs(user_id, id)",
+            "CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id, expires_at)",
+            "CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log(action, id)",
+        ):
+            c.execute(_ddl)
         # Phase 2.5: approvals are bound to exact arguments and are single use.
         _ensure_column(c, "approvals", "args_hash", "args_hash TEXT NOT NULL DEFAULT ''")
         _ensure_column(c, "approvals", "consumed_at", "consumed_at TEXT")

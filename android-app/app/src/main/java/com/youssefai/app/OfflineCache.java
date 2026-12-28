@@ -16,7 +16,14 @@ import org.json.JSONObject;
 final class OfflineCache {
     private static final String PREFS = "xai_offline_cache";
     private static final int MAX_MESSAGES_PER_CONVERSATION = 200;
+    private static final int MAX_CONVERSATIONS = 200;
     private static final int MAX_PENDING = 50;
+    private static final int MAX_PENDING_TEXT_CHARS = 8000;
+    private static final int MAX_MESSAGE_CHARS = 20000;
+    // Byte caps as well as row caps: 200 huge messages must not turn
+    // private preferences into an unbounded store.
+    private static final int MAX_CONVERSATIONS_BYTES = 512 * 1024;
+    private static final int MAX_MESSAGES_BYTES = 1024 * 1024;
 
     private OfflineCache() {}
 
@@ -29,7 +36,18 @@ final class OfflineCache {
     // ------------------------------------------------ conversation list
     static void saveConversations(Context c, JSONArray rows) {
         if (rows == null) return;
-        prefs(c).edit().putString("conversations", rows.toString()).apply();
+        JSONArray capped = new JSONArray();
+        for (int i = 0; i < rows.length()
+                && capped.length() < MAX_CONVERSATIONS; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            capped.put(row);
+            if (capped.toString().length() > MAX_CONVERSATIONS_BYTES) {
+                capped.remove(capped.length() - 1);
+                break;
+            }
+        }
+        prefs(c).edit().putString("conversations", capped.toString()).apply();
     }
 
     static JSONArray conversations(Context c) {
@@ -42,13 +60,16 @@ final class OfflineCache {
     // ------------------------------------------------------- messages
     static void saveMessages(Context c, long conversationId, JSONArray rows) {
         if (conversationId <= 0 || rows == null) return;
-        JSONArray capped = rows;
-        if (rows.length() > MAX_MESSAGES_PER_CONVERSATION) {
-            capped = new JSONArray();
-            for (int i = rows.length() - MAX_MESSAGES_PER_CONVERSATION;
-                    i < rows.length(); i++) {
-                capped.put(rows.optJSONObject(i));
-            }
+        JSONArray capped = new JSONArray();
+        int start = Math.max(0, rows.length() - MAX_MESSAGES_PER_CONVERSATION);
+        for (int i = start; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null) capped.put(row);
+        }
+        // Drop oldest first until the stored JSON fits the byte cap.
+        while (capped.length() > 1
+                && capped.toString().length() > MAX_MESSAGES_BYTES) {
+            capped.remove(0);
         }
         prefs(c).edit().putString("messages_" + conversationId,
                 capped.toString()).apply();
@@ -66,6 +87,9 @@ final class OfflineCache {
     static void appendMessage(Context c, long conversationId,
                               String role, String content) {
         if (conversationId <= 0 || content == null || content.isEmpty()) return;
+        if (content.length() > MAX_MESSAGE_CHARS) {
+            content = content.substring(0, MAX_MESSAGE_CHARS);
+        }
         JSONArray rows = messages(c, conversationId);
         if (rows == null) rows = new JSONArray();
         JSONObject last = rows.length() == 0 ? null
@@ -90,17 +114,57 @@ final class OfflineCache {
 
     /** Queue a text message; returns false when the queue is full. */
     static boolean queuePending(Context c, String text, long conversationId) {
+        if (text == null || text.trim().isEmpty()
+                || text.length() > MAX_PENDING_TEXT_CHARS) return false;
         JSONArray queue = pending(c);
         if (queue.length() >= MAX_PENDING) return false;
+        // Same text for the same conversation already queued: keep one.
+        for (int i = 0; i < queue.length(); i++) {
+            JSONObject item = queue.optJSONObject(i);
+            if (item != null && text.equals(item.optString("text"))
+                    && conversationId == item.optLong("conversation_id", 0)) {
+                return true;
+            }
+        }
         try {
             queue.put(new JSONObject()
                     .put("id", System.currentTimeMillis() + "-" + queue.length())
                     .put("text", text)
                     .put("conversation_id", conversationId)
+                    .put("attempts", 0)
+                    .put("next_retry_at", 0L)
                     .put("ts", System.currentTimeMillis()));
         } catch (Exception e) { return false; }
         prefs(c).edit().putString("pending", queue.toString()).apply();
         return true;
+    }
+
+    /**
+     * Record a failed flush of the head item with exponential backoff
+     * (15s doubling, capped at 5 minutes) so a dead connection is not
+     * hammered on every resume/connectivity blip.
+     */
+    static void markPendingFailed(Context c, String id) {
+        JSONArray queue = pending(c);
+        for (int i = 0; i < queue.length(); i++) {
+            JSONObject item = queue.optJSONObject(i);
+            if (item == null || !id.equals(item.optString("id"))) continue;
+            int attempts = item.optInt("attempts", 0) + 1;
+            long delay = Math.min(300000L,
+                    15000L << Math.min(attempts - 1, 5));
+            try {
+                item.put("attempts", attempts)
+                        .put("next_retry_at",
+                                System.currentTimeMillis() + delay);
+            } catch (Exception ignored) {}
+            break;
+        }
+        prefs(c).edit().putString("pending", queue.toString()).apply();
+    }
+
+    static boolean pendingDue(JSONObject item) {
+        return item == null
+                || item.optLong("next_retry_at", 0L) <= System.currentTimeMillis();
     }
 
     static void removePending(Context c, String id) {

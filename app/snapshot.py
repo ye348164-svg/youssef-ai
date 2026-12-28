@@ -50,6 +50,10 @@ def status() -> dict:
     return {
         "ephemeral_filesystem": os.getenv("EPHEMERAL_FS", "0").strip() in {"1", "true", "yes"},
         "snapshot_enabled": enabled(),
+        # Snapshot also needs explicit SUPABASE_ENABLED=1; say so here
+        # instead of failing silently in the upload loop.
+        "supabase_enabled": os.getenv("SUPABASE_ENABLED", "").strip().lower()
+        in {"1", "true", "yes", "on"},
         "snapshot_restored": _state["restored"],
         "snapshot_last_upload_at": _state["last_upload_at"],
         "snapshot_last_error": _state["last_error"],
