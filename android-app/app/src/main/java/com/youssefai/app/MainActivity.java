@@ -6,13 +6,18 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
@@ -24,32 +29,43 @@ import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.Animation;
 import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
 import android.view.animation.AnimationSet;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.ScaleAnimation;
 import android.view.animation.TranslateAnimation;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * X AI native Android app (no WebView, no external libraries).
@@ -61,15 +77,22 @@ import java.util.Locale;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI design tokens: near-black ink, quiet neutral surfaces, one
-    // lime accent (the dot in the X. mark) used sparingly.
-    private static final int BG = Color.rgb(10, 11, 13);
-    private static final int SURFACE = Color.rgb(20, 22, 26);
-    private static final int CARD = Color.rgb(27, 30, 36);
-    private static final int BORDER = Color.rgb(38, 43, 51);
+    // X AI design tokens: original near-black identity, layered neutral
+    // surfaces, one lime accent (the dot in the X. mark) for action/state.
+    private static final int BG = Color.rgb(7, 8, 10);
+    private static final int BG2 = Color.rgb(13, 16, 14);
+    private static final int SURFACE = Color.rgb(18, 20, 24);
+    private static final int CARD = Color.rgb(24, 27, 33);
+    private static final int CARD2 = Color.rgb(31, 35, 43);
+    private static final int BORDER = Color.rgb(42, 48, 58);
     private static final int GREEN = Color.rgb(163, 230, 53);
-    private static final int WHITE = Color.rgb(245, 246, 247);
-    private static final int MUTED = Color.rgb(154, 163, 175);
+    private static final int GREEN_DARK = Color.rgb(101, 163, 13);
+    private static final int GREEN_SOFT = Color.rgb(31, 42, 18);
+    private static final int WHITE = Color.rgb(247, 248, 249);
+    private static final int MUTED = Color.rgb(160, 169, 181);
+    private static final int FAINT = Color.rgb(112, 121, 134);
+    private static final int DANGER = Color.rgb(248, 113, 113);
+    private static final int AMBER = Color.rgb(251, 191, 36);
 
     private LinearLayout messages;
     private ScrollView chatScroll;
@@ -87,8 +110,35 @@ public class MainActivity extends Activity {
     // Live voice / voice-note state. Permission is requested only on tap.
     private static final int MIC_PERMISSION = 41;
     private SpeechRecognizer recognizer;
-    private TextToSpeech tts;
-    private boolean ttsReady;
+    // Live voice output is the X AI server voice (POST /api/voice/speak,
+    // Egyptian) played with MediaPlayer. The device/Google TTS is never
+    // used, not even as a fallback.
+    private MediaPlayer player;
+    private boolean speaking;
+    private int speechGeneration;
+    private final List<String> speechQueue = new ArrayList<>();
+    private final Map<Integer, File> prefetchedSpeech = new HashMap<>();
+    private boolean speechContinueLive;
+    private Runnable speechDone;
+    // «صوتي» voice-profile section (Settings).
+    private static final String VOICE_PREFS = "xai_voice_profile";
+    private static final String VOICE_PROMPT =
+            "أهلًا، أنا صاحب الصوت ده. بحب أتكلم على مهلي وبوضوح، "
+            + "وإكس ايه آي هيقرب نبرته من نبرتي عشان الكلام يبقى طبيعي "
+            + "وقريب مني. واحد، اتنين، تلاتة، أربعة، خمسة.";
+    private MediaRecorder profileRecorder;
+    private File profileRecordFile;
+    private boolean profileRecording;
+    private boolean profileHasVoice;
+    private boolean profileUseMine;
+    private boolean profileDeleteArmed;
+    private TextView profileStatus;
+    private Button profileRecordButton;
+    private Button profileSampleButton;
+    private Button profileDeleteButton;
+    private Switch profileUseSwitch;
+    private CheckBox profileConsent;
+    private TextView profileStatePill;
     private boolean voiceMode;
     private boolean liveConversation;
     private boolean muted;
@@ -146,77 +196,87 @@ public class MainActivity extends Activity {
     }
 
     private void speakWakeGreeting(String command) {
-        ensureTts(() -> {
-            Runnable next = () -> {
-                if (!voiceMode || !liveConversation) return;
-                if (command.isEmpty()) {
-                    setVoiceStatus("سامعك… اتكلم");
-                    ensureMicPermission("live");
-                } else {
-                    sendChatMessage(command, true);
-                }
-            };
-            if (!ttsReady || tts == null) {
-                setVoiceStatus("أهلًا عايز إيه؟ (صوت الرد مش متاح على الجهاز)");
-                next.run();
-                return;
+        // Greeting in the X AI server voice too; never the device voice.
+        Runnable next = () -> {
+            if (!voiceMode || !liveConversation) return;
+            if (command.isEmpty()) {
+                setVoiceStatus("سامعك… اتكلم");
+                ensureMicPermission("live");
+            } else {
+                sendChatMessage(command, true);
             }
-            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                @Override public void onStart(String utteranceId) {
-                    runOnUiThread(() -> setVoiceState("بيتكلم"));
-                }
-                @Override public void onDone(String utteranceId) {
-                    runOnUiThread(next);
-                }
-                @Override public void onError(String utteranceId) {
-                    runOnUiThread(next);
-                }
-            });
-            tts.speak("أهلًا عايز إيه؟", TextToSpeech.QUEUE_FLUSH,
-                    new Bundle(), "youssef-wake-greeting");
-        });
+        };
+        speak("أهلًا عايز إيه؟", false, next);
     }
 
     // ------------------------------------------------------------- welcome
     private void showWelcome() {
         LinearLayout root = column();
+        root.setBackground(screenBg());
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(28), dp(48), dp(28), dp(28));
+        root.setPadding(dp(22), dp(40), dp(22), dp(28));
 
+        // Hero: glowing X mark, wordmark, one clear promise.
+        FrameLayout heroIcon = new FrameLayout(this);
+        View glow = new View(this);
+        glow.setBackground(gradient(new int[]{GREEN_SOFT, BG},
+                GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
+        heroIcon.addView(glow, new FrameLayout.LayoutParams(dp(128), dp(128)));
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
-        root.addView(icon, new LinearLayout.LayoutParams(dp(96), dp(96)));
-        TextView wordmark = text("X AI", 36, WHITE, true);
+        FrameLayout.LayoutParams iconParams =
+                new FrameLayout.LayoutParams(dp(96), dp(96));
+        iconParams.gravity = Gravity.CENTER;
+        heroIcon.addView(icon, iconParams);
+        root.addView(heroIcon, new LinearLayout.LayoutParams(dp(128), dp(128)));
+        pulseView(heroIcon, 1.04f, 1800);
+
+        TextView wordmark = text("X AI", 40, WHITE, true);
         wordmark.setGravity(Gravity.CENTER);
-        wordmark.setPadding(0, dp(10), 0, 0);
+        wordmark.setPadding(0, dp(8), 0, 0);
+        wordmark.setLetterSpacing(0.04f);
         root.addView(wordmark, match());
-        TextView ownerMark = text("YE · علامة صاحب المشروع", 12, MUTED, false);
-        ownerMark.setGravity(Gravity.CENTER);
-        ownerMark.setPadding(0, 0, 0, dp(6));
-        root.addView(ownerMark, match());
+        TextView ownerMark = pill("YE · علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        LinearLayout ownerRow = row(Gravity.CENTER);
+        ownerRow.addView(ownerMark);
+        root.addView(ownerRow, match());
         TextView welcomeLine = text(
-                "أهلًا بيك! قولي اسمك وسنك وندخل على الشات على طول.",
+                "مساعدك الشخصي بالعربي المصري. اسأل، اتكلم لايف، "
+                + "واعمل ألعاب وفيديوهات من مكان واحد.",
                 16, MUTED, false);
         welcomeLine.setGravity(Gravity.CENTER);
         root.addView(welcomeLine, match());
 
+        LinearLayout features = row(Gravity.CENTER);
+        features.addView(pill("💬 شات ذكي", WHITE, CARD));
+        features.addView(spacer(dp(8)));
+        features.addView(pill("🎙 لايف مصري", WHITE, CARD));
+        features.addView(spacer(dp(8)));
+        features.addView(pill("🎮 إنشاء", WHITE, CARD));
+        root.addView(features, match());
+
+        // Quick start card: name + age, straight into chat.
+        LinearLayout quick = card();
+        quick.addView(sectionHeader("⚡", "ابدأ على طول",
+                "اسمك وسنك بس، وندخل على الشات فورًا."));
         EditText name = input("اسمك إيه؟", InputType.TYPE_CLASS_TEXT);
         EditText age = input("سنك كام؟", InputType.TYPE_CLASS_NUMBER);
-        root.addView(name, match());
-        root.addView(age, match());
-
-        Button start = primaryButton("ابدأ");
-        root.addView(start, match());
-        TextView error = text("", 14, Color.rgb(248, 113, 113), false);
-        root.addView(error);
+        quick.addView(name, match());
+        quick.addView(age, match());
+        Button start = primaryButton("ابدأ الشات ←");
+        quick.addView(start, match());
+        TextView error = text("", 14, DANGER, false);
+        error.setGravity(Gravity.CENTER);
+        quick.addView(error, match());
+        root.addView(quick, match());
 
         start.setOnClickListener(v -> {
             String n = name.getText().toString().trim();
             int a;
             try { a = Integer.parseInt(age.getText().toString().trim()); }
             catch (Exception e) { a = 0; }
-            if (n.length() < 2) { error.setText("اكتب اسمك الأول"); return; }
-            if (a < 5 || a > 120) { error.setText("اكتب سن صحيح"); return; }
+            if (n.length() < 2) { error.setText("اكتب اسمك الأول"); shake(name); return; }
+            if (a < 5 || a > 120) { error.setText("اكتب سن صحيح"); shake(age); return; }
             final int ageValue = a;
             start.setEnabled(false);
             start.setText("لحظة… بنجهز حسابك");
@@ -231,7 +291,7 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     runOnUiThread(() -> {
                         start.setEnabled(true);
-                        start.setText("ابدأ");
+                        start.setText("ابدأ الشات ←");
                         error.setText("معرفناش نوصلك بالسيرفر: " + e.getMessage()
                                 + "\nاتأكد من النت وحاول تاني.");
                     });
@@ -239,29 +299,46 @@ public class MainActivity extends Activity {
             }).start();
         });
 
-        root.addView(text("— أو ادخل بحسابك —", 16, MUTED, true));
-        root.addView(text("لو انت صاحب المشروع، سجل بنفس إيميل المالك "
-                + "وهتظهر لك لوحة المالك تشوف منها كل المستخدمين "
-                + "ومحادثاتهم. غير المالك مش بيشوفها.", 14, MUTED, false));
-        addAccountForms(root, error);
-        root.addView(text("تنبيه خصوصية: إدارة خدمة X AI (صاحب "
-                + "المشروع) قد تطلع على حسابك ومحادثاتك لأغراض التشغيل "
-                + "والأمان والدعم، وكل اطلاع من الإدارة بيتسجل.",
-                13, MUTED, false));
+        // Account card: عندي حساب / حساب جديد.
+        LinearLayout account = card();
+        account.addView(sectionHeader("👤", "عندك حساب؟",
+                "سجل بإيميلك عشان حسابك ومحادثاتك يفضلوا ثابتين. "
+                + "لو إيميلك هو إيميل المالك هتظهر لك لوحة المالك."));
+        addAccountForms(account, error);
+        root.addView(account, match());
+
+        LinearLayout privacy = card();
+        privacy.addView(sectionHeader("🔒", "خصوصيتك",
+                "إدارة خدمة X AI (صاحب المشروع) قد تطلع على حسابك "
+                + "ومحادثاتك لأغراض التشغيل والأمان والدعم، "
+                + "وكل اطلاع من الإدارة بيتسجل."));
+        root.addView(privacy, match());
+        TextView foot = text("X AI · YE", 12, FAINT, true);
+        foot.setGravity(Gravity.CENTER);
+        root.addView(foot, match());
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
+        stagger(root);
     }
 
     /** Two clear choices: «عندي حساب» (email+password) or «حساب جديد»
      *  (email+password+name+age). Used on welcome and in Settings. */
     private void addAccountForms(LinearLayout root, TextView error) {
-        Button haveAccount = secondaryButton("عندي حساب");
-        Button newAccount = secondaryButton("حساب جديد");
-        root.addView(haveAccount, match());
-        root.addView(newAccount, match());
+        LinearLayout segment = row(Gravity.CENTER);
+        segment.setPadding(dp(5), dp(5), dp(5), dp(5));
+        segment.setBackground(gradient(new int[]{SURFACE, SURFACE},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1), BORDER));
+        Button haveAccount = segmentButton("عندي حساب");
+        Button newAccount = segmentButton("حساب جديد");
+        segment.addView(haveAccount, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        segment.addView(newAccount, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(segment, match());
 
         LinearLayout loginForm = column();
         EditText loginEmail = input("الإيميل", InputType.TYPE_CLASS_TEXT
@@ -291,14 +368,22 @@ public class MainActivity extends Activity {
         registerForm.setVisibility(View.GONE);
         root.addView(registerForm, match());
 
-        haveAccount.setOnClickListener(v -> {
+        Runnable selectLogin = () -> {
+            styleSegment(haveAccount, true);
+            styleSegment(newAccount, false);
             loginForm.setVisibility(View.VISIBLE);
             registerForm.setVisibility(View.GONE);
-        });
-        newAccount.setOnClickListener(v -> {
+            animateIn(loginForm, 0);
+        };
+        Runnable selectRegister = () -> {
+            styleSegment(haveAccount, false);
+            styleSegment(newAccount, true);
             registerForm.setVisibility(View.VISIBLE);
             loginForm.setVisibility(View.GONE);
-        });
+            animateIn(registerForm, 0);
+        };
+        haveAccount.setOnClickListener(v -> selectLogin.run());
+        newAccount.setOnClickListener(v -> selectRegister.run());
         login.setOnClickListener(v -> emailAuth("/api/users/login",
                 loginEmail, loginPassword, null, null, error, login));
         register.setOnClickListener(v -> emailAuth("/api/users/register",
@@ -376,26 +461,33 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- chat
     private void showChat() {
+        voiceMode = false;
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackground(screenBg());
 
-        // Clean horizontal header: X mark + one-line title on one side,
-        // quiet round icon buttons on the other. The title never wraps
-        // letter-by-letter because the buttons are fixed-size icons.
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14), dp(10), dp(14), dp(10));
+        // Header: X mark with presence dot, title + live status,
+        // quiet round touch targets for conversations / new / settings.
+        LinearLayout header = row(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(14), dp(12), dp(14), dp(10));
+        FrameLayout avatar = new FrameLayout(this);
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
-        header.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        avatar.addView(icon, new FrameLayout.LayoutParams(dp(42), dp(42)));
+        View presence = new View(this);
+        presence.setBackground(gradient(new int[]{GREEN, GREEN},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(2), BG));
+        FrameLayout.LayoutParams dotParams =
+                new FrameLayout.LayoutParams(dp(13), dp(13));
+        dotParams.gravity = Gravity.BOTTOM | Gravity.END;
+        avatar.addView(presence, dotParams);
+        header.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout titleBox = column();
         titleBox.setPadding(dp(10), 0, dp(10), 0);
-        TextView title = text("X AI", 19, WHITE, true);
+        TextView title = text("X AI", 20, WHITE, true);
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("مساعدك الشخصي · YE", 12, MUTED, false);
+        TextView subtitle = text("متصل · محادثتك بتتحفظ تلقائيًا", 12, MUTED, false);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -404,98 +496,83 @@ public class MainActivity extends Activity {
         Button conversations = iconButton("☰", "المحادثات السابقة");
         conversations.setOnClickListener(v -> showConversations());
         header.addView(conversations,
-                new LinearLayout.LayoutParams(dp(44), dp(44)));
+                new LinearLayout.LayoutParams(dp(46), dp(46)));
         Button newChat = iconButton("＋", "محادثة جديدة");
         newChat.setOnClickListener(v -> {
             Store.setConversationId(this, 0);
             showChat();
         });
         LinearLayout.LayoutParams newParams =
-                new LinearLayout.LayoutParams(dp(44), dp(44));
-        newParams.setMargins(dp(6), 0, dp(6), 0);
+                new LinearLayout.LayoutParams(dp(46), dp(46));
+        newParams.setMargins(dp(7), 0, dp(7), 0);
         header.addView(newChat, newParams);
         Button settings = iconButton("⚙", "الإعدادات");
         settings.setOnClickListener(v -> showSettings());
-        header.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        header.addView(settings, new LinearLayout.LayoutParams(dp(46), dp(46)));
         root.addView(header);
-        View divider = new View(this);
-        divider.setBackgroundColor(BORDER);
-        root.addView(divider, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        root.addView(divider());
 
         chatScroll = new ScrollView(this);
+        chatScroll.setFillViewport(true);
         messages = column();
-        messages.setPadding(dp(14), dp(8), dp(14), dp(8));
+        messages.setPadding(dp(14), dp(10), dp(14), dp(10));
         chatScroll.addView(messages);
         root.addView(chatScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
-        typing = text("المحادثة بتتحفظ تلقائيًا، مفيش زر حفظ.", 13, MUTED, false);
-        typing.setPadding(dp(18), 0, dp(18), dp(4));
-        root.addView(typing);
+        typing = pill("", MUTED, SURFACE);
+        typing.setVisibility(View.GONE);
+        LinearLayout typingRow = row(Gravity.START);
+        typingRow.setPadding(dp(16), dp(2), dp(16), dp(2));
+        typingRow.addView(typing);
+        root.addView(typingRow);
 
-        attachmentPreview = new LinearLayout(this);
-        attachmentPreview.setOrientation(LinearLayout.HORIZONTAL);
-        attachmentPreview.setGravity(Gravity.CENTER_VERTICAL);
-        attachmentPreview.setPadding(dp(14), dp(6), dp(14), dp(6));
+        attachmentPreview = row(Gravity.CENTER_VERTICAL);
         attachmentPreview.setVisibility(View.GONE);
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        previewParams.setMargins(dp(12), dp(6), dp(12), 0);
+        attachmentPreview.setLayoutParams(previewParams);
         root.addView(attachmentPreview);
         refreshAttachmentPreview();
 
-        // Simple bar: attachments + microphone + writing box + round send arrow.
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(6), dp(5), dp(6), dp(5));
-        GradientDrawable composerBg = new GradientDrawable();
-        composerBg.setColor(SURFACE);
-        composerBg.setCornerRadius(dp(28));
-        composerBg.setStroke(dp(1), BORDER);
-        bar.setBackground(composerBg);
-        bar.setElevation(dp(6));
+        // Composer: + attachments, mic for live/record, writing box,
+        // lime send arrow. Same behaviour as before, clearer targets.
+        LinearLayout bar = row(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
+        bar.setBackground(gradient(new int[]{CARD, SURFACE},
+                GradientDrawable.Orientation.TOP_BOTTOM, dp(30), dp(1), BORDER));
+        bar.setElevation(dp(10));
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        barParams.setMargins(dp(12), dp(6), dp(12), dp(14));
+        barParams.setMargins(dp(12), dp(8), dp(12), dp(14));
         bar.setLayoutParams(barParams);
-        Button attach = new Button(this);
-        attach.setText("+");
-        attach.setTextColor(WHITE);
-        attach.setTextSize(26);
-        attach.setTypeface(Typeface.DEFAULT_BOLD);
-        attach.setBackgroundColor(Color.TRANSPARENT);
+        Button attach = roundButton("+", WHITE, CARD2, 26);
         attach.setContentDescription("ارفع صورة أو ملف أو فيديو");
         attach.setOnClickListener(v -> pickAttachment());
-        bar.addView(attach, new LinearLayout.LayoutParams(dp(46), dp(50)));
-        Button mic = new Button(this);
-        mic.setText("🎙");
-        mic.setTextColor(WHITE);
-        mic.setBackgroundColor(Color.TRANSPARENT);
-        mic.setContentDescription("محادثة صوتية وتسجيل ريكورد");
-        mic.setTextSize(20);
+        bar.addView(attach, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        Button mic = roundButton("🎙", GREEN, GREEN_SOFT, 19);
+        mic.setContentDescription("محادثة صوتية لايف وتسجيل ريكورد");
         mic.setOnClickListener(v -> showVoice());
-        bar.addView(mic, new LinearLayout.LayoutParams(dp(46), dp(50)));
+        LinearLayout.LayoutParams micParams =
+                new LinearLayout.LayoutParams(dp(48), dp(48));
+        micParams.setMargins(dp(6), 0, dp(6), 0);
+        bar.addView(mic, micParams);
         chatInput = input("اسأل X AI…", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         chatInput.setSingleLine(false);
         chatInput.setMaxLines(4);
         chatInput.setBackgroundColor(Color.TRANSPARENT);
-        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-        inputParams.setMargins(dp(6), 0, dp(6), 0);
-        bar.addView(chatInput, inputParams);
-        Button send = new Button(this);
-        send.setText("↑");
-        send.setTextColor(BG);
-        send.setTextSize(24);
-        send.setTypeface(Typeface.DEFAULT_BOLD);
+        chatInput.setPadding(dp(6), dp(10), dp(6), dp(10));
+        bar.addView(chatInput, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button send = roundButton("↑", BG, GREEN, 24);
         send.setContentDescription("ابعت");
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(WHITE);
-        send.setBackground(circle);
+        send.setElevation(dp(6));
         send.setOnClickListener(v -> sendMessage());
-        bar.addView(send, new LinearLayout.LayoutParams(dp(50), dp(50)));
+        bar.addView(send, new LinearLayout.LayoutParams(dp(52), dp(52)));
         root.addView(bar);
 
         setContentView(root);
@@ -514,10 +591,12 @@ public class MainActivity extends Activity {
     private void showConversations() {
         voiceMode = false;
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(20), dp(28), dp(20), dp(20));
-        root.addView(text("المحادثات السابقة", 26, WHITE, true));
-        root.addView(text("كل محادثة بتتحفظ تلقائيًا على السيرفر. دوس على أي محادثة عشان تفتحها وتكمل من مكان ما وقفت.", 15, MUTED, false));
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("المحادثات السابقة",
+                "كل محادثة بتتحفظ تلقائيًا على السيرفر. دوس على أي واحدة "
+                + "عشان تكمل من مكان ما وقفت.", "رجوع للشات",
+                v -> showChat()));
         Button fresh = primaryButton("＋ محادثة جديدة");
         fresh.setOnClickListener(v -> {
             Store.setConversationId(this, 0);
@@ -526,13 +605,11 @@ public class MainActivity extends Activity {
         root.addView(fresh, match());
         LinearLayout list = column();
         root.addView(list, match());
-        TextView loading = text("بجيب محادثاتك…", 16, MUTED, false);
-        list.addView(loading);
-        Button back = secondaryButton("ارجع للشات");
-        back.setOnClickListener(v -> showChat());
-        root.addView(back, match());
+        list.addView(stateCard("⏳", "بجيب محادثاتك…",
+                "لحظة واحدة وبنرتبهم من الأحدث."));
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
@@ -543,7 +620,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     list.removeAllViews();
                     if (rows.length() == 0) {
-                        list.addView(text("لسه مفيش محادثات محفوظة. ابدأ محادثة جديدة وهتتحفظ لوحدها.", 16, MUTED, false));
+                        list.addView(stateCard("💬", "لسه مفيش محادثات محفوظة",
+                                "ابدأ محادثة جديدة وهتتحفظ لوحدها من غير زر حفظ."));
                         return;
                     }
                     for (int i = 0; i < rows.length(); i++) {
@@ -553,33 +631,35 @@ public class MainActivity extends Activity {
                         String title = row.optString("title", "محادثة");
                         if (title.trim().isEmpty()) title = "محادثة";
                         String when = row.optString("last_at", "");
-                        Button item = secondaryButton(title + (when.isEmpty() ? "" : "\n" + when));
-                        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                        LinearLayout item = listCard("💬", title,
+                                when.isEmpty() ? "محادثة محفوظة" : when);
                         item.setOnClickListener(v -> {
                             Store.setConversationId(this, id);
                             showChat();
                         });
                         list.addView(item, match());
+                        animateIn(item, i * 45L);
                     }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     list.removeAllViews();
-                    list.addView(text("معرفناش نجيب المحادثات: " + e.getMessage(), 16, MUTED, false));
+                    list.addView(stateCard("⚠️", "معرفناش نجيب المحادثات",
+                            e.getMessage() + "\nاتأكد من النت وارجع حاول تاني."));
                 });
             }
         }).start();
     }
 
     private void loadConversationMessages(long conversationId) {
-        typing.setText("بفتح محادثتك المحفوظة…");
+        setTyping("بفتح محادثتك المحفوظة…");
         new Thread(() -> {
             try {
                 JSONArray rows = Api.getArray(SERVER,
                         "/api/conversations/" + conversationId,
                         "Bearer " + Store.session(this));
                 runOnUiThread(() -> {
-                    typing.setText("المحادثة بتتحفظ تلقائيًا، مفيش زر حفظ.");
+                    setTyping("المحادثة بتتحفظ تلقائيًا، مفيش زر حفظ.");
                     if (rows.length() == 0) {
                         addBubble("أهلًا " + Store.name(this) + "! كمّل من هنا.", false);
                         return;
@@ -595,7 +675,7 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    typing.setText("");
+                    setTyping("");
                     addBubble("معرفناش نفتح المحادثة المحفوظة: " + e.getMessage(), false);
                 });
             }
@@ -616,7 +696,7 @@ public class MainActivity extends Activity {
         clearAttachment();
         sending = true;
         addBubble("📎 " + name + (message.isEmpty() ? "" : "\n" + message), true);
-        typing.setText("برفع المرفق…");
+        setTyping("برفع المرفق…");
         new Thread(() -> {
             File copy = null;
             try {
@@ -632,14 +712,14 @@ public class MainActivity extends Activity {
                         + " | الحجم: " + uploaded.optLong("size", 0) + " بايت]"
                         + (note.isEmpty() ? "" : "\n" + note);
                 runOnUiThread(() -> {
-                    typing.setText("");
+                    setTyping("");
                     sending = false;
                     if (!note.isEmpty()) addBubble(note, false);
                     sendChatMessage(prompt, false, false);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    typing.setText("");
+                    setTyping("");
                     sending = false;
                     addBubble("معرفناش نرفع المرفق: " + e.getMessage(), false);
                 });
@@ -697,6 +777,10 @@ public class MainActivity extends Activity {
             return;
         }
         attachmentPreview.setVisibility(View.VISIBLE);
+        attachmentPreview.setPadding(dp(10), dp(10), dp(10), dp(10));
+        attachmentPreview.setBackground(gradient(new int[]{CARD, SURFACE},
+                GradientDrawable.Orientation.TOP_BOTTOM, dp(20), dp(1), BORDER));
+        attachmentPreview.setElevation(dp(6));
         if (attachmentType.startsWith("image/")) {
             ImageView thumb = new ImageView(this);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -707,21 +791,30 @@ public class MainActivity extends Activity {
                 if (bitmap != null) thumb.setImageBitmap(bitmap);
             } catch (Exception ignored) {}
             attachmentPreview.addView(thumb,
-                    new LinearLayout.LayoutParams(dp(54), dp(54)));
+                    new LinearLayout.LayoutParams(dp(56), dp(56)));
+            attachmentPreview.addView(spacer(dp(10)));
         }
         String icon = attachmentType.startsWith("video/") ? "🎬 "
                 : attachmentType.startsWith("image/") ? "🖼 " : "📎 ";
         String size = attachmentSize > 0
                 ? " • " + String.format(Locale.US, "%.1f MB",
                         attachmentSize / 1024.0 / 1024.0) : "";
-        TextView label = text(icon + attachmentName + size, 15, WHITE, false);
-        attachmentPreview.addView(label, new LinearLayout.LayoutParams(0,
+        LinearLayout labels = column();
+        TextView label = text(icon + attachmentName, 15, WHITE, true);
+        label.setSingleLine(true);
+        label.setPadding(0, 0, 0, 0);
+        labels.addView(label);
+        TextView sub = text("جاهز للإرسال" + size, 12, GREEN, false);
+        sub.setPadding(0, 0, 0, 0);
+        labels.addView(sub);
+        attachmentPreview.addView(labels, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button remove = secondaryButton("✕");
+        Button remove = roundButton("✕", WHITE, CARD2, 16);
         remove.setContentDescription("شيل المرفق");
         remove.setOnClickListener(v -> clearAttachment());
         attachmentPreview.addView(remove,
-                new LinearLayout.LayoutParams(dp(48), dp(48)));
+                new LinearLayout.LayoutParams(dp(46), dp(46)));
+        animateIn(attachmentPreview, 0);
     }
 
     private void clearAttachment() {
@@ -786,11 +879,11 @@ public class MainActivity extends Activity {
             return;
         }
         if (voiceMode) setVoiceStatus("X AI بيفكر…");
-        else typing.setText("X AI بيكتب…");
+        else setTyping("X AI بيكتب…");
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (!sending) return;
             if (voiceMode) setVoiceStatus("استنى شوية، لسه بيفكر…");
-            else if (typing != null) typing.setText("استنى شوية، لسه بيكتب…");
+            else if (typing != null) setTyping("استنى شوية، لسه بيكتب…");
         }, 6000);
         new Thread(() -> {
             try {
@@ -808,7 +901,7 @@ public class MainActivity extends Activity {
                         setVoiceStatus(shown);
                         if (speakReply) speak(shown, liveConversation);
                     } else {
-                        typing.setText("");
+                        setTyping("");
                         addBubble(shown, false);
                         if (!notice.isEmpty()) addBubble(notice, false);
                     }
@@ -821,7 +914,7 @@ public class MainActivity extends Activity {
                         setVoiceStatus(e.getMessage());
                         if (speakReply) speak(e.getMessage(), false);
                     } else {
-                        typing.setText("");
+                        setTyping("");
                         addBubble(e.getMessage(), false);
                     }
                     sending = false;
@@ -841,66 +934,90 @@ public class MainActivity extends Activity {
     }
 
     private void addBubble(String value, boolean mine) {
-        // Assistant replies are plain text with a small X AI label (the
-        // quiet pattern of strong chat apps); the person's own message
-        // sits in one soft surface pill. No coloured slabs.
+        // Own message: lime gradient pill, black text (the X AI accent).
+        // Assistant: quiet layered card with the X AI label and lime dot.
+        // Long-press any bubble to copy it.
         LinearLayout wrap = column();
         if (!mine) {
-            TextView who = text("X AI", 11, MUTED, true);
-            who.setPadding(dp(2), dp(8), dp(2), 0);
+            LinearLayout who = row(Gravity.CENTER_VERTICAL);
+            TextView dot = text("●", 9, GREEN, true);
+            dot.setPadding(0, 0, dp(5), 0);
+            who.addView(dot);
+            TextView name = text("X AI", 11, MUTED, true);
+            name.setPadding(0, dp(6), 0, dp(2));
+            name.setLetterSpacing(0.08f);
+            who.addView(name);
             wrap.addView(who);
         }
-        TextView bubble = text(value, 16, WHITE, false);
-        bubble.setLineSpacing(dp(3), 1.12f);
+        TextView bubble = text(value, 16, mine ? BG : WHITE, mine);
+        bubble.setLineSpacing(dp(3), 1.14f);
         bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.86f));
-        if (mine) {
-            bubble.setPadding(dp(16), dp(11), dp(16), dp(11));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(CARD);
-            bg.setCornerRadius(dp(22));
-            bg.setStroke(dp(1), BORDER);
-            bubble.setBackground(bg);
-        } else {
-            bubble.setPadding(dp(2), dp(2), dp(2), dp(6));
-        }
+        bubble.setPadding(dp(16), dp(12), dp(16), dp(12));
+        GradientDrawable bg = mine
+                ? gradient(new int[]{GREEN, Color.rgb(190, 242, 100)},
+                        GradientDrawable.Orientation.TL_BR, dp(22), 0, 0)
+                : gradient(new int[]{CARD, SURFACE},
+                        GradientDrawable.Orientation.TOP_BOTTOM, dp(20), dp(1), BORDER);
+        bubble.setBackground(bg);
+        bubble.setElevation(dp(3));
+        bubble.setOnLongClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("X AI", value));
+                toast("اتنسخت الرسالة");
+            }
+            return true;
+        });
         wrap.addView(bubble);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         params.gravity = mine ? Gravity.START : Gravity.END;
-        params.setMargins(dp(4), dp(4), dp(4), dp(4));
+        params.setMargins(dp(4), dp(5), dp(4), dp(5));
         messages.addView(wrap, params);
-        AnimationSet enter = new AnimationSet(true);
-        enter.addAnimation(new AlphaAnimation(0f, 1f));
-        enter.addAnimation(new TranslateAnimation(0, 0, dp(10), 0));
-        enter.setDuration(240);
-        wrap.startAnimation(enter);
+        animateIn(wrap, 0);
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
     }
 
     /** Quick starters under the greeting; tapping one sends it. */
     private void addSuggestionChips() {
-        String[] starters = {
-                "اشرح لي حاجة صعبة ببساطة",
-                "اعمل لي لعبة صغيرة",
-                "اكتب لي قصة قصيرة",
-                "ساعدني أذاكر",
+        String[][] starters = {
+                {"💡", "اشرح لي حاجة صعبة ببساطة"},
+                {"🎮", "اعمل لي لعبة صغيرة"},
+                {"📖", "اكتب لي قصة قصيرة"},
+                {"📚", "ساعدني أذاكر"},
         };
         LinearLayout chips = column();
-        for (String starter : starters) {
-            Button chip = secondaryButton(starter);
-            chip.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            chip.setOnClickListener(v -> {
-                messages.removeView(chips);
-                sendChatMessage(starter, false);
-            });
-            chips.addView(chip, match());
+        for (int i = 0; i < starters.length; i += 2) {
+            LinearLayout pair = row(Gravity.CENTER);
+            for (int k = i; k < Math.min(i + 2, starters.length); k++) {
+                String starter = starters[k][1];
+                Button chip = secondaryButton(starters[k][0] + "  " + starter);
+                chip.setTextSize(14);
+                chip.setGravity(Gravity.CENTER);
+                chip.setOnClickListener(v -> {
+                    messages.removeView(chips);
+                    sendChatMessage(starter, false);
+                });
+                LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+                chipParams.setMargins(dp(4), dp(4), dp(4), dp(4));
+                pair.addView(chip, chipParams);
+            }
+            chips.addView(pair, match());
         }
+        Button live = primaryButton("🎙 كلمني لايف بصوت مصري");
+        live.setOnClickListener(v -> showVoice());
+        LinearLayout.LayoutParams liveParams = match();
+        liveParams.setMargins(dp(4), dp(6), dp(4), dp(6));
+        chips.addView(live, liveParams);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(dp(4), dp(6), dp(4), dp(6));
+        params.setMargins(dp(2), dp(6), dp(2), dp(6));
         messages.addView(chips, params);
+        stagger(chips);
     }
 
     // --------------------------------------------------------------- voice
@@ -910,39 +1027,78 @@ public class MainActivity extends Activity {
         WakeWordService.pause(this);
         voiceMode = true;
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
+        root.setBackground(screenBg());
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(24), dp(30), dp(24), dp(24));
+        root.setPadding(dp(22), dp(24), dp(22), dp(22));
 
-        root.addView(text("X AI لايف", 26, WHITE, true));
+        LinearLayout head = row(Gravity.CENTER_VERTICAL);
+        LinearLayout headText = column();
+        TextView headTitle = text("X AI لايف", 26, WHITE, true);
+        headTitle.setPadding(0, 0, 0, 0);
+        headText.addView(headTitle);
+        TextView headSub = text("صوت مصري من سيرفر X AI · من غير صوت جوجل",
+                12, MUTED, false);
+        headSub.setPadding(0, 0, 0, 0);
+        headText.addView(headSub);
+        head.addView(headText, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button endTop = iconButton("✕", "إنهاء اللايف");
+        endTop.setOnClickListener(v -> endVoice());
+        head.addView(endTop, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        root.addView(head, match());
 
-        // One simple pulsing circle, like a live voice call.
-        voiceCircle = text("X.", 52, WHITE, true);
+        // Layered orb: soft halo, ring, gradient core. Tap it while
+        // X AI is talking to interrupt and speak immediately.
+        FrameLayout orbWrap = new FrameLayout(this);
+        View halo = new View(this);
+        halo.setBackground(gradient(new int[]{GREEN_SOFT, BG},
+                GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
+        orbWrap.addView(halo, new FrameLayout.LayoutParams(dp(238), dp(238)));
+        View ring = new View(this);
+        ring.setBackground(gradient(new int[]{CARD, SURFACE},
+                GradientDrawable.Orientation.TL_BR, dp(999), dp(1), BORDER));
+        FrameLayout.LayoutParams ringParams =
+                new FrameLayout.LayoutParams(dp(206), dp(206));
+        ringParams.gravity = Gravity.CENTER;
+        orbWrap.addView(ring, ringParams);
+        voiceCircle = text("X.", 56, WHITE, true);
         voiceCircle.setGravity(Gravity.CENTER);
-        GradientDrawable circleBg = new GradientDrawable();
-        circleBg.setShape(GradientDrawable.OVAL);
-        circleBg.setColor(SURFACE);
-        circleBg.setStroke(dp(2), GREEN);
-        voiceCircle.setBackground(circleBg);
-        LinearLayout.LayoutParams circleParams =
-                new LinearLayout.LayoutParams(dp(190), dp(190));
-        circleParams.setMargins(0, dp(28), 0, dp(18));
-        root.addView(voiceCircle, circleParams);
-        pulseVoiceCircle(1400);
+        voiceCircle.setContentDescription("دوس عشان تقاطع وتتكلم");
+        voiceCircle.setBackground(orbBg(GREEN));
+        voiceCircle.setElevation(dp(14));
+        FrameLayout.LayoutParams orbParams =
+                new FrameLayout.LayoutParams(dp(178), dp(178));
+        orbParams.gravity = Gravity.CENTER;
+        orbWrap.addView(voiceCircle, orbParams);
+        LinearLayout.LayoutParams wrapParams =
+                new LinearLayout.LayoutParams(dp(238), dp(238));
+        wrapParams.setMargins(0, dp(22), 0, dp(10));
+        root.addView(orbWrap, wrapParams);
+        pulseVoiceCircle(1500);
+        voiceCircle.setOnClickListener(v -> interruptAndListen());
 
-        voiceState = text("جاهز", 24, WHITE, true);
-        voiceState.setGravity(Gravity.CENTER);
-        root.addView(voiceState, match());
-        voiceStatus = text("اتكلم على طول، أنا سامعك.", 17, MUTED, false);
+        LinearLayout stateRow = row(Gravity.CENTER);
+        voiceState = pill("جاهز", GREEN, GREEN_SOFT);
+        voiceState.setTextSize(15);
+        stateRow.addView(voiceState);
+        root.addView(stateRow, match());
+
+        LinearLayout transcriptCard = card();
+        voiceStatus = text("اتكلم على طول، أنا سامعك. "
+                + "ولو بتكلم وعايز تقاطعني دوس على الدايرة.",
+                16, WHITE, false);
         voiceStatus.setGravity(Gravity.CENTER);
-        root.addView(voiceStatus, match());
-        voiceTranscript = text("", 18, WHITE, false);
+        transcriptCard.addView(voiceStatus, match());
+        voiceTranscript = text("", 15, GREEN, true);
         voiceTranscript.setGravity(Gravity.CENTER);
-        root.addView(voiceTranscript, match());
+        transcriptCard.addView(voiceTranscript, match());
+        root.addView(transcriptCard, match());
 
         voiceTalkButton = primaryButton("🎙 اتكلم لايف");
+        voiceTalkButton.setTextSize(18);
         voiceTalkButton.setOnClickListener(v -> {
-            if (listening) stopListening();
+            if (speaking) interruptAndListen();
+            else if (listening) stopListening();
             else {
                 liveConversation = true;
                 ensureMicPermission("live");
@@ -950,34 +1106,37 @@ public class MainActivity extends Activity {
         });
         root.addView(voiceTalkButton, match());
 
-        voiceMuteButton = secondaryButton(muted ? "🔊 شغل صوت الرد" : "🔇 اكتم صوت الرد");
+        LinearLayout controls = row(Gravity.CENTER);
+        voiceMuteButton = secondaryButton(muted ? "🔊 صوت الرد" : "🔇 اكتم الرد");
         voiceMuteButton.setOnClickListener(v -> {
             muted = !muted;
-            if (muted && tts != null) tts.stop();
-            voiceMuteButton.setText(muted ? "🔊 شغل صوت الرد" : "🔇 اكتم صوت الرد");
+            if (muted) stopSpeech();
+            voiceMuteButton.setText(muted ? "🔊 صوت الرد" : "🔇 اكتم الرد");
             setVoiceStatus(muted ? "صوت الرد مكتوم، الرد هيظهر مكتوب."
-                    : "صوت الرد شغال.");
+                    : "صوت الرد شغال بصوت X AI المصري.");
         });
-        root.addView(voiceMuteButton, match());
-
+        controls.addView(voiceMuteButton, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        controls.addView(spacer(dp(10)));
         voiceRecordButton = secondaryButton("⏺ سجل ريكورد");
         voiceRecordButton.setOnClickListener(v -> {
             if (recording) stopRecordingAndSend();
             else ensureMicPermission("record");
         });
-        root.addView(voiceRecordButton, match());
+        controls.addView(voiceRecordButton, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(controls, match());
 
-        Button end = secondaryButton("إنهاء");
-        end.setOnClickListener(v -> {
-            stopVoice();
-            voiceMode = false;
-            WakeWordService.resume(this);
-            showChat();
-        });
+        Button end = secondaryButton("إنهاء والرجوع للشات");
+        end.setOnClickListener(v -> endVoice());
         root.addView(end, match());
 
-        setContentView(root);
-        animateScreen(root);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+        stagger(root);
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
                     + "تقدر تسجل ريكورد وتبعته، وهنحاول نفرغه على السيرفر.");
@@ -989,31 +1148,74 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void endVoice() {
+        stopVoice();
+        voiceMode = false;
+        WakeWordService.resume(this);
+        showChat();
+    }
+
+    /** Barge-in: stop the server voice now and listen immediately. */
+    private void interruptAndListen() {
+        if (!voiceMode) return;
+        if (speaking) {
+            stopSpeech();
+            liveConversation = true;
+            setVoiceStatus("تمام، سامعك… اتكلم");
+            ensureMicPermission("live");
+        } else if (!listening && !sending && !recording) {
+            liveConversation = true;
+            ensureMicPermission("live");
+        }
+    }
+
+    private GradientDrawable orbBg(int accent) {
+        return gradient(new int[]{CARD2, SURFACE},
+                GradientDrawable.Orientation.TL_BR, dp(999), dp(2), accent);
+    }
+
     private void pulseVoiceCircle(long durationMs) {
         if (voiceCircle == null) return;
         voiceCircle.clearAnimation();
         ScaleAnimation pulse = new ScaleAnimation(
-                1.0f, 1.08f, 1.0f, 1.08f,
+                1.0f, 1.07f, 1.0f, 1.07f,
                 Animation.RELATIVE_TO_SELF, 0.5f,
                 Animation.RELATIVE_TO_SELF, 0.5f);
         pulse.setDuration(durationMs);
         pulse.setRepeatCount(Animation.INFINITE);
         pulse.setRepeatMode(Animation.REVERSE);
+        pulse.setInterpolator(new DecelerateInterpolator());
         voiceCircle.startAnimation(pulse);
     }
 
     private void setVoiceState(String state) {
-        if (voiceState != null) voiceState.setText(state);
-        if ("بيسمع".equals(state)) pulseVoiceCircle(700);
-        else if ("بيفكر".equals(state)) pulseVoiceCircle(450);
-        else if ("بيتكلم".equals(state)) pulseVoiceCircle(900);
-        else pulseVoiceCircle(1400);
+        if (voiceState != null) {
+            voiceState.setText(state);
+            int fg = "بيفكر".equals(state) ? AMBER : GREEN;
+            int bg = "بيفكر".equals(state) ? Color.rgb(43, 34, 12) : GREEN_SOFT;
+            voiceState.setTextColor(fg);
+            voiceState.setBackground(gradient(new int[]{bg, bg},
+                    GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
+                    "بيفكر".equals(state) ? AMBER : GREEN_DARK));
+        }
+        if (voiceCircle != null) {
+            voiceCircle.setBackground(orbBg(
+                    "بيفكر".equals(state) ? AMBER : GREEN));
+            voiceCircle.setTextColor(
+                    "بيتكلم".equals(state) ? GREEN : WHITE);
+        }
+        if ("بيسمع".equals(state)) pulseVoiceCircle(650);
+        else if ("بيفكر".equals(state)) pulseVoiceCircle(420);
+        else if ("بيتكلم".equals(state)) pulseVoiceCircle(800);
+        else pulseVoiceCircle(1500);
+        updateVoiceButtons();
     }
 
     private void ensureMicPermission(String action) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED) {
             if ("record".equals(action)) startRecording();
+            else if ("profile".equals(action)) startProfileRecording();
             else if ("wake".equals(action)) startWakeWord();
             else startListening();
             return;
@@ -1049,6 +1251,9 @@ public class MainActivity extends Activity {
             if ("wake".equals(pendingVoiceAction)) {
                 Store.setWakeWordEnabled(this, false);
                 toast("من غير إذن المايك كلمة التنبيه مش هتشتغل");
+            } else if ("profile".equals(pendingVoiceAction)) {
+                setProfileStatus("من غير إذن المايك مش هنقدر نسجل صوتك. "
+                        + "دوس «سجل صوتي» تاني ووافق لما أندرويد يسألك.");
             } else {
                 setVoiceStatus("من غير إذن المايك مش هقدر أسمعك أو أسجل. "
                         + "دوس الزر تاني ووافق لما أندرويد يسألك.");
@@ -1058,6 +1263,7 @@ public class MainActivity extends Activity {
             return;
         }
         if ("record".equals(pendingVoiceAction)) startRecording();
+        else if ("profile".equals(pendingVoiceAction)) startProfileRecording();
         else if ("wake".equals(pendingVoiceAction)) startWakeWord();
         else if ("live".equals(pendingVoiceAction)) startListening();
         pendingVoiceAction = "";
@@ -1072,7 +1278,7 @@ public class MainActivity extends Activity {
             liveConversation = false;
             return;
         }
-        if (tts != null) tts.stop();
+        stopSpeech();
         if (recognizer == null) {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
@@ -1157,7 +1363,7 @@ public class MainActivity extends Activity {
         if (recording || sending || listening) return;
         WakeWordService.pause(this);
         liveConversation = false;
-        if (tts != null) tts.stop();
+        stopSpeech();
         try {
             recordFile = new File(getCacheDir(), "voice-note.m4a");
             recorder = Build.VERSION.SDK_INT >= 31
@@ -1232,39 +1438,240 @@ public class MainActivity extends Activity {
     }
 
     private void speak(String value, boolean continueLive) {
-        if (muted || value == null || value.trim().isEmpty()) {
-            if (continueLive && liveConversation) maybeListenAgain();
-            return;
-        }
-        ensureTts(() -> {
-            if (!ttsReady || tts == null) {
-                setVoiceStatus(value + "\n\n(صوت الرد مش متاح على الجهاز، فالرد مكتوب بس.)");
-                return;
-            }
-            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                @Override public void onStart(String utteranceId) {
-                    runOnUiThread(() -> setVoiceStatus("X AI بيرد…"));
-                }
-                @Override public void onDone(String utteranceId) {
-                    runOnUiThread(() -> {
-                        if (continueLive && liveConversation && voiceMode) {
-                            setVoiceStatus("دورك، سامعك…");
-                            maybeListenAgain();
-                        }
-                    });
-                }
-                @Override public void onError(String utteranceId) {
-                    runOnUiThread(() -> setVoiceStatus(
-                            "معرفناش ننطق الرد، بس هو مكتوب قدامك."));
-                }
-            });
-            Bundle params = new Bundle();
-            tts.speak(spokenArabic(value), TextToSpeech.QUEUE_FLUSH, params,
-                    "youssef-reply");
-        });
+        speak(value, continueLive, null);
     }
 
-    /** Make written Arabic easier for an Egyptian TTS voice to say. */
+    /**
+     * Speak with the X AI server voice only (POST /api/voice/speak ->
+     * MP3 -> MediaPlayer). Short sentences are queued and the next one
+     * is prefetched while the current plays, so replies start fast.
+     * On any server failure we say so plainly; there is deliberately
+     * no fallback to the device/Google voice.
+     */
+    private void speak(String value, boolean continueLive, Runnable done) {
+        String clean = spokenArabic(value);
+        if (clean.isEmpty()) {
+            if (done != null) done.run();
+            else if (continueLive && liveConversation) maybeListenAgain();
+            return;
+        }
+        if (muted) {
+            if (done != null) done.run();
+            else if (continueLive && liveConversation) maybeListenAgain();
+            return;
+        }
+        stopSpeech();
+        final int generation = speechGeneration;
+        speechContinueLive = continueLive;
+        speechDone = done;
+        speechQueue.clear();
+        speechQueue.addAll(shortSentences(clean));
+        speaking = true;
+        if (voiceMode) setVoiceState("بيتكلم");
+        updateVoiceButtons();
+        playNextSentence(generation, 0);
+    }
+
+    /** First sentences only, so live replies stay short and quick. */
+    private List<String> shortSentences(String clean) {
+        List<String> out = new ArrayList<>();
+        String[] parts = clean.split("(?<=[.!؟?،؛])\\s+");
+        int total = 0;
+        for (String part : parts) {
+            String sentence = part.trim();
+            if (sentence.isEmpty()) continue;
+            if (out.size() >= 3 || total + sentence.length() > 420) break;
+            // Keep each request small so the first audio arrives fast.
+            while (sentence.length() > 160) {
+                int cut = sentence.lastIndexOf(' ', 160);
+                if (cut < 60) cut = 160;
+                out.add(sentence.substring(0, cut).trim());
+                sentence = sentence.substring(cut).trim();
+            }
+            if (!sentence.isEmpty()) out.add(sentence);
+            total += sentence.length();
+        }
+        if (out.isEmpty()) out.add(clean.substring(0, Math.min(420, clean.length())));
+        String joined = String.join(" ", out);
+        if (joined.length() < clean.length() - 20) {
+            out.add("والباقي مكتوب قدامك.");
+        }
+        return out;
+    }
+
+    private void playNextSentence(int generation, int index) {
+        if (generation != speechGeneration) return;
+        if (index >= speechQueue.size()) {
+            speaking = false;
+            updateVoiceButtons();
+            Runnable done = speechDone;
+            speechDone = null;
+            if (done != null) { done.run(); return; }
+            if (voiceMode && speechContinueLive && liveConversation) {
+                setVoiceStatus("دورك، سامعك…");
+                maybeListenAgain();
+            } else if (voiceMode) {
+                setVoiceState("جاهز");
+            }
+            return;
+        }
+        File ready = prefetchedSpeech.remove(index);
+        if (ready != null && ready.isFile() && ready.length() > 0) {
+            playSpeechFile(generation, index, ready);
+            prefetchSentence(generation, index + 1);
+            return;
+        }
+        String sentence = speechQueue.get(index);
+        new Thread(() -> {
+            try {
+                File audio = fetchSpeakAudio(sentence,
+                        "speak-" + generation + "-" + index + ".mp3");
+                runOnUiThread(() -> {
+                    if (generation != speechGeneration) return;
+                    playSpeechFile(generation, index, audio);
+                    prefetchSentence(generation, index + 1);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> speechFailed(generation, e));
+            }
+        }).start();
+    }
+
+    private void prefetchSentence(int generation, int index) {
+        if (index >= speechQueue.size() || prefetchedSpeech.containsKey(index)) return;
+        String sentence = speechQueue.get(index);
+        new Thread(() -> {
+            try {
+                File audio = fetchSpeakAudio(sentence,
+                        "speak-" + generation + "-" + index + ".mp3");
+                runOnUiThread(() -> {
+                    if (generation == speechGeneration) {
+                        prefetchedSpeech.put(index, audio);
+                    }
+                });
+            } catch (Exception ignored) {
+                // The sequential path will retry and report honestly.
+            }
+        }).start();
+    }
+
+    private void playSpeechFile(int generation, int index, File audio) {
+        releasePlayer();
+        try {
+            player = new MediaPlayer();
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            player.setDataSource(audio.getAbsolutePath());
+            player.setOnCompletionListener(mp -> {
+                if (generation == speechGeneration) {
+                    playNextSentence(generation, index + 1);
+                }
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                speechFailed(generation, new IllegalStateException(
+                        "معرفناش نشغل الصوت اللي وصل من السيرفر"));
+                return true;
+            });
+            player.prepare();
+            player.start();
+            if (voiceMode) setVoiceState("بيتكلم");
+        } catch (Exception e) {
+            speechFailed(generation, e);
+        }
+    }
+
+    private void speechFailed(int generation, Exception e) {
+        if (generation != speechGeneration) return;
+        speaking = false;
+        speechQueue.clear();
+        prefetchedSpeech.clear();
+        releasePlayer();
+        updateVoiceButtons();
+        String message = "صوت X AI من السيرفر مش متاح دلوقتي: "
+                + e.getMessage()
+                + ". الرد مكتوب قدامك، ومش هستخدم صوت جوجل بداله.";
+        if (voiceMode) {
+            liveConversation = false;
+            setVoiceStatus(message);
+            setVoiceState("جاهز");
+        } else {
+            setProfileStatus(message);
+            toast(message);
+        }
+        Runnable done = speechDone;
+        speechDone = null;
+        // Wake greeting failed: still listen / run the command.
+        if (done != null) done.run();
+    }
+
+    /** POST /api/voice/speak {text} -> MP3 bytes in cache. */
+    private File fetchSpeakAudio(String text, String fileName) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection)
+                new URL(SERVER + "/api/voice/speak").openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(35000);
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        conn.setRequestProperty("Accept", "audio/mpeg");
+        String session = Store.session(this);
+        if (session != null && !session.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + session);
+        }
+        JSONObject body = new JSONObject().put("text", text)
+                .put("use_personal_voice", true);
+        try (OutputStream out = conn.getOutputStream()) {
+            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int status = conn.getResponseCode();
+        InputStream stream = status >= 400
+                ? conn.getErrorStream() : conn.getInputStream();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        if (stream != null) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = stream.read(buffer)) > 0) bytes.write(buffer, 0, read);
+        }
+        if (status >= 400) {
+            String detail = "السيرفر رد بخطأ " + status;
+            try {
+                detail = new JSONObject(bytes.toString("UTF-8"))
+                        .optString("detail", detail);
+            } catch (Exception ignored) {}
+            throw new IllegalStateException(detail);
+        }
+        if (bytes.size() == 0) {
+            throw new IllegalStateException("السيرفر ما بعتش صوت");
+        }
+        File audio = new File(getCacheDir(), fileName);
+        try (FileOutputStream out = new FileOutputStream(audio)) {
+            out.write(bytes.toByteArray());
+        }
+        return audio;
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            try { player.stop(); } catch (Exception ignored) {}
+            try { player.release(); } catch (Exception ignored) {}
+            player = null;
+        }
+    }
+
+    /** Stop server-voice playback immediately (barge-in / mute / exit). */
+    private void stopSpeech() {
+        speechGeneration++;
+        speaking = false;
+        speechQueue.clear();
+        prefetchedSpeech.clear();
+        speechDone = null;
+        releasePlayer();
+        updateVoiceButtons();
+    }
+
+    /** Make written Arabic easier to say in an Egyptian voice. */
     private String spokenArabic(String value) {
         String out = value == null ? "" : value;
         out = out.replaceAll("```[\\s\\S]*?```", " ");
@@ -1283,39 +1690,6 @@ public class MainActivity extends Activity {
         }, 450);
     }
 
-    private void ensureTts(Runnable ready) {
-        if (tts != null) {
-            ready.run();
-            return;
-        }
-        tts = new TextToSpeech(this, status -> {
-            ttsReady = status == TextToSpeech.SUCCESS;
-            if (ttsReady) {
-                int result = tts.setLanguage(new Locale("ar", "EG"));
-                if (result == TextToSpeech.LANG_MISSING_DATA
-                        || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    result = tts.setLanguage(new Locale("ar"));
-                }
-                ttsReady = result != TextToSpeech.LANG_MISSING_DATA
-                        && result != TextToSpeech.LANG_NOT_SUPPORTED;
-                try {
-                    android.speech.tts.Voice best = null;
-                    for (android.speech.tts.Voice voice : tts.getVoices()) {
-                        Locale loc = voice.getLocale();
-                        if (loc != null && "ar".equals(loc.getLanguage())) {
-                            if ("EG".equals(loc.getCountry())) { best = voice; break; }
-                            if (best == null) best = voice;
-                        }
-                    }
-                    if (best != null) tts.setVoice(best);
-                } catch (Exception ignored) {}
-                tts.setSpeechRate(0.96f);
-                tts.setPitch(1.0f);
-            }
-            runOnUiThread(ready);
-        });
-    }
-
     private void stopVoice() {
         liveConversation = false;
         if (recognizer != null) {
@@ -1327,14 +1701,15 @@ public class MainActivity extends Activity {
             recording = false;
             releaseRecorder();
         }
-        if (tts != null) tts.stop();
+        stopSpeech();
         updateVoiceButtons();
         setVoiceStatus("وقفنا الصوت. دوس «اتكلم لايف» أو «سجل ريكورد» لما تحب.");
     }
 
     private void updateVoiceButtons() {
         if (voiceTalkButton != null) {
-            voiceTalkButton.setText(listening ? "⏹ وقف الاستماع" : "🎙 اتكلم لايف");
+            voiceTalkButton.setText(speaking ? "✋ قاطع واتكلم"
+                    : listening ? "⏹ وقف الاستماع" : "🎙 اتكلم لايف");
         }
         if (voiceRecordButton != null) {
             voiceRecordButton.setText(recording
@@ -1349,7 +1724,7 @@ public class MainActivity extends Activity {
         else if (v.contains("بيفكر") || v.contains("بحول كلامك")
                 || v.contains("ببعت الريكورد")) setVoiceState("بيفكر");
         else if (v.contains("بيرد")) setVoiceState("بيتكلم");
-        else if (voiceMode) setVoiceState("جاهز");
+        else if (voiceMode && !speaking) setVoiceState("جاهز");
     }
 
     @Override protected void onPause() {
@@ -1361,9 +1736,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (recognizer != null) recognizer.destroy();
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
+        stopSpeech();
+        if (profileRecording && profileRecorder != null) {
+            try { profileRecorder.stop(); } catch (Exception ignored) {}
+            profileRecording = false;
+            try { profileRecorder.release(); } catch (Exception ignored) {}
+            profileRecorder = null;
         }
         releaseRecorder();
         super.onDestroy();
@@ -1372,33 +1750,58 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ settings
     // Key card replaces the old single /api/settings/groq-key field.
     private void showSettings() {
+        voiceMode = false;
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(20), dp(20), dp(20), dp(20));
-        root.addView(text("الإعدادات", 24, WHITE, true));
-        root.addView(text("الاسم: " + Store.name(this) + "  •  السن: " + Store.age(this),
-                16, MUTED, false));
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("الإعدادات",
+                "حسابك وصوتك ومفاتيحك وتحكمك في التليفون، كل حاجة في مكانها.",
+                "رجوع للشات", v -> showChat()));
 
-        // ---- حسابي: الدخول بالإيميل + لوحة المالك لصاحب الإيميل بس ----
-        root.addView(text("حسابي — الدخول بالإيميل", 19, WHITE, true));
-        TextView accountLine = text(Store.email(this).isEmpty()
-                ? "انت داخل كضيف. سجل بإيميلك عشان حسابك يبقى ثابت، "
-                  + "ولو إيميلك هو إيميل المالك هتظهر لك لوحة المالك."
-                : "الإيميل: " + Store.email(this)
-                  + (Store.isOwner(this) ? "  👑 صاحب المشروع" : ""),
-                15, MUTED, false);
-        root.addView(accountLine);
-        TextView accError = text("", 14, Color.rgb(248, 113, 113), false);
-        addAccountForms(root, accError);
-        root.addView(accError);
-        Button ownerPanel = secondaryButton("👑 لوحة المالك — كل المستخدمين والمحادثات");
+        // Profile card.
+        LinearLayout profile = card();
+        LinearLayout profileRow = row(Gravity.CENTER_VERTICAL);
+        profileRow.addView(avatarCircle(Store.name(this), 54));
+        profileRow.addView(spacer(dp(12)));
+        LinearLayout profileText = column();
+        TextView profileName = text(Store.name(this), 19, WHITE, true);
+        profileName.setPadding(0, 0, 0, 0);
+        profileText.addView(profileName);
+        TextView profileSub = text("السن: " + Store.age(this)
+                + (Store.email(this).isEmpty() ? " · حساب ضيف"
+                        : " · " + Store.email(this)), 13, MUTED, false);
+        profileSub.setPadding(0, 0, 0, 0);
+        profileText.addView(profileSub);
+        profileRow.addView(profileText, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        if (Store.isOwner(this)) {
+            profileRow.addView(pill("👑 المالك", BG, GREEN));
+        }
+        profile.addView(profileRow);
+        root.addView(profile, match());
+
+        // ---- حسابي ----
+        LinearLayout account = card();
+        account.addView(sectionHeader("👤", "حسابي — الدخول بالإيميل",
+                Store.email(this).isEmpty()
+                        ? "انت داخل كضيف. سجل بإيميلك عشان حسابك يبقى ثابت، "
+                          + "ولو إيميلك هو إيميل المالك هتظهر لك لوحة المالك."
+                        : "الإيميل: " + Store.email(this)
+                          + (Store.isOwner(this) ? "  👑 صاحب المشروع" : "")));
+        TextView accountLine = text("", 14, MUTED, false);
+        account.addView(accountLine);
+        TextView accError = text("", 14, DANGER, false);
+        addAccountForms(account, accError);
+        account.addView(accError);
+        Button ownerPanel = primaryButton("👑 لوحة المالك — كل المستخدمين والمحادثات");
         ownerPanel.setVisibility(Store.isOwner(this) ? View.VISIBLE : View.GONE);
         ownerPanel.setOnClickListener(v -> showOwnerPanel());
-        root.addView(ownerPanel, match());
-        root.addView(text("تنبيه خصوصية: إدارة خدمة X AI (صاحب "
+        account.addView(ownerPanel, match());
+        account.addView(text("تنبيه خصوصية: إدارة خدمة X AI (صاحب "
                 + "المشروع) قد تطلع على الحسابات والمحادثات لأغراض "
                 + "التشغيل والأمان والدعم، وكل اطلاع بيتسجل.",
                 13, MUTED, false));
+        root.addView(account, match());
         // Refresh owner flag from the server (never trusted from the phone).
         new Thread(() -> {
             try {
@@ -1418,10 +1821,15 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }).start();
 
-        root.addView(text("المفاتيح المتاحة (اختياري) — مفتاح Groq (اختياري) وغيره", 19, WHITE, true));
-        root.addView(text("كل خانة زي كلمة السر: الصق المفتاح واحفظ، وهيتحفظ "
-                + "مشفر على السيرفر لحسابك ومش هيظهر تاني. من غير أي مفتاح "
-                + "الذكاء المجاني شغال برضه.", 15, MUTED, false));
+        // ---- صوتي ----
+        root.addView(voiceProfileCard(), match());
+
+        // ---- المفاتيح ----
+        LinearLayout keys = card();
+        keys.addView(sectionHeader("🔑", "المفاتيح المتاحة (اختياري)",
+                "مفتاح Groq (اختياري) وغيره. كل خانة زي كلمة السر: الصق "
+                + "المفتاح واحفظ، وهيتحفظ مشفر على السيرفر لحسابك ومش "
+                + "هيظهر تاني. من غير أي مفتاح الذكاء المجاني شغال برضه."));
         String[][] keyFields = {
             {"groq", "مفتاح Groq", "ذكاء أسرع وتفريغ ريكورد"},
             {"openrouter", "مفتاح OpenRouter", "نماذج مجانية احتياطية"},
@@ -1434,18 +1842,29 @@ public class MainActivity extends Activity {
         java.util.Map<String, TextView> keyStatus = new java.util.HashMap<>();
         for (String[] field : keyFields) {
             String provider = field[0];
-            root.addView(text(field[1], 16, WHITE, true));
-            root.addView(text(field[2], 13, MUTED, false));
+            LinearLayout keyRow = row(Gravity.CENTER_VERTICAL);
+            LinearLayout keyText = column();
+            TextView keyName = text(field[1], 16, WHITE, true);
+            keyName.setPadding(0, dp(8), 0, 0);
+            keyText.addView(keyName);
+            TextView keySub = text(field[2], 13, MUTED, false);
+            keySub.setPadding(0, 0, 0, dp(4));
+            keyText.addView(keySub);
+            keyRow.addView(keyText, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            TextView statusLine = pill("…", MUTED, CARD2);
+            keyStatus.put(provider, statusLine);
+            keyRow.addView(statusLine);
+            keys.addView(keyRow, match());
             EditText keyInput = input("الصق " + field[1] + " هنا",
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            root.addView(keyInput, match());
-            TextView statusLine = text("الحالة: …", 14, MUTED, false);
-            keyStatus.put(provider, statusLine);
+            keys.addView(keyInput, match());
             Button save = secondaryButton("حفظ " + field[1]);
             save.setOnClickListener(v -> {
                 String value = keyInput.getText().toString().trim();
-                if (value.isEmpty()) { toast("الصق المفتاح الأول"); return; }
+                if (value.isEmpty()) { toast("الصق المفتاح الأول"); shake(keyInput); return; }
                 save.setEnabled(false);
+                save.setText("بيتحفظ…");
                 new Thread(() -> {
                     try {
                         JSONObject body = new JSONObject()
@@ -1454,22 +1873,26 @@ public class MainActivity extends Activity {
                                 "Bearer " + Store.session(this));
                         runOnUiThread(() -> {
                             keyInput.setText("");
-                            statusLine.setText("الحالة: محفوظ ✓");
+                            stylePill(statusLine, "محفوظ ✓", GREEN, GREEN_SOFT);
                             save.setEnabled(true);
+                            save.setText("حفظ " + field[1]);
                             toast("اتحفظ واشتغل");
                         });
                     } catch (Exception e) {
                         runOnUiThread(() -> {
-                            statusLine.setText("الحالة: ما اتحفظش");
+                            stylePill(statusLine, "ما اتحفظش", DANGER,
+                                    Color.rgb(43, 18, 18));
                             save.setEnabled(true);
+                            save.setText("حفظ " + field[1]);
                             toast("الحفظ فشل: " + e.getMessage());
                         });
                     }
                 }).start();
             });
-            root.addView(save, match());
-            root.addView(statusLine);
+            keys.addView(save, match());
+            keys.addView(divider());
         }
+        root.addView(keys, match());
         new Thread(() -> {
             try {
                 JSONObject reply = Api.get(SERVER, "/api/settings/keys-card",
@@ -1481,39 +1904,47 @@ public class MainActivity extends Activity {
                         JSONObject f = fields.optJSONObject(i);
                         if (f == null) continue;
                         TextView line = keyStatus.get(f.optString("provider"));
-                        if (line != null) line.setText(f.optBoolean("saved", false)
-                                ? "الحالة: محفوظ ✓" : "الحالة: مش محفوظ");
+                        if (line != null) {
+                            if (f.optBoolean("saved", false)) {
+                                stylePill(line, "محفوظ ✓", GREEN, GREEN_SOFT);
+                            } else {
+                                stylePill(line, "مش محفوظ", MUTED, CARD2);
+                            }
+                        }
                     }
                 });
             } catch (Exception ignored) {
                 runOnUiThread(() -> {
                     for (TextView line : keyStatus.values())
-                        line.setText("الحالة: مش معروفة دلوقتي");
+                        stylePill(line, "مش معروفة", AMBER, Color.rgb(43, 34, 12));
                 });
             }
         }).start();
 
-        root.addView(text("كلمة التنبيه — «إكس ايه آي»", 19, WHITE, true));
-        root.addView(text("اختياري ومقفول لحد ما تشغله بنفسك: لو شغلته، "
-                + "التطبيق هيسمع بالمايك طول الوقت عشان لما تقول "
-                + "«إكس ايه آي» (أو الاسم القديم «يوسف ايه آي») من أي مكان يفتح اللايف ويرد "
-                + "«أهلًا عايز إيه؟» وبعدها يسمع طلبك وينفذه. "
-                + "هيظهر إشعار ثابت طول ما هو شغال وتقدر توقفه منه أو "
-                + "من هنا في أي وقت. تنبيه: الاستماع المستمر بيستهلك "
+        // ---- كلمة التنبيه ----
+        LinearLayout wake = card();
+        wake.addView(sectionHeader("🗣", "كلمة التنبيه — «إكس ايه آي»",
+                "اختياري ومقفول لحد ما تشغله بنفسك: لو شغلته، التطبيق "
+                + "هيسمع بالمايك طول الوقت عشان لما تقول «إكس ايه آي» "
+                + "(أو الاسم القديم «يوسف ايه آي») من أي مكان يفتح اللايف "
+                + "ويرد بصوت السيرفر «أهلًا عايز إيه؟» وبعدها يسمع طلبك "
+                + "وينفذه. هيظهر إشعار ثابت طول ما هو شغال وتقدر توقفه منه "
+                + "أو من هنا في أي وقت. تنبيه: الاستماع المستمر بيستهلك "
                 + "بطارية وبيانات، والتعرف على الصوت بتاع أندرويد ممكن "
                 + "يعالج الصوت حسب قواعد خدمة الصوت في جهازك، وأندرويد "
-                + "ممكن يوقف الخدمة لوحده لتوفير البطارية أو لو تطبيق "
-                + "تاني احتاج المايك، وساعتها شغلها من هنا تاني.",
-                15, MUTED, false));
-        TextView wakeStatus = text("", 15, MUTED, false);
+                + "ممكن يوقف الخدمة لوحده لتوفير البطارية أو لو تطبيق تاني "
+                + "احتاج المايك، وساعتها شغلها من هنا تاني."));
+        LinearLayout wakeRow = row(Gravity.CENTER_VERTICAL);
+        TextView wakeStatus = pill("", MUTED, CARD2);
+        wakeRow.addView(wakeStatus);
+        wake.addView(wakeRow, match());
         Button wakeToggle = primaryButton("");
         Runnable refreshWake = () -> {
             boolean on = Store.wakeWordEnabled(this);
             wakeToggle.setText(on ? "إيقاف كلمة التنبيه"
                     : "تشغيل كلمة التنبيه «إكس ايه آي»");
-            wakeStatus.setText(on
-                    ? "الحالة: شغالة — قول «إكس ايه آي» من أي مكان"
-                    : "الحالة: مقفولة — المايك مش بيسمع في الخلفية");
+            stylePill(wakeStatus, on ? "● شغالة" : "○ مقفولة",
+                    on ? GREEN : MUTED, on ? GREEN_SOFT : CARD2);
         };
         wakeToggle.setOnClickListener(v -> {
             if (Store.wakeWordEnabled(this)) {
@@ -1526,30 +1957,44 @@ public class MainActivity extends Activity {
             refreshWake.run();
             new Handler(Looper.getMainLooper()).postDelayed(refreshWake, 900);
         });
-        root.addView(wakeToggle, match());
-        root.addView(wakeStatus);
+        wake.addView(wakeToggle, match());
         refreshWake.run();
+        root.addView(wake, match());
 
-        root.addView(text("التحكم في التليفون", 19, WHITE, true));
-        root.addView(text("اختياري: اقرن تليفونك عشان X AI يفتح تطبيقات "
-                + "ويكتب بإذنك. تقدر توقفه أو تلغي الإقران في أي وقت، "
-                + "وإرسال أي رسالة محتاج تأكيدك الأول.", 15, MUTED, false));
+        // ---- التحكم في التليفون ----
+        LinearLayout phone = card();
+        phone.addView(sectionHeader("📱", "التحكم في التليفون",
+                "اختياري: اقرن تليفونك عشان X AI يفتح تطبيقات ويكتب بإذنك. "
+                + "تقدر توقفه أو تلغي الإقران في أي وقت، وإرسال أي رسالة "
+                + "محتاج تأكيدك الأول."));
+        TextView status = pill("", MUTED, CARD2);
+        LinearLayout statusRow = row(Gravity.START);
+        statusRow.addView(status);
+        phone.addView(statusRow, match());
         Button createPairing = primaryButton("إنشاء رمز إقران");
-        root.addView(createPairing, match());
-        TextView pairingCode = text("", 42, GREEN, true);
+        phone.addView(createPairing, match());
+        LinearLayout codeCard = column();
+        codeCard.setGravity(Gravity.CENTER_HORIZONTAL);
+        codeCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        codeCard.setBackground(gradient(new int[]{GREEN_SOFT, SURFACE},
+                GradientDrawable.Orientation.TL_BR, dp(20), dp(1), GREEN_DARK));
+        codeCard.setVisibility(View.GONE);
+        TextView pairingCode = text("", 44, GREEN, true);
         pairingCode.setGravity(Gravity.CENTER);
-        pairingCode.setVisibility(View.GONE);
-        root.addView(pairingCode, match());
-        TextView pairingExpiry = text("", 15, MUTED, false);
+        pairingCode.setLetterSpacing(0.18f);
+        pairingCode.setPadding(0, 0, 0, 0);
+        codeCard.addView(pairingCode, match());
+        TextView pairingExpiry = text("", 14, MUTED, false);
         pairingExpiry.setGravity(Gravity.CENTER);
-        pairingExpiry.setVisibility(View.GONE);
-        root.addView(pairingExpiry, match());
+        codeCard.addView(pairingExpiry, match());
+        phone.addView(codeCard, match());
         Button copyPairing = secondaryButton("نسخ الرمز");
         copyPairing.setVisibility(View.GONE);
-        root.addView(copyPairing, match());
+        phone.addView(copyPairing, match());
         EditText code = input("رمز الإقران (6 أرقام)",
                 InputType.TYPE_CLASS_NUMBER);
-        root.addView(code, match());
+        code.setGravity(Gravity.CENTER);
+        phone.addView(code, match());
         final String[] createdPairingCode = {""};
         createPairing.setOnClickListener(v -> {
             createPairing.setEnabled(false);
@@ -1563,10 +2008,10 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         createdPairingCode[0] = created;
                         pairingCode.setText(created);
-                        pairingCode.setVisibility(View.VISIBLE);
+                        codeCard.setVisibility(View.VISIBLE);
+                        animateIn(codeCard, 0);
                         pairingExpiry.setText("الرمز صالح لمدة "
                                 + Math.max(1, expires / 60) + " دقايق");
-                        pairingExpiry.setVisibility(View.VISIBLE);
                         copyPairing.setVisibility(View.VISIBLE);
                         code.setText(created);
                         createPairing.setEnabled(true);
@@ -1592,12 +2037,10 @@ public class MainActivity extends Activity {
                 toast("الرمز اتنسخ");
             }
         });
-        TextView status = text("", 15, MUTED, false);
-
         Button pair = primaryButton("اقرن التليفون");
         pair.setOnClickListener(v -> {
             String c = code.getText().toString().trim();
-            if (c.length() != 6) { toast("اكتب رمز الإقران 6 أرقام"); return; }
+            if (c.length() != 6) { toast("اكتب رمز الإقران 6 أرقام"); shake(code); return; }
             new Thread(() -> {
                 try {
                     JSONObject body = new JSONObject().put("code", c)
@@ -1613,13 +2056,11 @@ public class MainActivity extends Activity {
                 }
             }).start();
         });
-        root.addView(pair, match());
-
+        phone.addView(pair, match());
         Button permission = secondaryButton("فعّل إذن التحكم من إعدادات أندرويد");
         permission.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        root.addView(permission, match());
-
+        phone.addView(permission, match());
         Button stop = secondaryButton("");
         stop.setOnClickListener(v -> {
             boolean next = !Store.stopped(this);
@@ -1629,53 +2070,520 @@ public class MainActivity extends Activity {
             stop.setText(Store.stopped(this) ? "شغّل التحكم" : "إيقاف فوري");
         });
         stop.setText(Store.stopped(this) ? "شغّل التحكم" : "إيقاف فوري");
-        root.addView(stop, match());
-
-        Button unpair = secondaryButton("إلغاء الإقران");
+        phone.addView(stop, match());
+        Button unpair = dangerButton("إلغاء الإقران");
         unpair.setOnClickListener(v -> { Store.unpair(this); refreshSettings(status); });
-        root.addView(unpair, match());
+        phone.addView(unpair, match());
+        root.addView(phone, match());
 
-        root.addView(status);
-        root.addView(text("سجل الإجراءات", 17, WHITE, true));
-        root.addView(text(Store.logText(this), 13, MUTED, false));
+        LinearLayout logCard = card();
+        logCard.addView(sectionHeader("🧾", "سجل الإجراءات", ""));
+        TextView logText = text(Store.logText(this), 13, MUTED, false);
+        logText.setTypeface(Typeface.MONOSPACE);
+        logCard.addView(logText);
+        root.addView(logCard, match());
 
         Button back = secondaryButton("ارجع للشات");
         back.setOnClickListener(v -> showChat());
         root.addView(back, match());
-
-        Button logout = secondaryButton("تسجيل خروج");
+        Button logout = dangerButton("تسجيل خروج");
         logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
         root.addView(logout, match());
-        TextView ownerFoot = text("X AI · YE", 12, MUTED, false);
+        TextView ownerFoot = text("X AI · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
+        stagger(root);
         refreshSettings(status);
+    }
+
+    // ------------------------------------------------------------ «صوتي»
+    /**
+     * Voice profile: record the guided sentence with explicit consent,
+     * upload it to the account on the server, optionally use it for the
+     * live voice, play a sample, or delete it. Private to the account,
+     * never published. Honest label: this approximates the user's tone;
+     * it is not guaranteed to be a full voice clone.
+     * Server contract: POST /api/voice/sample (file + consent),
+     * GET/DELETE /api/voice/profile, POST /api/voice/profile/use
+     * {enabled}. /api/voice/speak applies the enabled profile from
+     * the account token (use_personal_voice).
+     */
+    private LinearLayout voiceProfileCard() {
+        SharedPreferences prefs = getSharedPreferences(VOICE_PREFS, MODE_PRIVATE);
+        profileHasVoice = prefs.getBoolean("has_voice", false);
+        profileUseMine = prefs.getBoolean("use_my_voice", false);
+        profileDeleteArmed = false;
+
+        LinearLayout card = card();
+        LinearLayout head = row(Gravity.CENTER_VERTICAL);
+        LinearLayout headText = column();
+        headText.addView(sectionHeader("🎙", "صوتي",
+                "خلي صوت X AI في اللايف قريب من نبرتك انت."));
+        head.addView(headText, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        profileStatePill = pill("", MUTED, CARD2);
+        head.addView(profileStatePill);
+        card.addView(head, match());
+
+        LinearLayout promptCard = column();
+        promptCard.setPadding(dp(16), dp(12), dp(16), dp(12));
+        promptCard.setBackground(gradient(new int[]{GREEN_SOFT, SURFACE},
+                GradientDrawable.Orientation.TL_BR, dp(18), dp(1), GREEN_DARK));
+        TextView promptLabel = text("اقرا الجملة دي بصوتك الطبيعي:", 13, GREEN, true);
+        promptLabel.setPadding(0, 0, 0, dp(4));
+        promptCard.addView(promptLabel);
+        TextView prompt = text("«" + VOICE_PROMPT + "»", 17, WHITE, true);
+        prompt.setLineSpacing(dp(4), 1.2f);
+        promptCard.addView(prompt);
+        card.addView(promptCard, match());
+
+        profileConsent = new CheckBox(this);
+        profileConsent.setText("أوافق إن X AI يحفظ عينة صوتي في حسابي "
+                + "ويستخدمها لتقريب نبرة صوته ليا أنا بس. صوتي خاص بحسابي "
+                + "ومش بيتنشر، وأقدر أحذفه في أي وقت.");
+        profileConsent.setTextColor(WHITE);
+        profileConsent.setTextSize(14);
+        profileConsent.setButtonTintList(ColorStateList.valueOf(GREEN));
+        profileConsent.setPadding(dp(6), dp(8), dp(6), dp(8));
+        card.addView(profileConsent, match());
+
+        profileRecordButton = primaryButton("⏺ سجل صوتي");
+        profileRecordButton.setOnClickListener(v -> {
+            if (profileRecording) stopProfileRecordingAndUpload();
+            else if (!profileConsent.isChecked()) {
+                setProfileStatus("لازم توافق الأول على حفظ عينة صوتك، "
+                        + "علّم على خانة الموافقة وبعدين سجل.");
+                shake(profileConsent);
+            } else {
+                ensureMicPermission("profile");
+            }
+        });
+        card.addView(profileRecordButton, match());
+
+        LinearLayout sampleRow = row(Gravity.CENTER);
+        profileSampleButton = secondaryButton("▶ شغل عينة");
+        profileSampleButton.setOnClickListener(v -> playVoiceSample());
+        sampleRow.addView(profileSampleButton, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        sampleRow.addView(spacer(dp(10)));
+        profileDeleteButton = dangerButton("🗑 حذف صوتي");
+        profileDeleteButton.setOnClickListener(v -> deleteVoiceProfile());
+        sampleRow.addView(profileDeleteButton, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(sampleRow, match());
+
+        LinearLayout useRow = row(Gravity.CENTER_VERTICAL);
+        useRow.setPadding(dp(4), dp(8), dp(4), dp(8));
+        LinearLayout useText = column();
+        TextView useTitle = text("استخدم صوتي في اللايف", 16, WHITE, true);
+        useTitle.setPadding(0, 0, 0, 0);
+        useText.addView(useTitle);
+        TextView useSub = text("لما يكون شغال، رد اللايف هيبقى بنبرة قريبة منك.",
+                13, MUTED, false);
+        useSub.setPadding(0, 0, 0, 0);
+        useText.addView(useSub);
+        useRow.addView(useText, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        profileUseSwitch = new Switch(this);
+        profileUseSwitch.setChecked(profileUseMine && profileHasVoice);
+        profileUseSwitch.setThumbTintList(ColorStateList.valueOf(WHITE));
+        profileUseSwitch.setTrackTintList(ColorStateList.valueOf(GREEN_DARK));
+        profileUseSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (checked && !profileHasVoice) {
+                profileUseSwitch.setChecked(false);
+                setProfileStatus("سجل صوتك وارفعه الأول، وبعدين فعّل «استخدم صوتي».");
+                return;
+            }
+            setUseMyVoice(checked);
+        });
+        useRow.addView(profileUseSwitch);
+        card.addView(useRow, match());
+
+        profileStatus = text("", 14, MUTED, false);
+        card.addView(profileStatus, match());
+        card.addView(text("تصريح صريح: ده تقريب لنبرة صوتك، ومش بالضرورة "
+                + "استنساخ كامل يطابق صوتك 100%. العينة خاصة بحسابك، "
+                + "مش بتتنشر ومش بتتشارك مع مستخدمين تانيين، وحذفها من "
+                + "هنا بيمسحها من حسابك على السيرفر.",
+                13, MUTED, false));
+        refreshVoiceProfileUi();
+        fetchVoiceProfile();
+        return card;
+    }
+
+    private void setProfileStatus(String value) {
+        if (profileStatus != null) profileStatus.setText(value);
+    }
+
+    private void saveVoicePrefs() {
+        getSharedPreferences(VOICE_PREFS, MODE_PRIVATE).edit()
+                .putBoolean("has_voice", profileHasVoice)
+                .putBoolean("use_my_voice", profileUseMine)
+                .apply();
+    }
+
+    private void refreshVoiceProfileUi() {
+        if (profileStatePill != null) {
+            if (profileHasVoice && profileUseMine) {
+                stylePill(profileStatePill, "● صوتي شغال", GREEN, GREEN_SOFT);
+            } else if (profileHasVoice) {
+                stylePill(profileStatePill, "محفوظ", WHITE, CARD2);
+            } else {
+                stylePill(profileStatePill, "مش مسجل", MUTED, CARD2);
+            }
+        }
+        if (profileUseSwitch != null) {
+            boolean wanted = profileUseMine && profileHasVoice;
+            if (profileUseSwitch.isChecked() != wanted) {
+                // Avoid re-firing the listener for a programmatic sync.
+                profileUseSwitch.setOnCheckedChangeListener(null);
+                profileUseSwitch.setChecked(wanted);
+                profileUseSwitch.setOnCheckedChangeListener((button, checked) -> {
+                    if (checked && !profileHasVoice) {
+                        profileUseSwitch.setChecked(false);
+                        setProfileStatus("سجل صوتك وارفعه الأول، وبعدين فعّل «استخدم صوتي».");
+                        return;
+                    }
+                    setUseMyVoice(checked);
+                });
+            }
+        }
+        if (profileDeleteButton != null) {
+            profileDeleteButton.setEnabled(profileHasVoice);
+            profileDeleteButton.setAlpha(profileHasVoice ? 1f : 0.45f);
+        }
+    }
+
+    private void fetchVoiceProfile() {
+        new Thread(() -> {
+            try {
+                JSONObject reply = Api.get(SERVER, "/api/voice/profile",
+                        "Bearer " + Store.session(this));
+                runOnUiThread(() -> {
+                    profileHasVoice = reply.optBoolean("exists",
+                            reply.optBoolean("has_voice", profileHasVoice));
+                    profileUseMine = reply.optBoolean("enabled",
+                            reply.optBoolean("use_my_voice", profileUseMine));
+                    saveVoicePrefs();
+                    refreshVoiceProfileUi();
+                    if (profileHasVoice) {
+                        setProfileStatus(profileUseMine
+                                ? "صوتك محفوظ في حسابك وشغال في اللايف."
+                                : "صوتك محفوظ في حسابك. فعّل «استخدم صوتي» عشان يشتغل في اللايف.");
+                    }
+                });
+            } catch (Exception ignored) {
+                // Endpoint may not be live yet; local state stays honest.
+            }
+        }).start();
+    }
+
+    private void startProfileRecording() {
+        if (profileRecording) return;
+        stopSpeech();
+        try {
+            profileRecordFile = new File(getFilesDir(), "my-voice-sample.m4a");
+            profileRecorder = Build.VERSION.SDK_INT >= 31
+                    ? new MediaRecorder(this) : new MediaRecorder();
+            profileRecorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            profileRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            profileRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            profileRecorder.setAudioSamplingRate(44100);
+            profileRecorder.setAudioEncodingBitRate(96000);
+            profileRecorder.setOutputFile(profileRecordFile.getAbsolutePath());
+            profileRecorder.prepare();
+            profileRecorder.start();
+            profileRecording = true;
+            if (profileRecordButton != null) {
+                profileRecordButton.setText("⏹ وقف وارفع صوتي");
+            }
+            setProfileStatus("بسجل… اقرا الجملة على مهلك بصوتك الطبيعي "
+                    + "(حوالي 15 ل 30 ثانية)، وبعدين دوس «وقف وارفع صوتي».");
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (profileRecording) stopProfileRecordingAndUpload();
+            }, 35000);
+        } catch (Exception e) {
+            profileRecording = false;
+            releaseProfileRecorder();
+            setProfileStatus("معرفناش نبدأ التسجيل: " + e.getMessage());
+        }
+    }
+
+    private void releaseProfileRecorder() {
+        if (profileRecorder != null) {
+            try { profileRecorder.release(); } catch (Exception ignored) {}
+            profileRecorder = null;
+        }
+    }
+
+    private void stopProfileRecordingAndUpload() {
+        if (!profileRecording || profileRecorder == null) return;
+        try {
+            profileRecorder.stop();
+        } catch (Exception e) {
+            profileRecording = false;
+            releaseProfileRecorder();
+            if (profileRecordButton != null) {
+                profileRecordButton.setText("⏺ سجل صوتي");
+            }
+            setProfileStatus("التسجيل كان قصير أو فاضي. اقرا الجملة كلها وحاول تاني.");
+            return;
+        }
+        profileRecording = false;
+        releaseProfileRecorder();
+        if (profileRecordButton != null) {
+            profileRecordButton.setText("⏺ سجل صوتي من جديد");
+            profileRecordButton.setEnabled(false);
+        }
+        if (profileRecordFile == null || !profileRecordFile.isFile()
+                || profileRecordFile.length() == 0) {
+            if (profileRecordButton != null) profileRecordButton.setEnabled(true);
+            setProfileStatus("التسجيل طلع فاضي. حاول تسجل تاني.");
+            return;
+        }
+        setProfileStatus("برفع عينة صوتك لحسابك على السيرفر…");
+        new Thread(() -> {
+            try {
+                JSONObject reply = uploadVoiceProfile(profileRecordFile);
+                runOnUiThread(() -> {
+                    profileHasVoice = true;
+                    JSONObject profile = reply.optJSONObject("profile");
+                    profileUseMine = profile == null
+                            || profile.optBoolean("enabled", true);
+                    saveVoicePrefs();
+                    refreshVoiceProfileUi();
+                    if (profileRecordButton != null) {
+                        profileRecordButton.setEnabled(true);
+                    }
+                    setProfileStatus("تمام، صوتك اتحفظ في حسابك ومش بيتنشر. "
+                            + "ده تقريب لنبرتك، جرّب «شغل عينة» أو افتح اللايف.");
+                    toast("صوتك اتحفظ في حسابك");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (profileRecordButton != null) {
+                        profileRecordButton.setEnabled(true);
+                    }
+                    setProfileStatus("العينة اتسجلت على تليفونك وتقدر تسمعها "
+                            + "بـ«شغل عينة»، بس الرفع للسيرفر ما نفعش: "
+                            + e.getMessage());
+                });
+            }
+        }).start();
+    }
+
+    /** Multipart POST /api/voice/profile: file + consent + prompt. */
+    private JSONObject uploadVoiceProfile(File file) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection)
+                new URL(SERVER + "/api/voice/sample").openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(60000);
+        String boundary = "----XAiVoice" + System.currentTimeMillis();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type",
+                "multipart/form-data; boundary=" + boundary);
+        conn.setRequestProperty("Authorization",
+                "Bearer " + Store.session(this));
+        try (OutputStream out = conn.getOutputStream()) {
+            String head = "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"consent\"\r\n\r\n"
+                    + "true\r\n"
+                    + "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
+                    + VOICE_PROMPT + "\r\n"
+                    + "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"file\"; "
+                    + "filename=\"my-voice.m4a\"\r\n"
+                    + "Content-Type: audio/mp4\r\n\r\n";
+            out.write(head.getBytes(StandardCharsets.UTF_8));
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            }
+            out.write(("\r\n--" + boundary + "--\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        return readJson(conn, "السيرفر لسه ما فعّلش حفظ «صوتي»");
+    }
+
+    private JSONObject readJson(HttpURLConnection conn, String notReady)
+            throws Exception {
+        int status = conn.getResponseCode();
+        InputStream stream = status >= 400
+                ? conn.getErrorStream() : conn.getInputStream();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        if (stream != null) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = stream.read(buffer)) > 0) bytes.write(buffer, 0, read);
+        }
+        String text = bytes.toString("UTF-8");
+        if (status == 404 || status == 405) {
+            throw new IllegalStateException(notReady + " (خطأ " + status + ")");
+        }
+        if (status >= 400) {
+            String detail = "السيرفر رد بخطأ " + status;
+            try {
+                detail = new JSONObject(text).optString("detail", detail);
+            } catch (Exception ignored) {}
+            throw new IllegalStateException(detail);
+        }
+        return text.isEmpty() ? new JSONObject() : new JSONObject(text);
+    }
+
+    private void setUseMyVoice(boolean enabled) {
+        profileUseMine = enabled;
+        saveVoicePrefs();
+        refreshVoiceProfileUi();
+        setProfileStatus(enabled
+                ? "بنفعّل صوتك في اللايف…"
+                : "بنوقف استخدام صوتك في اللايف…");
+        new Thread(() -> {
+            try {
+                JSONObject body = new JSONObject().put("enabled", enabled);
+                Api.post(SERVER, "/api/voice/profile/use", body,
+                        "Bearer " + Store.session(this));
+                runOnUiThread(() -> {
+                    refreshVoiceProfileUi();
+                    setProfileStatus(enabled
+                            ? "تمام، اللايف هيرد بنبرة قريبة من صوتك."
+                            : "تمام، اللايف هيرجع لصوت X AI الأساسي. "
+                              + "عينتك لسه محفوظة لحد ما تحذفها.");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    profileUseMine = !enabled;
+                    saveVoicePrefs();
+                    refreshVoiceProfileUi();
+                    setProfileStatus("ما نفعش نغيّر الإعداد على السيرفر: "
+                            + e.getMessage());
+                });
+            }
+        }).start();
+    }
+
+    private void playVoiceSample() {
+        stopSpeech();
+        File local = profileRecordFile != null ? profileRecordFile
+                : new File(getFilesDir(), "my-voice-sample.m4a");
+        if (!(profileHasVoice && profileUseMine)
+                && local.isFile() && local.length() > 0) {
+            setProfileStatus("دي عينة صوتك اللي سجلتها على تليفونك.");
+            playLocalFile(local);
+            return;
+        }
+        if (!profileHasVoice) {
+            setProfileStatus("لسه مفيش عينة. سجل صوتك الأول وبعدين شغل العينة.");
+            return;
+        }
+        setProfileStatus("بجيب عينة بصوتك من السيرفر…");
+        speak("أهلًا، ده صوتي. أنا إكس ايه آي، وبكلمك بنبرة قريبة من نبرتك.",
+                false, () -> setProfileStatus(
+                        "دي عينة النبرة القريبة من صوتك من السيرفر."));
+    }
+
+    private void playLocalFile(File file) {
+        releasePlayer();
+        try {
+            player = new MediaPlayer();
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnCompletionListener(mp -> releasePlayer());
+            player.setOnErrorListener((mp, what, extra) -> {
+                setProfileStatus("معرفناش نشغل العينة على الجهاز.");
+                return true;
+            });
+            player.prepare();
+            player.start();
+        } catch (Exception e) {
+            setProfileStatus("معرفناش نشغل العينة: " + e.getMessage());
+        }
+    }
+
+    private void deleteVoiceProfile() {
+        if (!profileHasVoice) return;
+        if (!profileDeleteArmed) {
+            profileDeleteArmed = true;
+            if (profileDeleteButton != null) {
+                profileDeleteButton.setText("متأكد؟ دوس تاني للحذف");
+            }
+            setProfileStatus("الحذف هيمسح عينة صوتك من حسابك على السيرفر "
+                    + "ومن تليفونك. دوس «حذف صوتي» تاني للتأكيد.");
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                profileDeleteArmed = false;
+                if (profileDeleteButton != null) {
+                    profileDeleteButton.setText("🗑 حذف صوتي");
+                }
+            }, 6000);
+            return;
+        }
+        profileDeleteArmed = false;
+        if (profileDeleteButton != null) {
+            profileDeleteButton.setText("🗑 حذف صوتي");
+            profileDeleteButton.setEnabled(false);
+        }
+        setProfileStatus("بنحذف صوتك من حسابك…");
+        new Thread(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection)
+                        new URL(SERVER + "/api/voice/profile").openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestMethod("DELETE");
+                conn.setRequestProperty("Authorization",
+                        "Bearer " + Store.session(this));
+                readJson(conn, "السيرفر لسه ما فعّلش حذف «صوتي»");
+                runOnUiThread(() -> {
+                    profileHasVoice = false;
+                    profileUseMine = false;
+                    saveVoicePrefs();
+                    File local = new File(getFilesDir(), "my-voice-sample.m4a");
+                    if (local.exists()) local.delete();
+                    profileRecordFile = null;
+                    refreshVoiceProfileUi();
+                    setProfileStatus("اتحذف صوتك من حسابك ومن تليفونك. "
+                            + "اللايف هيرجع لصوت X AI الأساسي.");
+                    toast("اتحذف صوتك");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    refreshVoiceProfileUi();
+                    setProfileStatus("الحذف ما نفعش على السيرفر: "
+                            + e.getMessage() + ". صوتك لسه محفوظ لحد ما الحذف ينجح.");
+                });
+            }
+        }).start();
     }
 
     /** Owner panel: all users -> their conversations -> messages.
      *  The server enforces owner-only (403 for everyone else). */
     private void showOwnerPanel() {
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(20), dp(20), dp(20), dp(20));
-        root.addView(text("👑 لوحة المالك", 24, WHITE, true));
-        root.addView(text("كل المستخدمين ومحادثاتهم. كل دخول وعرض "
-                + "محادثة بيتسجل في سجل الإدارة.", 14, MUTED, false));
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("👑 لوحة المالك",
+                "كل المستخدمين ومحادثاتهم. كل دخول وعرض محادثة بيتسجل "
+                + "في سجل الإدارة.", "رجوع للإعدادات", v -> showSettings()));
         LinearLayout list = column();
-        root.addView(list);
-        Button back = secondaryButton("ارجع للإعدادات");
-        back.setOnClickListener(v -> showSettings());
-        root.addView(back, match());
+        root.addView(list, match());
+        list.addView(stateCard("⏳", "بيتحمل المستخدمين…", "لحظة واحدة."));
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
-        list.addView(text("بيتحمل المستخدمين…", 15, MUTED, false));
+        animateScreen(scroll);
         new Thread(() -> {
             try {
                 JSONObject reply = Api.get(SERVER, "/api/admin/users?per_page=100",
@@ -1684,28 +2592,35 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     list.removeAllViews();
                     if (users == null || users.length() == 0) {
-                        list.addView(text("لا يوجد مستخدمون", 15, MUTED, false));
+                        list.addView(stateCard("👥", "لا يوجد مستخدمون",
+                                "أول ما حد يسجل هيظهر هنا."));
                         return;
                     }
+                    LinearLayout summary = row(Gravity.START);
+                    summary.addView(pill(users.length() + " مستخدم", GREEN, GREEN_SOFT));
+                    list.addView(summary, match());
                     for (int i = 0; i < users.length(); i++) {
                         JSONObject u = users.optJSONObject(i);
                         if (u == null) continue;
-                        String label = u.optString("username")
-                                + "  •  " + u.optInt("conversations") + " محادثة"
-                                + "  •  " + u.optInt("messages") + " رسالة";
-                        Button b = secondaryButton(label);
+                        String username = u.optString("username");
+                        LinearLayout item = listCard(
+                                username.isEmpty() ? "?" : username.substring(0, 1),
+                                username,
+                                u.optInt("conversations") + " محادثة  •  "
+                                        + u.optInt("messages") + " رسالة");
                         String uid = u.optString("id");
-                        b.setOnClickListener(v ->
-                                showOwnerConversations(uid, u.optString("username")));
-                        list.addView(b, match());
+                        item.setOnClickListener(v ->
+                                showOwnerConversations(uid, username));
+                        list.addView(item, match());
+                        animateIn(item, i * 40L);
                     }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     list.removeAllViews();
-                    list.addView(text("ما اتفتحتش اللوحة: " + e.getMessage()
-                            + "\nاتأكد إنك مسجل بإيميل المالك.",
-                            15, Color.rgb(248, 113, 113), false));
+                    list.addView(stateCard("⚠️", "ما اتفتحتش اللوحة",
+                            e.getMessage()
+                                    + "\nاتأكد إنك مسجل بإيميل المالك."));
                 });
             }
         }).start();
@@ -1713,19 +2628,20 @@ public class MainActivity extends Activity {
 
     private void showOwnerConversations(String userId, String username) {
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(20), dp(20), dp(20), dp(20));
-        root.addView(text("محادثات " + username, 22, WHITE, true));
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar("محادثات " + username,
+                "دوس على أي محادثة عشان تشوف رسائلها.",
+                "رجوع للمستخدمين", v -> showOwnerPanel()));
         LinearLayout list = column();
-        root.addView(list);
-        Button back = secondaryButton("ارجع للمستخدمين");
-        back.setOnClickListener(v -> showOwnerPanel());
-        root.addView(back, match());
+        root.addView(list, match());
+        list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
-        list.addView(text("بيتحمل…", 15, MUTED, false));
+        animateScreen(scroll);
         new Thread(() -> {
             try {
                 JSONObject reply = Api.get(SERVER,
@@ -1735,41 +2651,46 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     list.removeAllViews();
                     if (convs == null || convs.length() == 0) {
-                        list.addView(text("مفيش محادثات", 15, MUTED, false));
+                        list.addView(stateCard("💬", "مفيش محادثات",
+                                "المستخدم ده لسه ما بدأش محادثة."));
                         return;
                     }
                     for (int i = 0; i < convs.length(); i++) {
                         JSONObject cv = convs.optJSONObject(i);
                         if (cv == null) continue;
-                        Button b = secondaryButton(cv.optString("title", "محادثة")
-                                + "  •  " + cv.optInt("messages") + " رسالة");
+                        String title = cv.optString("title", "محادثة");
+                        LinearLayout item = listCard("💬", title,
+                                cv.optInt("messages") + " رسالة");
                         String cid = cv.optString("id");
-                        b.setOnClickListener(v -> showOwnerMessages(
-                                cid, cv.optString("title", "محادثة")));
-                        list.addView(b, match());
+                        item.setOnClickListener(v -> showOwnerMessages(cid, title));
+                        list.addView(item, match());
+                        animateIn(item, i * 40L);
                     }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> toast("فشل: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(stateCard("⚠️", "فشل التحميل", e.getMessage()));
+                });
             }
         }).start();
     }
 
     private void showOwnerMessages(String conversationId, String title) {
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(20), dp(20), dp(20), dp(20));
-        root.addView(text(title, 22, WHITE, true));
+        root.setBackground(screenBg());
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.addView(topBar(title, "رسائل المحادثة بالترتيب.",
+                "رجوع", v -> showOwnerPanel()));
         LinearLayout list = column();
-        root.addView(list);
-        Button back = secondaryButton("ارجع");
-        back.setOnClickListener(v -> showOwnerPanel());
-        root.addView(back, match());
+        root.addView(list, match());
+        list.addView(stateCard("⏳", "بيتحمل…", "لحظة واحدة."));
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
-        list.addView(text("بيتحمل…", 15, MUTED, false));
+        animateScreen(scroll);
         new Thread(() -> {
             try {
                 JSONObject reply = Api.get(SERVER,
@@ -1780,48 +2701,159 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     list.removeAllViews();
                     if (msgs == null || msgs.length() == 0) {
-                        list.addView(text("مفيش رسائل", 15, MUTED, false));
+                        list.addView(stateCard("💬", "مفيش رسائل",
+                                "المحادثة دي فاضية."));
                         return;
                     }
                     for (int i = 0; i < msgs.length(); i++) {
                         JSONObject m = msgs.optJSONObject(i);
                         if (m == null) continue;
-                        list.addView(text(m.optString("role") + ": "
-                                + m.optString("content"), 15, WHITE, false));
+                        boolean mine = "user".equals(m.optString("role"));
+                        LinearLayout item = card();
+                        LinearLayout who = row(Gravity.CENTER_VERTICAL);
+                        who.addView(pill(mine ? "المستخدم" : "X AI",
+                                mine ? BG : GREEN, mine ? GREEN : GREEN_SOFT));
+                        item.addView(who, match());
+                        item.addView(text(m.optString("content"), 15, WHITE, false));
+                        list.addView(item, match());
+                        animateIn(item, Math.min(i, 8) * 35L);
                     }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> toast("فشل: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    list.removeAllViews();
+                    list.addView(stateCard("⚠️", "فشل التحميل", e.getMessage()));
+                });
             }
         }).start();
     }
 
+    // ------------------------------------------------------- design system
     private void animateScreen(View root) {
+        animateIn(root, 0);
+    }
+
+    private void animateIn(View view, long delayMs) {
         AnimationSet enter = new AnimationSet(true);
         enter.addAnimation(new AlphaAnimation(0f, 1f));
-        enter.addAnimation(new TranslateAnimation(0, 0, dp(18), 0));
-        enter.setDuration(300);
-        root.startAnimation(enter);
+        enter.addAnimation(new TranslateAnimation(0, 0, dp(16), 0));
+        enter.setDuration(320);
+        enter.setStartOffset(delayMs);
+        enter.setInterpolator(new DecelerateInterpolator());
+        view.startAnimation(enter);
     }
 
-    private void refreshSettings(TextView status) {
-        status.setText("الحالة: " + (Store.paired(this) ? "مقترن" : "مش مقترن")
-                + (Store.stopped(this) ? " — التحكم موقوف"
-                        : " — التحكم شغال لو الإذن مفعّل"));
+    private void stagger(LinearLayout parent) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            animateIn(parent.getChildAt(i), Math.min(i, 10) * 45L);
+        }
     }
 
-    // -------------------------------------------------------------- helpers
+    private void pulseView(View view, float scale, long durationMs) {
+        ScaleAnimation pulse = new ScaleAnimation(
+                1.0f, scale, 1.0f, scale,
+                Animation.RELATIVE_TO_SELF, 0.5f,
+                Animation.RELATIVE_TO_SELF, 0.5f);
+        pulse.setDuration(durationMs);
+        pulse.setRepeatCount(Animation.INFINITE);
+        pulse.setRepeatMode(Animation.REVERSE);
+        pulse.setInterpolator(new DecelerateInterpolator());
+        view.startAnimation(pulse);
+    }
+
+    private void shake(View view) {
+        TranslateAnimation shake = new TranslateAnimation(
+                -dp(7), dp(7), 0, 0);
+        shake.setDuration(55);
+        shake.setRepeatCount(5);
+        shake.setRepeatMode(Animation.REVERSE);
+        view.startAnimation(shake);
+    }
+
+    /** Press feedback: a soft scale-down that never eats the click. */
+    private void addPressFeedback(View view) {
+        view.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    v.animate().scaleX(0.965f).scaleY(0.965f)
+                            .setDuration(90).start();
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    v.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(140).start();
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        });
+    }
+
+    private GradientDrawable gradient(int[] colors,
+            GradientDrawable.Orientation orientation,
+            int radius, int strokeWidth, int strokeColor) {
+        GradientDrawable bg = new GradientDrawable(orientation, colors);
+        bg.setCornerRadius(radius);
+        if (strokeWidth > 0) bg.setStroke(strokeWidth, strokeColor);
+        return bg;
+    }
+
+    private GradientDrawable screenBg() {
+        return gradient(new int[]{BG2, BG, BG},
+                GradientDrawable.Orientation.TL_BR, 0, 0, 0);
+    }
+
+    private StateListDrawable pressable(int[] normal, int[] pressed,
+            int radius, int strokeColor) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},
+                gradient(new int[]{CARD, CARD},
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        radius, dp(1), BORDER));
+        states.addState(new int[]{android.R.attr.state_pressed},
+                gradient(pressed, GradientDrawable.Orientation.TOP_BOTTOM,
+                        radius, strokeColor == 0 ? 0 : dp(1), strokeColor));
+        states.addState(new int[]{},
+                gradient(normal, GradientDrawable.Orientation.TOP_BOTTOM,
+                        radius, strokeColor == 0 ? 0 : dp(1), strokeColor));
+        return states;
+    }
+
     private LinearLayout column() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         return layout;
     }
 
+    private LinearLayout row(int gravity) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        layout.setGravity(gravity);
+        return layout;
+    }
+
+    private View spacer(int width) {
+        View view = new View(this);
+        view.setLayoutParams(new LinearLayout.LayoutParams(width, dp(1)));
+        return view;
+    }
+
+    private View divider() {
+        View view = new View(this);
+        view.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        params.setMargins(0, dp(6), 0, dp(6));
+        view.setLayoutParams(params);
+        return view;
+    }
+
     private LinearLayout.LayoutParams match() {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        p.setMargins(0, dp(8), 0, dp(8));
+        p.setMargins(0, dp(7), 0, dp(7));
         return p;
     }
 
@@ -1831,75 +2863,280 @@ public class MainActivity extends Activity {
         view.setTextSize(size);
         view.setTextColor(color);
         if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setLineSpacing(dp(2), 1.1f);
-        view.setPadding(0, dp(6), 0, dp(6));
+        view.setLineSpacing(dp(2), 1.12f);
+        view.setPadding(0, dp(5), 0, dp(5));
+        return view;
+    }
+
+    private TextView pill(String value, int fg, int bg) {
+        TextView view = text(value, 12, fg, true);
+        view.setGravity(Gravity.CENTER);
+        view.setSingleLine(true);
+        view.setPadding(dp(12), dp(6), dp(12), dp(6));
+        view.setBackground(gradient(new int[]{bg, bg},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
+                bg == GREEN_SOFT ? GREEN_DARK : BORDER));
+        return view;
+    }
+
+    private void stylePill(TextView view, String value, int fg, int bg) {
+        view.setText(value);
+        view.setTextColor(fg);
+        view.setBackground(gradient(new int[]{bg, bg},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
+                bg == GREEN_SOFT ? GREEN_DARK : BORDER));
+    }
+
+    private LinearLayout card() {
+        LinearLayout layout = column();
+        layout.setPadding(dp(18), dp(16), dp(18), dp(16));
+        layout.setBackground(gradient(new int[]{CARD, SURFACE},
+                GradientDrawable.Orientation.TOP_BOTTOM, dp(24), dp(1), BORDER));
+        layout.setElevation(dp(5));
+        return layout;
+    }
+
+    private LinearLayout sectionHeader(String icon, String title, String sub) {
+        LinearLayout box = column();
+        LinearLayout titleRow = row(Gravity.CENTER_VERTICAL);
+        TextView iconView = text(icon, 17, GREEN, true);
+        iconView.setGravity(Gravity.CENTER);
+        iconView.setPadding(0, dp(7), 0, dp(7));
+        iconView.setBackground(gradient(new int[]{GREEN_SOFT, GREEN_SOFT},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(12), dp(1), GREEN_DARK));
+        titleRow.addView(iconView, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        titleRow.addView(spacer(dp(10)));
+        TextView titleView = text(title, 18, WHITE, true);
+        titleView.setPadding(0, 0, 0, 0);
+        titleRow.addView(titleView, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        box.addView(titleRow);
+        if (sub != null && !sub.isEmpty()) {
+            TextView subView = text(sub, 14, MUTED, false);
+            subView.setPadding(0, dp(6), 0, dp(2));
+            box.addView(subView);
+        }
+        return box;
+    }
+
+    private LinearLayout topBar(String title, String sub,
+            String backLabel, View.OnClickListener backAction) {
+        LinearLayout box = column();
+        LinearLayout titleRow = row(Gravity.CENTER_VERTICAL);
+        TextView titleView = text(title, 26, WHITE, true);
+        titleView.setPadding(0, 0, 0, 0);
+        titleRow.addView(titleView, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button back = secondaryButton("→ " + backLabel);
+        back.setTextSize(13);
+        back.setPadding(dp(14), dp(9), dp(14), dp(9));
+        back.setOnClickListener(backAction);
+        titleRow.addView(back);
+        box.addView(titleRow);
+        if (sub != null && !sub.isEmpty()) {
+            box.addView(text(sub, 14, MUTED, false));
+        }
+        View accent = new View(this);
+        accent.setBackground(gradient(new int[]{GREEN, GREEN_DARK},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0));
+        LinearLayout.LayoutParams accentParams =
+                new LinearLayout.LayoutParams(dp(54), dp(4));
+        accentParams.setMargins(0, dp(4), 0, dp(8));
+        box.addView(accent, accentParams);
+        return box;
+    }
+
+    private LinearLayout listCard(String icon, String title, String sub) {
+        LinearLayout item = row(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(16), dp(14), dp(16), dp(14));
+        item.setBackground(pressable(new int[]{CARD, SURFACE},
+                new int[]{CARD2, CARD}, dp(20), BORDER));
+        item.setElevation(dp(4));
+        item.setClickable(true);
+        item.setFocusable(true);
+        addPressFeedback(item);
+        TextView iconView = text(icon, 16, GREEN, true);
+        iconView.setGravity(Gravity.CENTER);
+        iconView.setPadding(0, dp(8), 0, dp(8));
+        iconView.setBackground(gradient(new int[]{GREEN_SOFT, GREEN_SOFT},
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14), dp(1), GREEN_DARK));
+        item.addView(iconView, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        item.addView(spacer(dp(12)));
+        LinearLayout labels = column();
+        TextView titleView = text(title, 16, WHITE, true);
+        titleView.setSingleLine(true);
+        titleView.setPadding(0, 0, 0, 0);
+        labels.addView(titleView);
+        TextView subView = text(sub, 13, MUTED, false);
+        subView.setSingleLine(true);
+        subView.setPadding(0, dp(2), 0, 0);
+        labels.addView(subView);
+        item.addView(labels, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView chevron = text("‹", 24, FAINT, true);
+        chevron.setPadding(dp(6), 0, dp(6), 0);
+        item.addView(chevron);
+        return item;
+    }
+
+    private LinearLayout stateCard(String icon, String title, String sub) {
+        LinearLayout box = card();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView iconView = text(icon, 34, GREEN, true);
+        iconView.setGravity(Gravity.CENTER);
+        box.addView(iconView, match());
+        TextView titleView = text(title, 18, WHITE, true);
+        titleView.setGravity(Gravity.CENTER);
+        box.addView(titleView, match());
+        TextView subView = text(sub, 14, MUTED, false);
+        subView.setGravity(Gravity.CENTER);
+        box.addView(subView, match());
+        return box;
+    }
+
+    private TextView avatarCircle(String name, int sizeDp) {
+        String initial = name == null || name.trim().isEmpty()
+                ? "X" : name.trim().substring(0, 1).toUpperCase(Locale.US);
+        TextView view = text(initial, sizeDp / 2, BG, true);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(0, 0, 0, 0);
+        view.setBackground(gradient(new int[]{GREEN,
+                Color.rgb(190, 242, 100)},
+                GradientDrawable.Orientation.TL_BR, dp(999), dp(2), GREEN_DARK));
+        view.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         return view;
     }
 
     private EditText input(String hint, int type) {
         EditText view = new EditText(this);
         view.setHint(hint);
-        view.setHintTextColor(MUTED);
+        view.setHintTextColor(FAINT);
         view.setTextColor(WHITE);
+        view.setTextSize(16);
         view.setInputType(type);
         view.setSingleLine(true);
         view.setPadding(dp(16), dp(14), dp(16), dp(14));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(SURFACE);
-        bg.setCornerRadius(dp(16));
-        bg.setStroke(dp(1), BORDER);
-        view.setBackground(bg);
+        view.setBackground(gradient(new int[]{SURFACE, SURFACE},
+                GradientDrawable.Orientation.TOP_BOTTOM, dp(16), dp(1), BORDER));
+        view.setOnFocusChangeListener((v, hasFocus) -> view.setBackground(
+                gradient(new int[]{SURFACE, SURFACE},
+                        GradientDrawable.Orientation.TOP_BOTTOM, dp(16),
+                        dp(hasFocus ? 2 : 1), hasFocus ? GREEN : BORDER)));
         return view;
     }
 
-    /** Quiet round icon button for the header (not a big green slab). */
+    /** Typing / status pill above the composer; hidden when empty. */
+    private void setTyping(String value) {
+        if (typing == null) return;
+        typing.setText(value);
+        boolean show = value != null && !value.trim().isEmpty();
+        typing.setVisibility(show ? View.VISIBLE : View.GONE);
+        typing.clearAnimation();
+        if (show && (value.contains("بيكتب") || value.contains("برفع")
+                || value.contains("بفتح"))) {
+            AlphaAnimation blink = new AlphaAnimation(1f, 0.45f);
+            blink.setDuration(650);
+            blink.setRepeatCount(Animation.INFINITE);
+            blink.setRepeatMode(Animation.REVERSE);
+            typing.startAnimation(blink);
+        }
+    }
+
+    private void refreshSettings(TextView status) {
+        boolean paired = Store.paired(this);
+        boolean stopped = Store.stopped(this);
+        stylePill(status, paired
+                        ? (stopped ? "● مقترن — التحكم موقوف"
+                                : "● مقترن — التحكم شغال لو الإذن مفعّل")
+                        : "○ مش مقترن",
+                paired && !stopped ? GREEN : MUTED,
+                paired && !stopped ? GREEN_SOFT : CARD2);
+    }
+
+    /** Quiet round icon button for headers. */
     private Button iconButton(String glyph, String description) {
+        Button view = roundButton(glyph, WHITE, SURFACE, 19);
+        view.setContentDescription(description);
+        return view;
+    }
+
+    private Button roundButton(String glyph, int fg, int bg, int size) {
         Button view = new Button(this);
         view.setText(glyph);
-        view.setTextColor(WHITE);
-        view.setTextSize(19);
+        view.setTextColor(fg);
+        view.setTextSize(size);
         view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setContentDescription(description);
         view.setPadding(0, 0, 0, 0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(SURFACE);
-        bg.setStroke(dp(1), BORDER);
-        view.setBackground(bg);
+        view.setAllCaps(false);
+        int pressed = bg == GREEN ? GREEN_DARK : CARD2;
+        view.setBackground(pressable(new int[]{bg, bg},
+                new int[]{pressed, pressed}, dp(999),
+                bg == GREEN ? 0 : BORDER));
+        addPressFeedback(view);
         return view;
     }
 
-    /** Main action: white pill, black text — one per screen where possible. */
+    /** Main action: lime gradient pill, black text. */
     private Button primaryButton(String label) {
         Button view = new Button(this);
         view.setText(label);
         view.setTextColor(BG);
         view.setTextSize(16);
         view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setPadding(dp(18), dp(13), dp(18), dp(13));
+        view.setPadding(dp(18), dp(14), dp(18), dp(14));
         view.setAllCaps(false);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(WHITE);
-        bg.setCornerRadius(dp(999));
-        view.setBackground(bg);
+        view.setBackground(pressable(
+                new int[]{GREEN, Color.rgb(190, 242, 100)},
+                new int[]{GREEN_DARK, GREEN}, dp(999), 0));
+        view.setElevation(dp(6));
+        addPressFeedback(view);
         return view;
     }
 
-    /** Quiet action: neutral surface, thin border, white text. */
+    /** Quiet action: layered neutral surface, thin border, white text. */
     private Button secondaryButton(String label) {
         Button view = new Button(this);
         view.setText(label);
         view.setTextColor(WHITE);
         view.setTextSize(15);
         view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setPadding(dp(18), dp(12), dp(18), dp(12));
+        view.setPadding(dp(18), dp(13), dp(18), dp(13));
         view.setAllCaps(false);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(SURFACE);
-        bg.setCornerRadius(dp(999));
-        bg.setStroke(dp(1), BORDER);
-        view.setBackground(bg);
+        view.setBackground(pressable(new int[]{CARD, SURFACE},
+                new int[]{CARD2, CARD}, dp(999), BORDER));
+        addPressFeedback(view);
         return view;
+    }
+
+    private Button dangerButton(String label) {
+        Button view = secondaryButton(label);
+        view.setTextColor(DANGER);
+        view.setBackground(pressable(
+                new int[]{Color.rgb(43, 18, 18), Color.rgb(32, 14, 14)},
+                new int[]{Color.rgb(69, 26, 26), Color.rgb(43, 18, 18)},
+                dp(999), Color.rgb(127, 29, 29)));
+        return view;
+    }
+
+    private Button segmentButton(String label) {
+        Button view = new Button(this);
+        view.setText(label);
+        view.setTextSize(15);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setPadding(dp(14), dp(11), dp(14), dp(11));
+        view.setAllCaps(false);
+        styleSegment(view, false);
+        addPressFeedback(view);
+        return view;
+    }
+
+    private void styleSegment(Button view, boolean selected) {
+        view.setTextColor(selected ? BG : MUTED);
+        view.setBackground(selected
+                ? gradient(new int[]{GREEN, Color.rgb(190, 242, 100)},
+                        GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0)
+                : gradient(new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
+                        GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0));
     }
 
     private int dp(int value) {
@@ -1910,3 +3147,4 @@ public class MainActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 }
+

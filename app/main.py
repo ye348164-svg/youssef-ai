@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -888,6 +888,62 @@ async def send_chat(body: ChatInput):
             "task_id": None, "task_status": None, "approval_id": None,
             "latency_ms": int((_time.monotonic() - _started) * 1000),
         }
+    # Web access at the user's explicit request (search / read a link /
+    # current-info question): real search or SSRF-safe fetch, grounded
+    # answer with source links, formatted results if the model is down,
+    # honest failure instead of invented current facts.
+    from . import web_access
+
+    web_intent = web_access.detect_web_intent(message)
+    if web_intent is not None:
+        import asyncio as _asyncio
+
+        from .tools.base import ToolError as _ToolError
+
+        try:
+            web_result = await _asyncio.to_thread(
+                web_access.run_web_intent, web_intent)
+        except _ToolError as exc:
+            answer = web_access.failure_answer(web_intent, exc)
+            web_result = None
+            provider_name, model_name = "deterministic", (
+                "web_fetch" if web_intent["kind"] == "fetch" else "web_search")
+        if web_result is not None:
+            from .conversation_summary import summary_for as _summary_for
+
+            assembled_web = prompt_assembly.assemble(
+                message, history_messages, summary=_summary_for(cid))
+            prompt_messages = [
+                {"role": "system", "content": assembled_web["system"]},
+                *web_access.grounded_messages(
+                    assembled_web["messages"], message, web_result),
+            ]
+            try:
+                result = await chat(prompt_messages)
+                answer = result.text
+                if "http" not in answer:
+                    answer += "\n" + web_access.sources_suffix(
+                        web_result["sources"])
+                provider_name, model_name = result.provider, result.model
+            except Exception:  # noqa: BLE001 - results are the fallback
+                answer = web_result["fallback_answer"]
+                provider_name, model_name = "deterministic", web_result["tool"]
+        with connect() as c:
+            c.execute(
+                "INSERT INTO messages(conversation_id, role, content, provider, model) "
+                "VALUES (?, 'assistant', ?, ?, ?)",
+                (cid, answer, provider_name, model_name),
+            )
+        return {
+            "conversation_id": cid, "answer": answer,
+            "provider": provider_name, "model": model_name,
+            "fell_back": provider_name == "deterministic",
+            "notice": "", "tool": model_name if provider_name == "deterministic"
+            else web_result["tool"] if web_result else model_name,
+            "sources": web_result["sources"] if web_result else [],
+            "task_id": None, "task_status": None, "approval_id": None,
+            "latency_ms": int((_time.monotonic() - _started) * 1000),
+        }
     routed = _chat_tool_route(message)
     if routed is not None:
         answer = routed["answer"]
@@ -1644,21 +1700,93 @@ async def voice_transcribe(file: UploadFile = File(...), language: str = "ar"):
 class SpeakInput(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     voice: str = Field(default="", max_length=40)
+    use_personal_voice: bool = True
 
 
 @app.post("/api/voice/speak")
 def voice_speak(body: SpeakInput):
+    """Egyptian server TTS (edge-tts, no key, no Google) as MP3.
+
+    The caller's enabled personal tone profile (pitch/rate from their
+    own consented sample) is applied unless use_personal_voice=false.
+    Response headers name the provider/voice that actually answered.
+    """
     from fastapi.responses import Response
 
     from . import voice
 
     try:
-        audio, media_type = voice.speak(body.text, body.voice)
+        info = voice.speak_with_info(body.text, body.voice,
+                                     body.use_personal_voice)
     except voice.VoiceUnavailable as exc:
         raise HTTPException(503, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    return Response(content=audio, media_type=media_type)
+    return Response(
+        content=info["audio"], media_type=info["media_type"],
+        headers={
+            "X-Voice-Provider": info["provider"],
+            "X-Voice-Name": info["voice"],
+            "X-Voice-Personal-Applied": str(info["personal_applied"]).lower(),
+        },
+    )
+
+
+@app.post("/api/voice/sample")
+async def voice_sample_upload(file: UploadFile = File(...),
+                              consent: str = Form(default="")):
+    """Save the caller's own voice sample, only with explicit consent.
+
+    Stored in the caller's isolated workspace, analysed for pitch/rate,
+    and used solely to approximate their tone on the Egyptian TTS voice
+    in their own account. Not published, not downloadable, not shared.
+    """
+    from . import voice
+
+    agreed = consent.strip().lower() in {"true", "1", "yes", "موافق", "اوافق"}
+    audio = await file.read()
+    try:
+        profile = voice.save_personal_sample(
+            audio, file.filename or "sample.wav", consent=agreed)
+    except voice.VoiceUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"saved": True, "profile": profile}
+
+
+@app.get("/api/voice/profile")
+def voice_profile_get():
+    from . import voice
+
+    profile = voice.personal_profile()
+    if not profile:
+        return {"exists": False, "enabled": False,
+                "cloning": "approximation_only", "note": voice.CLONING_NOTE}
+    return profile
+
+
+class PersonalVoiceUseInput(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/voice/profile/use")
+def voice_profile_use(body: PersonalVoiceUseInput):
+    """The use/don't-use button for the caller's personal tone profile."""
+    from . import voice
+
+    profile = voice.set_personal_voice_enabled(body.enabled)
+    if profile is None:
+        raise HTTPException(404, "مفيش عينة صوت شخصية محفوظة لحسابك")
+    return profile
+
+
+@app.delete("/api/voice/profile")
+def voice_profile_delete():
+    """Delete the caller's sample + profile files for real."""
+    from . import voice
+
+    return {"deleted": voice.delete_personal_voice()}
 
 
 @app.get("/api/devices/status")

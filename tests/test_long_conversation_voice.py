@@ -53,13 +53,25 @@ def test_chat_measures_latency(client):
 
 
 def test_voice_unconfigured_is_honest(client, monkeypatch):
+    # No VOICE_API_KEY: Egyptian TTS still works server-side via
+    # edge-tts (mocked here), while STT honestly refuses without a
+    # Groq/configured key. No Google on either path.
     monkeypatch.setattr(config, "VOICE_PROVIDER", "")
     monkeypatch.setattr(config, "VOICE_BASE_URL", "")
     monkeypatch.setattr(config, "VOICE_API_KEY", "")
+    monkeypatch.setattr(voice, "_groq_key", lambda: "")
+    monkeypatch.setattr(voice, "_edge_enabled", lambda: True)
+    monkeypatch.setattr(
+        voice, "_edge_synthesize",
+        lambda text, name, rate, pitch: b"\xff\xf3egyptian-mp3")
     status = client.get("/api/voice/status").json()
-    assert status["configured"] is False and status["reason"]
+    assert status["tts"]["available"] is True
+    assert status["tts"]["requires_key"] is False
+    assert status["stt"]["available"] is False and status["reason"]
+    assert status["google_used"] is False
     speak = client.post("/api/voice/speak", json={"text": "سلام"})
-    assert speak.status_code == 503
+    assert speak.status_code == 200
+    assert speak.headers["x-voice-provider"] == "edge-tts"
     transcribe = client.post(
         "/api/voice/transcribe",
         files={"file": ("voice.webm", b"fake-audio", "audio/webm")},
@@ -98,6 +110,14 @@ def test_voice_with_test_provider(client, monkeypatch):
             return FakeResponse(content=b"ID3-fake-mp3")
 
     monkeypatch.setattr(voice.httpx, "Client", FakeClient)
+    # The configured provider is the fallback: it answers when the free
+    # Egyptian edge-tts path is down.
+    monkeypatch.setattr(voice, "_edge_enabled", lambda: True)
+
+    def dead_edge(text, name, rate, pitch):
+        raise RuntimeError("edge down")
+
+    monkeypatch.setattr(voice, "_edge_synthesize", dead_edge)
     assert client.get("/api/voice/status").json()["configured"] is True
     heard = client.post(
         "/api/voice/transcribe",

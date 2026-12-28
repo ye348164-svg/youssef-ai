@@ -351,6 +351,57 @@ async def stream_reply(
 
             provider_stream = _fast_stream
 
+    # Web access in live/stream too, same rules as /api/chat: explicit
+    # search/link/current-info requests run a real search or SSRF-safe
+    # fetch, the model answers grounded in the sources with links
+    # appended, and formatted results are the fallback if it is down.
+    if not injected and fast is None:
+        from . import web_access
+        from .tools.base import ToolError as _ToolError
+
+        web_intent = web_access.detect_web_intent(message)
+        if web_intent is not None:
+            try:
+                web_result = await asyncio.to_thread(
+                    web_access.run_web_intent, web_intent)
+            except _ToolError as exc:
+                answered["provider"] = "deterministic"
+                answered["model"] = (
+                    "web_fetch" if web_intent["kind"] == "fetch"
+                    else "web_search")
+                _failure = web_access.failure_answer(web_intent, exc)
+
+                async def _web_fail_stream(_messages, _answer=_failure):
+                    yield _answer
+
+                provider_stream = _web_fail_stream
+            else:
+                messages = web_access.grounded_messages(
+                    messages, message, web_result)
+                _base_stream = provider_stream
+                _suffix = "\n" + web_access.sources_suffix(
+                    web_result["sources"])
+                _fallback = web_result["fallback_answer"]
+
+                async def _web_stream(_messages, _base=_base_stream,
+                                      _suffix=_suffix, _fallback=_fallback):
+                    emitted = False
+                    try:
+                        async for piece in _base(_messages):
+                            emitted = True
+                            yield piece
+                    except Exception:  # noqa: BLE001 - results fallback
+                        if emitted:
+                            raise
+                        yield _fallback
+                        return
+                    if emitted:
+                        yield _suffix
+                    else:
+                        yield _fallback
+
+                provider_stream = _web_stream
+
     # A client that reconnects with a cursor gets what it missed before anything
     # new is produced on this connection.
     if last_event_id:

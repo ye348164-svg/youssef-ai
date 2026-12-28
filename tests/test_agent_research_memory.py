@@ -61,6 +61,9 @@ def _serve(monkeypatch, responses, addresses=None):
 
     monkeypatch.setattr(web, "_resolve_host", fake_resolve)
     monkeypatch.setattr(web, "_open_connection", fake_open)
+    # These tests pin the direct resolve-and-pin path; the operator-proxy
+    # path has its own tests and must not leak in from the environment.
+    monkeypatch.setattr(web, "_operator_proxy", lambda: None)
     return seen
 
 
