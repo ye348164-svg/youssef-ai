@@ -60,6 +60,11 @@ _SENTENCE_SPLIT = re.compile(r"[.!؟?؛\n]+")
 # own line, so superseding one does not take its neighbours with it.
 _CLAUSE_SPLIT = re.compile(
     r"\s*[،,]\s*|\s+و(?=(?:بحب|مبحبش|بكره|عايز|قررت|اسمي|ساكن|عندي|لوني|ناوي))")
+_COLORS = frozenset(normalize(c) for c in (
+    "أخضر", "الأخضر", "أزرق", "الأزرق", "أحمر", "الأحمر", "أصفر", "الأصفر",
+    "أسود", "الأسود", "أبيض", "الأبيض", "بني", "البني", "برتقالي",
+    "البرتقالي", "بنفسجي", "البنفسجي", "وردي", "الوردي", "رمادي", "الرمادي",
+    "دهبي", "الدهبي", "فضي", "الفضي", "سماوي", "السماوي", "كحلي", "الكحلي"))
 _QUESTION_START = (
     "إيه", "ايه", "ليه", "إزاي", "ازاي", "فين", "امتى", "إمتى", "مين",
     "هل", "كام", "فاكر", "عارف", "تعرف", "تقدر", "ممكن تقول",
@@ -87,6 +92,12 @@ def _topic(sentence: str) -> str | None:
         return "phone"
     if "عنواني" in text:
         return "address"
+    # «بحب الأخضر» and «لوني المفضل أخضر» are the same slot: a correction
+    # to one must replace the other, not sit next to it contradicting it.
+    if "لوني" in text or "لون" in text.split() or (
+            any(w in text for w in ("بحب", "مبحبش", "المفضل"))
+            and any(c in text.split() for c in _COLORS)):
+        return "fav:color"
     fav = re.search(r"(\S+)\s+المفضل", text)
     if fav:
         word = fav.group(1)
@@ -134,33 +145,45 @@ def _is_statement(sentence: str) -> bool:
     return True
 
 
+def extract_facts(text: str) -> list[dict]:
+    """Fact clauses in one user message: [{text, tier, topic}], in order.
+
+    The same extraction the conversation summary uses, exposed so a fact
+    can also be saved to long-term memory the moment it is said — that is
+    what makes it survive into a brand-new conversation.
+    """
+    facts: list[dict] = []
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return facts
+    clauses = [clause for sentence in _SENTENCE_SPLIT.split(clean)
+               for clause in _CLAUSE_SPLIT.split(sentence)]
+    for sentence in clauses:
+        sentence = sentence.strip(" ،,")
+        if not _is_statement(sentence):
+            continue
+        tier = _priority(sentence)
+        if tier is None:
+            continue
+        if len(sentence) > MAX_FACT_CHARS:
+            sentence = sentence[:MAX_FACT_CHARS].rsplit(" ", 1)[0] + "…"
+        facts.append({
+            "text": sentence,
+            "tier": tier,
+            "topic": _topic(sentence),
+            "key": normalize(sentence),
+        })
+    return facts
+
+
 def _fact_lines(messages: list[dict]) -> list[str]:
     """The summary lines for these messages, budgeted and deduplicated."""
     facts: list[dict] = []
     for message in messages:
         if message.get("role") != "user":
             continue
-        text = " ".join(str(message.get("content") or "").split())
-        if not text:
-            continue
-        clauses = [clause for sentence in _SENTENCE_SPLIT.split(text)
-                   for clause in _CLAUSE_SPLIT.split(sentence)]
-        for sentence in clauses:
-            sentence = sentence.strip(" ،,")
-            if not _is_statement(sentence):
-                continue
-            tier = _priority(sentence)
-            if tier is None:
-                continue
-            if len(sentence) > MAX_FACT_CHARS:
-                sentence = sentence[:MAX_FACT_CHARS].rsplit(" ", 1)[0] + "…"
-            facts.append({
-                "id": int(message["id"]),
-                "text": sentence,
-                "tier": tier,
-                "topic": _topic(sentence),
-                "key": normalize(sentence),
-            })
+        for fact in extract_facts(str(message.get("content") or "")):
+            facts.append({**fact, "id": int(message["id"])})
     # Newest wins: drop an older fact when a newer one fills the same
     # topic slot, repeats it, or says nearly the same thing.
     kept: list[dict] = []

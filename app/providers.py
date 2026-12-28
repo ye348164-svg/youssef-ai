@@ -1108,9 +1108,12 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
         }
         if name in KEYLESS:
             # Reasoning free models spend tokens before the visible reply;
-            # without a ceiling the answer can come back empty. And no
+            # a short-question ceiling (384) is spent thinking and the
+            # visible answer comes back empty — the live Kilo failure.
+            # Give keyless models the full ceiling; a model that stops
+            # early does not generate the difference. And no
             # Authorization header: see _probe_target.
-            body["max_tokens"] = budget
+            body["max_tokens"] = max(budget, min(1024, max(64, int(config.PROVIDER_MAX_OUTPUT_TOKENS))))
             path = "/openai" if name == POLLINATIONS else "/chat/completions"
             return f"{base_url(name)}{path}", {}, body
         return (
@@ -1302,6 +1305,10 @@ def _text_from(name: str, data: dict) -> tuple[str | None, str | None]:
     if name in OPENAI_WIRE:
         choices = data.get("choices") or []
         text = ((choices[0].get("message") or {}).get("content")) if choices else None
+        if isinstance(text, list):  # content parts, not a plain string
+            text = "".join(
+                part.get("text") or "" for part in text
+                if isinstance(part, dict) and part.get("type") in (None, "text"))
         return text, data.get("model") or model_for(name)
     if name == ANTHROPIC:
         blocks = data.get("content") or []
@@ -1342,6 +1349,9 @@ def _stream_pieces(name: str, data: dict) -> tuple[list[str], bool]:
         if not choices:
             return [], False
         piece = ((choices[0].get("delta") or {}).get("content")) or ""
+        if isinstance(piece, list):
+            piece = "".join(part.get("text") or "" for part in piece
+                            if isinstance(part, dict))
         return ([piece] if piece else []), bool(choices[0].get("finish_reason"))
     if name == ANTHROPIC:
         kind = str(data.get("type") or "")
@@ -1381,11 +1391,24 @@ async def _attempt(name: str, messages: list[dict], system: str | None = None) -
             raise _error_from_response(name, response)
         data = response.json()
     text, model = _text_from(name, data)
-    if not isinstance(text, str) or not text.strip():
-        raise ProviderError(name, "the answer had no message content",
-                            transient=name in KEYLESS,
-                            user_message=f"رد {label_for(name)} جه فاضي.")
-    return clean_reply(text), model
+    cleaned = clean_reply(text) if isinstance(text, str) else ""
+    if not cleaned.strip():
+        # A well-formed answer with empty content (the live Kilo reply:
+        # choices present, content ""/null, finish_reason "length") is
+        # transient whoever sent it: retry once, then the next provider
+        # in the chain answers instead of a 503. A body that is not a
+        # chat answer at all stays permanent: retrying cannot fix shape.
+        well_formed = isinstance(text, str) or (
+            name in OPENAI_WIRE and bool(data.get("choices"))
+            and isinstance((data["choices"][0] or {}).get("message"), dict)) or (
+            name == OLLAMA and isinstance(data.get("message"), dict)) or (
+            name == ANTHROPIC and isinstance(data.get("content"), list)) or (
+            name == GEMINI and bool(data.get("candidates")))
+        raise ProviderError(
+            name, "the answer had no message content",
+            transient=well_formed, kind="empty" if well_formed else None,
+            user_message=f"رد {label_for(name)} جه فاضي.")
+    return cleaned, model
 
 
 async def _attempt_stream(name: str, messages: list[dict], system: str | None = None):
@@ -1493,16 +1516,19 @@ async def chat(messages: list[dict], *, system: str | None = None) -> Answer:
         raise ProviderUnavailable([])
     attempts: list[dict] = []
     for name in names:
-        # One bounded try for a keyless provider: its quota is shared per
-        # server IP, and the next keyless provider is the real retry.
-        tries = 1 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
+        # A keyless provider's quota is shared per server IP, so it gets
+        # one try — except an empty reply, which earns exactly one retry
+        # before the next provider in the chain takes over.
+        tries = 2 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         for number in range(1, tries + 1):
             try:
                 text, model = await _attempt(name, messages, system)
             except Exception as exc:  # noqa: BLE001 - classify, then decide
                 failure = _classify(name, exc)
                 attempts.append(_attempt_record(name, failure, number))
-                if failure.transient and number < tries:
+                retryable = failure.transient and (
+                    name not in KEYLESS or failure.kind == "empty")
+                if retryable and number < tries:
                     await asyncio.sleep(_backoff(number))
                     continue
                 # A permanent failure is not retried, and the next provider is
@@ -1536,12 +1562,14 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
         raise ProviderUnavailable([])
     attempts: list[dict] = []
     for name in names:
-        tries = 1 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
+        tries = 2 if name in KEYLESS else max(1, int(config.PROVIDER_MAX_ATTEMPTS))
         number = 1
         while number <= tries:
             emitted = False
             try:
                 async for piece in _attempt_stream(name, messages, system):
+                    if not emitted and not piece.strip():
+                        continue  # leading whitespace is not a reply yet
                     if not emitted:
                         emitted = True
                         _remember(name, model_for(name), streamed=True)
@@ -1553,7 +1581,9 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
                     yield piece
                 if not emitted:
                     # Nothing came out at all: that is a failed attempt, not a reply.
-                    raise ProviderError(name, "the provider returned nothing", transient=True)
+                    raise ProviderError(name, "the provider returned nothing",
+                                        transient=True, kind="empty",
+                                        user_message=f"رد {label_for(name)} جه فاضي.")
                 return
             except Exception as exc:  # noqa: BLE001 - classify, then decide
                 failure = _classify(name, exc)
@@ -1562,7 +1592,9 @@ async def chat_stream(messages: list[dict], *, on_answer=None, system: str | Non
                     # Part of the reply already reached the client. Switching
                     # now would duplicate text, so the stream ends honestly.
                     raise ProviderUnavailable(attempts) from None
-                if failure.transient and number < tries:
+                retryable = failure.transient and (
+                    name not in KEYLESS or failure.kind == "empty")
+                if retryable and number < tries:
                     number += 1
                     await asyncio.sleep(_backoff(number - 1))
                     continue
