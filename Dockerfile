@@ -5,7 +5,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core nodejs \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv/youssef-ai
@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY static ./static
+COPY templates ./templates
 COPY run.py .
 
 RUN useradd --create-home youssef \

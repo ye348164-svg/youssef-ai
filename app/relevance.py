@@ -93,6 +93,7 @@ ARABIC_STOPWORDS = """
 الذين اللي ما ماذا لماذا ليه ليش متى اين أين كيف هل نعم ممكن يا و او أو ثم قد
 لقد لا لم لن ليس كل بعض غير بين عند عندما مع بعد قبل حتى حتي زي برضو كمان بس
 مش مفيش فيه فيها عشان علشان يعني خلاص طب كده كذا ايه إيه ايش ازيك إزيك ازاي
+فين امتى إمتى مين كام انهي أي
 عامل حكاية حكايه بتاع بتاعة
 """
 
@@ -153,6 +154,22 @@ SYNONYM_GROUPS = (
     ("كتاب", "book"),
     ("كمبيوتر", "حاسوب", "لابتوب", "computer", "laptop"),
     ("اسم", "name"),
+    ("ساكن", "عايش", "عنوان", "منطقه", "حي"),
+    ("سن", "عمر", "عمرك", "سنك"),
+    ("مفضل", "المفضل"),
+    ("مبحبش", "بكره", "كره"),
+    ("امتحان", "اختبار"),
+    ("مشروع", "ابلكيشن", "تطبيق", "برنامج", "app"),
+    ("لعبه", "جيم", "game"),
+    ("اخويا", "اخي", "اخ"),
+    ("اختي", "اخت"),
+    ("ماما", "امي", "والدتي"),
+    ("بابا", "ابويا", "والدي"),
+    ("كوره", "كره قدم", "football"),
+    ("مذاكره", "دراسه", "study"),
+    ("فلوس", "جنيه", "مصروف"),
+    ("معاد", "موعد", "ميعاد"),
+    ("عايز", "نفسي", "هدف", "حلم"),
 )
 _SYNONYMS: dict[str, frozenset] = {}
 for _group in SYNONYM_GROUPS:
@@ -215,19 +232,40 @@ def token_expression(tokens: list[str]) -> str:
 
 # ---------------------------------------------------------------- the gate
 def _bare(word: str) -> str:
-    """The word without the Arabic definite article: العربية -> عربيه."""
+    """The word without its attached و/ف and definite article.
+
+    ولوني -> لوني، والمفضل -> مفضل. Short words keep their first letter:
+    وقت and ورد are words, not و + قت/رد.
+    """
+    if len(word) >= 4 and word[0] in "وف":
+        word = word[1:]
     return word[2:] if word.startswith("ال") and len(word) > 4 else word
 
 
-def contains(token: str, pool: set[str]) -> bool:
-    """Whether a row contains this word, allowing a plural or a verb ending."""
-    bare_pool = {_bare(word) for word in pool}
+def _bare_pool(pool: set[str]) -> set[str]:
+    return {_bare(word) for word in pool}
+
+
+def contains(token: str, pool: set[str], bare_pool: set[str] | None = None) -> bool:
+    """Whether a row contains this word, allowing endings and the article.
+
+    Egyptian attaches things to words: the article (المفضل/مفضل), a
+    possessive (لوني/لون، بحبه/بحب), a plural. A token matches when it or
+    its bare form is in the row, when a row word starts with it, or when
+    it starts with a row word of at least three letters.
+    """
+    if bare_pool is None:
+        bare_pool = _bare_pool(pool)
     token = _bare(token)
     if token in pool or token in bare_pool:
         return True
     if len(token) < PREFIX_FROM:
         return False
-    return any(word.startswith(token) for word in bare_pool)
+    return any(
+        word.startswith(token) or (len(word) >= PREFIX_FROM
+                                   and token.startswith(word))
+        for word in bare_pool
+    )
 
 
 def matched(tokens: list[str], content: str) -> int:
@@ -235,9 +273,10 @@ def matched(tokens: list[str], content: str) -> int:
     if not tokens:
         return 0
     pool = set(words(content))
+    bare_pool = _bare_pool(pool)
     return sum(
         1 for token in tokens
-        if any(contains(word, pool) for word in synonyms_of(token))
+        if any(contains(word, pool, bare_pool) for word in synonyms_of(token))
     )
 
 
@@ -314,7 +353,10 @@ def select(
         score = hits / len(tokens)
         # At least one content word has to match, whatever the floor says; the
         # floor then decides how much of the message that word has to cover.
-        if hits <= 0 or score + 1e-9 < floor:
+        if hits <= 0:
+            continue
+        if score + 1e-9 < floor and not (hits >= 2 and score >= 0.34
+                                         and floor <= 0.5):
             continue
         item = dict(candidate)
         item["coverage"] = round(score, 3)

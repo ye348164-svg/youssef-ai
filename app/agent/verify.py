@@ -34,6 +34,14 @@ def verify_result(tool: str, args: dict, output) -> tuple[bool, str]:
             return _verify_code_test(output)
         if tool == "project_scaffold":
             return _verify_scaffold(output)
+        if tool == "project_build":
+            return _verify_build(output)
+        if tool == "workspace_zip":
+            return _verify_zip(output)
+        if tool == "project_verify":
+            if isinstance(output, dict) and output.get("ok") is True:
+                return True, "every project check passed"
+            return False, "project checks failed"
         if tool == "media_info":
             return _verify_media_info(output)
         if tool == "chart_svg":
@@ -146,6 +154,36 @@ def _verify_scaffold(output) -> tuple[bool, str]:
     return True, "every scaffolded file is on disk"
 
 
+def _verify_build(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not output.get("files"):
+        return False, "the build did not report files"
+    for relative in output["files"]:
+        if not Path(resolve_path(relative)).is_file():
+            return False, "a built file is not on disk"
+    if not (output.get("tests") or {}).get("ok"):
+        return False, "the build did not pass its tests"
+    if output.get("zip") and not Path(resolve_path(output["zip"])).is_file():
+        return False, "the delivery ZIP is not on disk"
+    return True, "multi-file project built, tested and on disk"
+
+
+def _verify_zip(output) -> tuple[bool, str]:
+    import zipfile
+
+    if not isinstance(output, dict) or not output.get("zip"):
+        return False, "the zip tool did not report a ZIP"
+    target = Path(resolve_path(output["zip"]))
+    if not target.is_file() or target.stat().st_size == 0:
+        return False, "the ZIP is not on disk"
+    try:
+        with zipfile.ZipFile(target) as archive:
+            if archive.testzip() is not None or not archive.namelist():
+                return False, "the ZIP is corrupt or empty"
+    except zipfile.BadZipFile:
+        return False, "the ZIP is corrupt"
+    return True, "the ZIP is valid and downloadable"
+
+
 def _verify_media_info(output) -> tuple[bool, str]:
     if not isinstance(output, dict) or not output.get("kind"):
         return False, "the media inspection did not identify the file"
@@ -165,9 +203,14 @@ def _verify_video(args: dict, output) -> tuple[bool, str]:
     path = args.get("output")
     if not isinstance(path, str) or not Path(resolve_path(path)).is_file():
         return False, "the video file is not on disk"
-    if Path(resolve_path(path)).stat().st_size == 0:
+    target = Path(resolve_path(path))
+    if target.stat().st_size == 0:
         return False, "the video file is empty"
-    return True, "the video file is on disk"
+    with target.open("rb") as handle:
+        head = handle.read(12)
+    if len(head) < 12 or head[4:8] != b"ftyp":
+        return False, "the video file is not a real MP4"
+    return True, "the video file is a real MP4 on disk"
 
 
 def _verify_device_status(output) -> tuple[bool, str]:

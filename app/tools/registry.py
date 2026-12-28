@@ -14,6 +14,7 @@ from .base import (
     TIER_READ_ONLY,
 )
 from .calculator import CALCULATOR_TOOL
+from .creation import CREATION_TOOLS
 from .dev_media import DEV_MEDIA_TOOLS
 from .memory_tools import MEMORY_TOOLS
 from .practical import PRACTICAL_TOOLS
@@ -82,5 +83,7 @@ def build_default_registry() -> ToolRegistry:
     for tool in VIDEO_TOOLS:
         registry.register(tool)
     for tool in PRACTICAL_TOOLS:
+        registry.register(tool)
+    for tool in CREATION_TOOLS:
         registry.register(tool)
     return registry

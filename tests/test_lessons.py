@@ -167,7 +167,7 @@ def test_the_sections_are_assembled_in_the_fixed_order():
         source_kind="tool_failure",
     )
     system = prompt_assembly.assemble("marker-ORDER English please")["system"]
-    base_at = system.index("YOUSSEF AI")
+    base_at = system.index("X AI")
     context_at = system.index("[[SECTION:user-context]]")
     lessons_at = system.index("[[SECTION:lessons|advisory-only]]")
     assert base_at < context_at < lessons_at
@@ -277,7 +277,7 @@ def test_the_base_layer_is_versioned_and_a_silent_edit_is_refused(tmp_path):
     shutil.copy(base_layer.PIN_FILE, pin_copy)
 
     loaded = base_layer.load(base_copy, pin_copy)
-    assert loaded["version"] == "base-4"
+    assert loaded["version"] == "base-5"
     assert len(loaded["sha256"]) == 64
 
     # An edit that does not update the pin is refused, not warned about.

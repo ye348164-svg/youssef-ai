@@ -39,7 +39,7 @@ SEMANTICALLY_REQUIRED = frozenset({"path", "content", "expression", "url", "quer
 # Above this many optional arguments the grammar carries one canonical order
 # instead of every subset: 2**n alternatives stop being worth their size, and a
 # plan that names an optional argument out of order is rare next to that cost.
-MAX_OPTIONAL_SUBSETS = 4
+MAX_OPTIONAL_SUBSETS = 3
 
 # The step ceiling the planner enforces. The grammar takes the real limit as an
 # argument; this is only the default.

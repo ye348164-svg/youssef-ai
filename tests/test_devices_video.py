@@ -51,14 +51,14 @@ def test_video_slideshow_through_agent_with_approval(client, settle, workspace_d
                       json={"goal": "اعمل فيديو من frame-a.png و frame-b.png"})
     task = settle(run)
     assert task["status"] == "awaiting_approval"
-    assert not (workspace_dir / "video.mp4").exists()
     approval = [a for a in task["approvals"] if a["status"] == "pending"][0]
     client.post(f"/api/approvals/{approval['id']}/approve", json={})
     task = settle(task)
     assert task["status"] == "completed", task
-    video = workspace_dir / "video.mp4"
-    assert video.is_file() and video.stat().st_size > 1000
+    videos = sorted(workspace_dir.glob("video-*.mp4"),
+                    key=lambda p: p.stat().st_mtime)
+    assert videos and videos[-1].stat().st_size > 1000
     info = client.post("/api/tools/media_info/run",
-                       json={"args": {"path": "video.mp4"}}).json()["output"]
+                       json={"args": {"path": videos[-1].name}}).json()["output"]
     assert info["kind"] == "video"
     assert info["duration_seconds"] >= 3

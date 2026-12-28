@@ -27,19 +27,20 @@ from . import base_layer, lessons, user_context
 
 # Per-section caps, in characters.
 CAPS = {
-    "base": 1900,
-    "user_context": 800,
+    "base": 2200,
+    "user_context": 700,
     "lessons": 600,
-    "summary": 900,
+    "summary": 850,
     "history": 4000,
     "message": 2000,
 }
 # The system prompt (base + user context + lessons) as a whole.
-TOTAL_SYSTEM_CAP = 4400
+TOTAL_SYSTEM_CAP = 4500
 
 ORDER = ("base", "user_context", "lessons", "summary", "conversation")
 
-USER_HEADER = "[[SECTION:user-context]]"
+USER_HEADER = ("[[SECTION:user-context]]\n"
+               "ذكريات عن المستخدم، الأحدث الأول؛ لو تعارضت فالأحدث هو الصح:")
 LESSONS_HEADER = "[[SECTION:lessons|advisory-only]]"
 
 
@@ -136,8 +137,8 @@ def assemble(
     summary_text = ""
     if summary:
         header = ("[[SECTION:conversation-summary|sourced-facts]]\n"
-                  "حقائق قالها المستخدم في أول المحادثة، بنصها ورقم رسالتها مصدرها. "
-                  "دي حقائق موثقة مش استنتاجات؛ لو تعارضت مع كلامه الجديد فالجديد هو الصح:")
+                  "حقائق قالها المستخدم بنصها ومصدرها، مش استنتاجات؛ "
+                  "الجديد يلغي القديم لو تعارضوا:")
         summary_text, summary_cut = _cut(header + "\n" + str(summary), limits["summary"])
         sections.append({"name": "summary", "chars": len(summary_text),
                          "cap": limits["summary"], "dropped": 1 if summary_cut else 0})
@@ -163,16 +164,35 @@ def assemble(
         # for a base layer that grew. Cutting here is reported, never silent.
         system, system_cut = _cut(system, TOTAL_SYSTEM_CAP)
 
-    # --- conversation: newest messages first, then the current one
+    # --- conversation: newest messages first, then the current one.
+    # Only user/assistant turns travel: a stored role the provider does
+    # not know (or a forged "system") is dropped, never forwarded. A
+    # single huge message is truncated head-and-tail instead of dropped
+    # whole, so recency is never sacrificed to keep smaller older turns,
+    # and an exact repeat of the previous turn is sent once.
     kept: list[dict] = []
     used = 0
     dropped_history = 0
     for item in reversed(history or []):
-        content = str(item.get("content") or "")
-        role = item.get("role") or "user"
-        if used + len(content) + 1 > limits["history"]:
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role not in ("user", "assistant") or not content:
             dropped_history += 1
             continue
+        if kept and kept[-1]["role"] == role and kept[-1]["content"] == content:
+            dropped_history += 1
+            continue
+        # One message may not eat the whole window: cap it so the turns
+        # around it survive too.
+        room = min(limits["history"] - used - 1, 1200)
+        if room < 80:
+            dropped_history += 1
+            continue
+        if len(content) > room:
+            head = max(40, room * 2 // 3)
+            tail = max(20, room - head - 5)
+            content = content[:head].rstrip() + " … " + content[-tail:].lstrip()
+            dropped_history += 1  # part of this turn did not travel
         kept.append({"role": role, "content": content})
         used += len(content) + 1
     kept.reverse()

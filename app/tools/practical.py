@@ -208,46 +208,155 @@ def image_poster(path: str, title: str, subtitle: str = "") -> dict:
             "bytes": target.stat().st_size}
 
 
-def text_video(output: str, title: str, scenes: str = "") -> dict:
-    """Make a real vertical MP4 locally from animated YE title scenes."""
+_VIDEO_STYLES = {
+    # style: (gradient colours, accent) — local animated scenes, honestly
+    # labelled: this is motion graphics with rendered text, not generated
+    # footage.  Real generation is video_generate with a provider key.
+    "cinematic": (("0x05070d", "0x12314d", "0x7c2d12"), "white"),
+    "anime": (("0x1e1b4b", "0x7c3aed", "0xec4899"), "white"),
+    "cartoon": (("0x0ea5e9", "0x22c55e", "0xfacc15"), "white"),
+    "animation": (("0x111827", "0x0f766e", "0xa3e635"), "white"),
+    "explainer": (("0x0f172a", "0x1d4ed8", "0x38bdf8"), "white"),
+    "social": (("0x0a0a0c", "0x365314", "0xa3e635"), "white"),
+}
+_VIDEO_SIZES = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960)}
+
+
+def _video_font() -> str:
+    """An Arabic-capable font file for drawtext, if the host has one."""
+    import glob
+    import os
+
+    candidates = [os.getenv("VIDEO_FONT", "")]
+    for pattern in ("/usr/share/fonts/**/NotoSansArabic-Bold.ttf",
+                    "/usr/share/fonts/**/NotoSansArabic-Regular.ttf",
+                    "/usr/share/fonts/**/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/**/LiberationSans-Bold.ttf"):
+        candidates.extend(sorted(glob.glob(pattern, recursive=True)))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return ""
+
+
+def _wrap_scene(text: str, width_chars: int) -> str:
+    import textwrap
+
+    lines = []
+    for chunk in text.splitlines() or [text]:
+        lines.extend(textwrap.wrap(chunk, width=width_chars) or [""])
+    return "\n".join(lines[:6])
+
+
+def _srt_time(seconds: float) -> str:
+    ms = int(round(seconds * 1000))
+    return (f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:"
+            f"{ms // 1000 % 60:02d},{ms % 1000:03d}")
+
+
+def text_video(output: str, title: str, scenes: str = "",
+               style: str = "social", seconds: int = 0,
+               aspect_ratio: str = "9:16") -> dict:
+    """Make a real local MP4: animated gradient scenes, rendered Arabic text,
+    progress bar, scene counter, soft generated music bed and an .srt file.
+
+    This is motion graphics rendered by ffmpeg on the server — not AI
+    generated footage; that path is video_generate with a provider key.
+    """
     if shutil.which("ffmpeg") is None:
         raise ToolError("ffmpeg مش متاح على السيرفر ده")
     target = _safe_output(output, ".mp4")
-    lines = [line.strip() for line in (scenes or title).splitlines() if line.strip()]
-    if not lines:
-        lines = [title or "YOUSSEF AI"]
-    lines = lines[:6]
-    # Pure-Python PPM scenes: dark background, green circle/block. Text is
-    # carried in the chat result; Arabic shaping in ffmpeg drawtext is not
-    # reliable across free hosts, so no fake rendered Arabic is claimed.
-    image_paths = []
-    for index, _line in enumerate(lines):
-        width, height = 720, 1280
-        ppm = target.with_name(f".scene-{index}.ppm")
-        pixels = bytearray()
-        cx, cy, radius = 540, 260 + index * 45, 130
-        for y in range(height):
-            for x in range(width):
-                if (x - cx) ** 2 + (y - cy) ** 2 < radius ** 2:
-                    pixels += bytes((163, 230, 53))
-                elif 760 < y < 790 and 80 < x < 80 + 90 * (index + 1):
-                    pixels += bytes((163, 230, 53))
-                else:
-                    pixels += bytes((10, 10, 12))
-        ppm.write_bytes(f"P6\n{width} {height}\n255\n".encode() + pixels)
-        image_paths.append(ppm)
+    style = style if style in _VIDEO_STYLES else "social"
+    aspect = aspect_ratio if aspect_ratio in _VIDEO_SIZES else "9:16"
+    width, height = _VIDEO_SIZES[aspect]
+    raw = [line.strip() for line in re.split(r"[\n؛;]+", scenes or title)
+           if line.strip()]
+    if not raw:
+        raw = [title or "X AI"]
+    # Title scene first, then up to five content scenes (deduplicated).
+    scene_texts = [title.strip() or raw[0]]
+    for line in raw:
+        if line != scene_texts[0] and len(scene_texts) < 6:
+            scene_texts.append(line)
+    if len(scene_texts) == 1 and len(raw[0]) > 60:
+        scene_texts.append(raw[0])
+    total = max(3, min(int(seconds or 0), 30)) or max(5, len(scene_texts) * 3)
+    per_scene = total / len(scene_texts)
+    colours, accent = _VIDEO_STYLES[style]
+    font = _video_font()
+    font_arg = f"fontfile='{font}':" if font else "font='Sans':"
+    wrap_chars = 20 if aspect == "9:16" else 34
+    font_size = 54 if aspect == "9:16" else 48
+    text_files = []
+    argv = ["ffmpeg", "-y"]
+    filters = []
     try:
-        from .dev_media import video_slideshow
-        relative = [str(path.relative_to(workspace_root())) for path in image_paths]
-        result = video_slideshow(",".join(relative), output,
-                                 seconds_per_image=2, style="social")
+        for index, scene in enumerate(scene_texts):
+            text_file = target.with_name(f".scene-{index}.txt")
+            text_file.write_text(_wrap_scene(scene, wrap_chars),
+                                 encoding="utf-8")
+            text_files.append(text_file)
+            argv += ["-f", "lavfi", "-i",
+                     f"gradients=s={width}x{height}:c0={colours[0]}:"
+                     f"c1={colours[1]}:c2={colours[2]}:nb_colors=3:"
+                     f"speed=0.012:duration={per_scene:.3f}:r=30"]
+            fade_out = max(per_scene - 0.4, 0.1)
+            progress = int(width * (index + 1) / len(scene_texts))
+            filters.append(
+                f"[{index}:v]drawbox=x=0:y=ih-16:w=iw:h=12:"
+                f"color=white@0.18:t=fill,"
+                f"drawbox=x=0:y=ih-16:w={progress}:h=12:"
+                f"color=0xa3e635@0.95:t=fill,"
+                f"drawtext={font_arg}textfile='{text_file}':expansion=none:"
+                f"fontsize={font_size}:fontcolor={accent}:"
+                f"borderw=2:bordercolor=black@0.45:line_spacing=14:"
+                f"x=(w-text_w)/2:y=(h-text_h)/2:"
+                f"alpha='if(lt(t,0.4),t/0.4,if(gt(t,{fade_out:.3f}),"
+                f"max(0,({per_scene:.3f}-t)/0.4),1))',"
+                f"drawtext={font_arg}text='{index + 1} - {len(scene_texts)}':"
+                f"expansion=none:fontsize=30:fontcolor=white@0.85:"
+                f"x=w-text_w-36:y=36,format=yuv420p[v{index}]")
+        # Soft two-note music bed, generated locally (no external audio).
+        argv += ["-f", "lavfi", "-i",
+                 "aevalsrc=0.25*sin(2*PI*220*t)+0.18*sin(2*PI*330*t)"
+                 f":duration={total}:sample_rate=48000"]
+        joined = "".join(f"[v{i}]" for i in range(len(scene_texts)))
+        filters.append(f"{joined}concat=n={len(scene_texts)}:v=1:a=0[vout]")
+        audio_index = len(scene_texts)
+        filters.append(
+            f"[{audio_index}:a]volume=0.16,afade=t=in:d=0.5,"
+            f"afade=t=out:st={max(total - 1, 0)}:d=1[aout]")
+        argv += ["-filter_complex", ";".join(filters),
+                 "-map", "[vout]", "-map", "[aout]", "-r", "30",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                 "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+                 "-t", str(total), str(target)]
+        proc = subprocess.run(argv, capture_output=True, timeout=120,
+                              env=scrub_environment())
+    except subprocess.TimeoutExpired:
+        raise ToolError("عمل الفيديو المحلي خد أكتر من ١٢٠ ثانية ووقف") from None
     finally:
-        for path in image_paths:
+        for path in text_files:
             path.unlink(missing_ok=True)
-    result.update({"title": title, "scenes": lines,
-                   "kind": "local animated title video"})
-    return result
-
+    if proc.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        tail = (proc.stderr or b"").decode("utf-8", "replace")[-400:]
+        raise ToolError(f"ffmpeg معرفش يعمل الفيديو: {tail.strip()}")
+    captions = target.with_suffix(".srt")
+    captions.write_text("".join(
+        f"{i + 1}\n{_srt_time(i * per_scene)} --> "
+        f"{_srt_time((i + 1) * per_scene)}\n{scene}\n\n"
+        for i, scene in enumerate(scene_texts)), encoding="utf-8")
+    from .dev_media import media_info
+    info = media_info(output)
+    return {"output": output, "title": title, "scenes": scene_texts,
+            "style": style, "aspect_ratio": aspect,
+            "width": width, "height": height,
+            "duration_seconds": info.get("duration_seconds") or total,
+            "bytes": target.stat().st_size, "provider": "local-ffmpeg",
+            "captions": str(captions.relative_to(workspace_root())),
+            "kind": "local animated video with rendered text and music",
+            "note": ("فيديو محلي متحرك بنص ظاهر وموسيقى مولّدة محليًا؛ "
+                     "التوليد السينمائي/الأنمي الحقيقي محتاج مفتاح مزود")}
 
 def phone_command(action: str, app: str = "", contact: str = "",
                   text: str = "") -> dict:
@@ -293,8 +402,12 @@ PRACTICAL_TOOLS = [
     Tool(name="image_poster", description="اعمل صورة بوستر SVG بهوية YE.",
          params={"path": "مسار .svg", "title": "العنوان", "subtitle": "عنوان فرعي"},
          func=image_poster, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_WORKSPACE),
-    Tool(name="text_video", description="اعمل فيديو عمودي MP4 محلي من مشاهد عنوان متحركة.",
-         params={"output": "مسار .mp4", "title": "العنوان", "scenes": "مشهد في كل سطر"},
+    Tool(name="text_video",
+         description=("اعمل فيديو MP4 محلي متحرك بنص عربي ظاهر وموسيقى وترجمة "
+                      "SRT، بأنماط سينمائي/أنمي/كرتون/شرح/سوشيال."),
+         params={"output": "مسار .mp4", "title": "العنوان",
+                 "scenes": "مشهد في كل سطر", "style": "cinematic/anime/cartoon/explainer/social",
+                 "seconds": "المدة الكلية (٣-٣٠)", "aspect_ratio": "9:16 أو 16:9 أو 1:1"},
          func=text_video, tier=TIER_DESTRUCTIVE, sandbox=SANDBOX_PROCESS, timeout=130),
     Tool(name="phone_command", description="ابعت أمر لتليفون المستخدم المقترن بإذنه.",
          params={"action": "open/send/type/back/home", "app": "التطبيق",

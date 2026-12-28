@@ -44,7 +44,7 @@ def test_android_settings_has_create_show_copy_then_pair():
         assert needle in java
     assert java.index("إنشاء رمز إقران") < java.index("رمز الإقران (6 أرقام)")
     assert java.index("رمز الإقران (6 أرقام)") < java.index(
-        'greenButton("اقرن التليفون")'
+        'primaryButton("اقرن التليفون")'
     )
 
 

@@ -16,15 +16,18 @@ def test_scaffold_then_search_then_test_through_agent(client, settle, workspace_
     # scaffold is destructive-tier: it parks for approval, nothing created yet
     assert task["status"] == "awaiting_approval"
     assert not (workspace_dir / name).exists()
-    approval = [a for a in task["approvals"] if a["status"] == "pending"][0]
-    client.post(f"/api/approvals/{approval['id']}/approve", json={})
-    task = settle(task)
+    # Creation agent: approve the build, then approve the ZIP delivery.
+    for _ in range(2):
+        approval = [a for a in task["approvals"] if a["status"] == "pending"][0]
+        client.post(f"/api/approvals/{approval['id']}/approve", json={})
+        task = settle(task)
     assert task["status"] == "completed", task
     assert (workspace_dir / name / "main.py").is_file()
-    assert (workspace_dir / name / "test_main.py").is_file()
+    assert (workspace_dir / name / "tests" / "test_service.py").is_file()
+    assert (workspace_dir / f"{name}.zip").is_file()
 
     search = settle(client.post(
-        "/api/agent/run", json={"goal": 'دور في الكود: "hello from"'}))
+        "/api/agent/run", json={"goal": 'دور في الكود: "TaskService"'}))
     assert search["status"] == "completed", search
     assert name in (search["result"] or "")
 

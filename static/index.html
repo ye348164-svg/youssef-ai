@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>YOUSSEF AI</title>
+<title>X AI</title>
+<meta name="description" content="X AI — مساعدك الشخصي">
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
 <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#0a0b0d">
 <style>
 :root{
   color-scheme:dark;
@@ -285,13 +286,13 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
 </head>
 <body>
 <div id="waking" hidden style="position:fixed;inset:0;z-index:99;place-items:center;background:rgba(7,8,15,.92);text-align:center;padding:24px">
-  <div><div style="font-size:34px;margin-bottom:12px">⏳</div>
+  <div><img src="/static/icon-192.png" alt="X AI" style="width:72px;height:72px;border-radius:20px;margin-bottom:14px">
   <div style="font-size:20px;font-weight:800;margin-bottom:8px">السيرفر بيصحى…</div>
-  <div style="color:var(--muted);line-height:1.9">YOUSSEF AI شغال على استضافة مجانية بتنام لما محدش يستخدمها.<br>أول فتح بعد النوم ممكن ياخد حوالي دقيقة، وبعدها بيبقى سريع. استنى شوية وما تقفلش الصفحة.</div></div>
+  <div style="color:var(--muted);line-height:1.9">X AI شغال على استضافة مجانية بتنام لما محدش يستخدمها.<br>أول فتح بعد النوم ممكن ياخد حوالي دقيقة، وبعدها بيبقى سريع. استنى شوية وما تقفلش الصفحة.</div></div>
 </div>
 <div class="shell">
   <aside class="side">
-    <div class="brand"><img class="dot" src="/static/icon-192.png" alt="YOUSSEF AI"><div>YOUSSEF <span>AI</span></div></div>
+    <div class="brand"><img class="dot" src="/static/icon-192.png" alt="X AI"><div class="brand-name">X <span>AI</span></div><span class="owner-mark" title="علامة صاحب المشروع">YE</span></div>
     <nav class="nav" id="nav">
       <button data-view="chat" class="active"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 12.5h4"/></svg></span><span data-i18n="nav.chat">المحادثة</span></button>
       <button data-view="dash"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.2"/></svg></span><span data-i18n="nav.dash">اللوحة</span></button>
@@ -304,7 +305,7 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
       <button data-view="audit"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h9l5 5v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M14 4.5v5h5"/><path d="M7.5 13h6M7.5 16.5h4"/></svg></span><span data-i18n="nav.audit">التدقيق</span></button>
       <button data-view="settings"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h9M19 7.5h1M4 16.5h3M13 16.5h7"/><circle cx="16" cy="7.5" r="2.4"/><circle cx="10" cy="16.5" r="2.4"/></svg></span><span data-i18n="nav.settings">الإعدادات</span></button>
     </nav>
-    <div class="foot">YOUSSEF AI<br><span data-i18n="foot.local">يعمل على جهازك، بدون سحابة</span><br><button class="btn ghost" class="btn ghost lang-toggle" type="button" style="margin-top:8px">English</button></div>
+    <div class="foot">X AI · <span class="owner-mark">YE</span><br><span data-i18n="foot.local">يعمل على جهازك، بدون سحابة</span><br><button class="btn ghost lang-toggle" type="button" style="margin-top:8px">English</button></div>
   </aside>
 
   <main class="main">
@@ -320,13 +321,13 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
       </div>
       <div class="chat-wrap">
         <div class="messages" id="messages">
-          <div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>
+          <div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اطلب لعبة أو فيديو أو تطبيق.<br>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>
           <!-- the gate sits inside the conversation, above the composer, so a long
                preview scrolls with the thread instead of hiding under the input -->
           <div id="approvals-inline"></div>
         </div>
         <form class="composer" id="composer">
-          <textarea id="prompt" rows="1" placeholder="اكتب رسالتك…" aria-label="رسالتك"></textarea>
+          <textarea id="prompt" rows="1" placeholder="اسأل X AI…" aria-label="رسالتك"></textarea>
           <button class="mic" id="mic" type="button" aria-label="تحدث" title="تحدث">🎙</button>
           <button class="mic" id="voice-upload" type="button" aria-label="ارفع ملف صوتي" title="ارفع ملف صوتي">📎</button>
           <input id="voice-file" type="file" accept="audio/*" hidden>
@@ -463,8 +464,8 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
             <div class="field"><label for="register-age">سنك كام؟</label><input id="register-age" type="number" min="5" max="120"></div>
             <div class="row"><button class="btn primary" type="submit">إنشاء حسابي والدخول</button></div>
           </form>
-          <div class="note">تنبيه خصوصية: إدارة خدمة YOUSSEF AI (صاحب المشروع) قد تطلع على حسابك ومحادثاتك لأغراض التشغيل والأمان والدعم، وكل اطلاع من الإدارة بيتسجل.</div>
-          <div class="note" id="account-note">أنا YOUSSEF AI، واللي عملني هو يوسف، صاحب المشروع. لو Supabase مفعّل على السيرفر، الدخول بالإيميل بيتم عن طريقه وجلستك بتتجدد لوحدها. غير كده الحساب المحلي بيشتغل زي ما هو.</div>
+          <div class="note">تنبيه خصوصية: إدارة خدمة X AI (صاحب المشروع) قد تطلع على حسابك ومحادثاتك لأغراض التشغيل والأمان والدعم، وكل اطلاع من الإدارة بيتسجل.</div>
+          <div class="note" id="account-note">أنا X AI، واللي عملني هو يوسف، صاحب المشروع. لو Supabase مفعّل على السيرفر، الدخول بالإيميل بيتم عن طريقه وجلستك بتتجدد لوحدها. غير كده الحساب المحلي بيشتغل زي ما هو.</div>
         </div>
         <div class="card pad" id="owner-panel" hidden>
           <strong>👑 لوحة المالك — كل المستخدمين والمحادثات</strong>
@@ -476,7 +477,7 @@ table.audit .arg{direction:ltr;text-align:left;font-family:ui-monospace,Menlo,Co
         </div>
         <div class="card pad" id="phone-control-card">
           <strong>التحكم في التليفون</strong>
-          <div class="note">اختياري: اعمل رمز إقران من حسابك، وبعدين اكتبه هنا أو في تطبيق المرافق عشان YOUSSEF AI يتحكم في تليفونك بإذنك.</div>
+          <div class="note">اختياري: اعمل رمز إقران من حسابك، وبعدين اكتبه هنا أو في تطبيق المرافق عشان X AI يتحكم في تليفونك بإذنك.</div>
           <div class="row" style="margin-top:12px">
             <button class="btn primary" id="phone-pairing-create" type="button">إنشاء رمز إقران</button>
           </div>
@@ -667,7 +668,7 @@ async function openConversation(id){
     const box = $('messages');
     box.innerHTML = '';
     if (!msgs.length){
-      box.innerHTML = '<div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
+      box.innerHTML = '<div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اطلب لعبة أو فيديو أو تطبيق.<br>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
     } else {
       msgs.forEach(m => bubble(m.role, m.content, m.provider, m.model));
     }
@@ -678,7 +679,7 @@ async function openConversation(id){
 function newConversation(){
   state.conversationId = null;
   const box = $('messages');
-  box.innerHTML = '<div class="empty" id="chat-empty"><div class="big">✦</div>ابدأ محادثة جديدة<small>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
+  box.innerHTML = '<div class="empty" id="chat-empty"><img class="empty-mark" src="/static/icon-192.png" alt="X AI"><div class="empty-title">أهلًا، أنا X AI</div><small>اسألني أي حاجة، أو اطلب لعبة أو فيديو أو تطبيق.<br>مثال: احسب 12*8 — أو: اعرض ملفات مساحة العمل</small></div>';
   loadConversations();
   soon(loadApprovals);
 }
@@ -732,7 +733,7 @@ function assistantBubble(){
   el.className = 'msg assistant';
   const who = document.createElement('span');
   who.className = 'who';
-  who.textContent = 'YOUSSEF AI';
+  who.textContent = 'X AI';
   const body = document.createElement('span');
   body.className = 'stream-body';
   body.textContent = '…';           // until the first token lands
@@ -762,7 +763,7 @@ async function sendStreaming(text){
         scrollChat(); }
       else if (ev.type === 'end'){ ended = true; if (ev.data.conversation_id) { cid = ev.data.conversation_id; state.conversationId = cid; }
         const who = body.parentElement && body.parentElement.querySelector('.who');
-        if (who && ev.data.provider) who.textContent = 'YOUSSEF AI · عبر ' + ev.data.provider; }
+        if (who && ev.data.provider) who.textContent = 'X AI · عبر ' + ev.data.provider; }
       else if (ev.type === 'partial'){ body.textContent += '\n\n(الرد اتقطع قبل ما يخلص)'; }
       else if (ev.type === 'error'){ body.textContent += (wrote ? '\n\n' : '') + (ev.data.message || 'حصل خطأ في البث'); }
     });
@@ -795,7 +796,7 @@ async function sendPlain(text, body){
     state.conversationId = d.conversation_id;
     body.textContent = d.answer || '';
     const who = body.parentElement && body.parentElement.querySelector('.who');
-    if (who && d.provider) who.textContent = 'YOUSSEF AI · عبر ' + d.provider;
+    if (who && d.provider) who.textContent = 'X AI · عبر ' + d.provider;
     scrollChat();
   }catch(err){
     body.textContent = 'تعذر إكمال الطلب: ' + err.message + '\nراجع إعداد النموذج في ملف .env.';
@@ -809,7 +810,7 @@ function bubble(role, text, provider, model){
   // A saved reply remembers which provider produced it, so a conversation
   // reloaded tomorrow still names the engine instead of going quiet.
   const via = (role !== 'user' && provider) ? ' · عبر ' + provider + (model ? ' (' + model + ')' : '') : '';
-  const who = role === 'user' ? 'أنت' : 'YOUSSEF AI' + via;
+  const who = role === 'user' ? 'أنت' : 'X AI' + via;
   const stamp = state.showTime ? ' · ' + new Date().toLocaleTimeString('ar-EG', {hour:'2-digit',minute:'2-digit'}) : '';
   el.innerHTML = `<span class="who">${who}${stamp}</span>${esc(text)}`;
   $('messages').appendChild(el);
@@ -2387,7 +2388,7 @@ function applyLang(lang){
   });
   document.querySelectorAll('.lang-toggle').forEach(b => b.textContent = chosen === 'en' ? 'العربية' : 'English');
   const prompt = $('prompt');
-  if (prompt) prompt.placeholder = chosen === 'en' ? 'Write your message…' : 'اكتب رسالتك…';
+  if (prompt) prompt.placeholder = chosen === 'en' ? 'Ask X AI…' : 'اسأل X AI…';
 }
 document.addEventListener('click', (e) => {
   if (e.target.closest('.lang-toggle')) applyLang(currentLang() === 'en' ? 'ar' : 'en');
@@ -2472,83 +2473,107 @@ document.addEventListener('submit', async (e) => {
 
 </script>
 
-<style id="clean-theme">
-/* A light, quiet chat: white page, one soft bubble for the person, plain text for
-   the agent, and nothing competing for attention. Phone first: the sidebar turns
-   into a strip at the top so the conversation keeps the whole width. */
+<style id="xai-theme">
+/* X AI identity: near-black ink, quiet neutral surfaces, one lime accent
+   (the dot in the X. mark). Assistant replies are plain text, the person's
+   message is one soft pill, and the composer is a single rounded bar —
+   the calm pattern of strong chat apps, in our own colours. YE stays as
+   the small owner mark. No third-party assets or logos. */
 :root{
-  color-scheme:light;
-  --bg:#ffffff; --bg2:#ffffff; --panel:#ffffff; --panel-solid:#ffffff;
-  --line:#eceae4; --line-strong:#ddd9d1;
-  --ink:#1d1c1a; --muted:#66635d; --dim:#8d8983;
-  --violet:#1d1c1a; --blue:#2b6ce0; --green:#2f9e6b; --red:#c0392b; --amber:#a8791f;
-  --radius:16px; --radius-sm:10px;
-  --shadow:0 1px 2px rgba(0,0,0,.05);
+  color-scheme:dark;
+  --bg:#0a0b0d; --bg2:#0a0b0d; --panel:#14161a; --panel-solid:#14161a;
+  --line:#23272f; --line-strong:#2e333d;
+  --ink:#f5f6f7; --muted:#9aa3af; --dim:#6f7885;
+  --violet:#f5f6f7; --blue:#a3e635; --green:#a3e635; --red:#ff7a8a; --amber:#ffc46b;
+  --radius:18px; --radius-sm:12px;
+  --shadow:0 18px 44px rgba(0,0,0,.42);
 }
-body{background:#fff;color:var(--ink);
+body{background:
+    radial-gradient(900px 420px at 85% -10%, rgba(163,230,53,.07), transparent 60%),
+    var(--bg);
+  color:var(--ink);
   font-family:"Noto Kufi Arabic","Cairo","Segoe UI",system-ui,-apple-system,sans-serif}
-.side{background:#faf9f6;border-left:1px solid var(--line)}
-.brand{color:var(--ink);font-weight:700}
-.brand .dot{background:#1d1c1a;width:9px;height:9px;border-radius:50%;box-shadow:none}
-.nav button{border-radius:10px;color:#3d3b37}
-.nav button.active{background:#fff;color:#1d1c1a;box-shadow:0 1px 2px rgba(0,0,0,.06)}
-.head h1{font-size:20px;font-weight:600;letter-spacing:0}
+.side{background:#0e1013;border-left:1px solid var(--line);backdrop-filter:none}
+.brand{color:var(--ink);font-weight:800;font-size:21px;letter-spacing:.2px}
+.brand .dot{width:36px;height:36px;border-radius:11px;background:#0a0b0d;box-shadow:none}
+.brand span{background:none;-webkit-background-clip:initial;background-clip:initial;color:var(--ink)}
+.owner-mark{display:inline-grid;place-items:center;min-width:26px;height:20px;padding:0 6px;
+  border:1px solid var(--line-strong);border-radius:999px;color:var(--muted);
+  font-size:10.5px;font-weight:800;letter-spacing:.8px;vertical-align:middle}
+.nav button{border-radius:12px;color:var(--muted)}
+.nav button:hover{color:var(--ink);background:#171a1f;border-color:transparent}
+.nav button.active{background:#1b1e24;color:#fff;border-color:var(--line);box-shadow:none}
+.head h1{font-size:21px;font-weight:700;letter-spacing:0}
 .head p{color:var(--muted)}
-.pill{background:#f4f2ee;border:1px solid var(--line);color:#4a4844}
-.card{background:#fff;border:1px solid var(--line);box-shadow:none}
+.pill{background:#14161a;border:1px solid var(--line);color:var(--muted)}
+.pill.ok .led{background:var(--green);box-shadow:0 0 8px rgba(163,230,53,.8)}
+.card{background:var(--panel);border:1px solid var(--line);box-shadow:none;backdrop-filter:none}
+.stat .v{background:none;-webkit-background-clip:initial;background-clip:initial;color:var(--ink)}
+.item{background:#14161a;border-color:var(--line)}
+.item:hover{border-color:var(--line-strong)}
+.btn{border-radius:999px}
+.btn.primary{background:#f5f6f7;color:#0a0b0d}
+.btn.ghost{background:#14161a;border:1px solid var(--line-strong);color:var(--ink)}
+.btn.danger{background:rgba(255,122,138,.12);border:1px solid rgba(255,122,138,.4);color:#ffb3be}
+.convs .chip,.chips .chip{background:#14161a;border:1px solid var(--line);color:var(--muted);border-radius:999px}
+.convs .chip:hover,.chips .chip:hover{color:var(--ink);border-color:var(--line-strong)}
+.convs .chip.on,.chips .chip.on{background:#f5f6f7;color:#0a0b0d;border-color:#f5f6f7}
+.field input,.field select{background:#0e1013;border:1px solid var(--line);border-radius:14px;color:var(--ink)}
+.field input:focus,.field select:focus{border-color:var(--line-strong);outline:2px solid rgba(163,230,53,.35);outline-offset:0}
+.toggle{background:#23272f;border-color:var(--line-strong)}
+.toggle i{background:#9aa3af}
+.toggle.on{background:#f5f6f7}
+.toggle.on i{background:#0a0b0d}
+.progress{background:#23272f}
+.progress i{background:var(--green)}
+.thinking i{background:var(--green)}
+.thinking i:nth-child(2){background:#f5f6f7}
+.thinking i:nth-child(3){background:#6f7885}
 .chat-wrap{max-width:760px;margin:0 auto;width:100%}
 .messages{gap:18px;padding:8px 4px 20px}
 .msg{max-width:100%;padding:0;background:none;border:0;border-radius:0;
-  font-size:16px;line-height:1.95;color:#141312;text-align:right;
-  /* mixed Arabic and Latin in one message kept flipping: "note.txt" jumped to
-     the front of the sentence. Each paragraph now follows its own first strong
-     character instead of the page direction. */
-  unicode-bidi:plaintext;
-  /* no entrance animation: a screenshot or a slow phone should never catch a
-     message half-faded */
-  animation:none!important}
-.msg .who{font-size:11px;color:#9a968f;margin-bottom:4px;letter-spacing:.2px}
-.msg.user{align-self:flex-start;background:#f4f2ee;border:1px solid #eae7e0;
-  padding:12px 16px;border-radius:16px;max-width:min(82%,620px)}
+  font-size:16px;line-height:1.95;color:var(--ink);text-align:right;
+  unicode-bidi:plaintext;animation:none!important}
+.msg .who{font-size:11px;color:var(--dim);margin-bottom:4px;letter-spacing:.4px;font-weight:700}
+.msg.user{align-self:flex-start;background:#1b1e24;border:1px solid var(--line);
+  padding:12px 16px;border-radius:20px;max-width:min(82%,620px)}
 .msg.assistant{align-self:stretch;background:transparent;border:0;padding:2px 0;max-width:100%;text-align:right}
-.composer{background:#fff;border:1px solid #ddd9d1;border-radius:16px;
-  box-shadow:0 2px 10px rgba(0,0,0,.04);padding:8px;gap:8px}
-.composer textarea{min-height:44px;font-size:15.5px;padding:10px}
-.composer .send{width:44px;height:44px;border-radius:12px;background:#1d1c1a;color:#fff;font-size:17px}
-.composer .mic{width:44px;height:44px;border-radius:12px;border:1px solid #ddd9d1;
-  background:#faf9f6;color:#1d1c1a;font-size:18px;cursor:pointer;display:grid;place-items:center;
+.composer{background:#14161a;border:1px solid var(--line-strong);border-radius:26px;
+  box-shadow:var(--shadow);padding:8px;gap:8px;backdrop-filter:none}
+.composer textarea{min-height:44px;font-size:15.5px;padding:10px;color:var(--ink)}
+.composer textarea::placeholder{color:var(--dim)}
+.composer .send{width:44px;height:44px;border-radius:50%;background:#f5f6f7;color:#0a0b0d;font-size:17px}
+.composer .mic{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);
+  background:transparent;color:var(--ink);font-size:18px;cursor:pointer;display:grid;place-items:center;
   transition:background .15s var(--ease),color .15s var(--ease)}
-.composer .mic.listening{background:#1d1c1a;color:#fff}
+.composer .mic:hover{background:#1b1e24}
+.composer .mic.listening{background:var(--green);color:#0a0b0d}
 .composer .mic.off{opacity:.45}
-#voice-note{font-size:12.5px;color:#8d8983;text-align:center;padding:6px 4px 0;min-height:16px}
+#voice-note{font-size:12.5px;color:var(--dim);text-align:center;padding:6px 4px 0;min-height:16px}
 .empty{color:var(--muted)}
+.empty-mark{width:76px;height:76px;border-radius:22px;display:block;margin:0 auto 14px}
+.empty-title{font-size:22px;font-weight:800;color:var(--ink);margin-bottom:6px}
 html,body{overflow-x:hidden;max-width:100%}
-/* the whole view faded in on load, which on a phone is a flash of pale text
-   before anything is readable; the chat is there, it does not need to arrive */
 .view{animation:none!important}
 .main{max-width:100%;min-width:0}
 .chat-wrap,.composer{max-width:min(760px,100%)}
-/* The phone tab bar was drawn for the dark theme: same strip, light skin. */
-.tabbar{background:rgba(255,255,255,.96)!important;border-top:1px solid #eceae4!important;
+.tabbar{background:rgba(14,16,19,.96)!important;border-top:1px solid var(--line)!important;
   backdrop-filter:blur(12px)}
-.tabbar button{color:#8d8983!important}
-.tabbar button.active{color:#1d1c1a!important;background:#f2f0eb!important}
+.tabbar button{color:var(--dim)!important}
+.tabbar button.active{color:#fff!important;background:#1b1e24!important}
 @media (max-width:760px){
   .shell{grid-template-columns:1fr}
-  /* the tab bar is fixed to the bottom edge, so the composer sits above it */
   .composer{position:sticky;bottom:calc(70px + env(safe-area-inset-bottom))}
   #voice-note{padding-bottom:70px}
   .side{position:static;height:auto;flex-direction:row;align-items:center;gap:10px;
     overflow-x:auto;padding:10px 12px;border-left:0;border-bottom:1px solid var(--line);
-    backdrop-filter:none;background:#faf9f6}
+    backdrop-filter:none;background:#0e1013}
   .side .foot{display:none}
   .nav{flex-direction:row;gap:6px;overflow-x:auto}
   .nav button{white-space:nowrap;padding:8px 12px;font-size:13px}
-  .head h1{font-size:18px}
+  .head h1{font-size:19px}
   .msg{max-width:100%}
 }
-
-/* English LTR: mirror the shell honestly instead of leaving Arabic geometry */
 html[dir="ltr"] .side{border-left:0;border-right:1px solid var(--line)}
 html[dir="ltr"] .nav button{text-align:left}
 html[dir="ltr"] .msg.assistant{text-align:left}

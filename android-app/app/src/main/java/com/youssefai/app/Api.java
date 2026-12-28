@@ -13,7 +13,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** HTTPS-only JSON client for the YOUSSEF AI server phone protocol. */
+/** HTTPS-only JSON client for the X AI server phone protocol. */
 final class Api {
     private Api() {}
 

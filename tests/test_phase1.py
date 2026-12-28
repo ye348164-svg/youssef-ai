@@ -6,20 +6,21 @@ def test_health(client):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["app"] == "YOUSSEF AI"
+    assert body["app"] == "X AI"
+    assert body["owner"] == "يوسف"
     assert body["provider"] == "mock"
 
 
 def test_index_page(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert "YOUSSEF AI" in response.text
+    assert "X AI" in response.text
 
 
 def test_static_file(client):
     response = client.get("/static/index.html")
     assert response.status_code == 200
-    assert "YOUSSEF AI" in response.text
+    assert "X AI" in response.text
 
 
 def test_memory_crud(client):

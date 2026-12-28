@@ -1,8 +1,8 @@
-"""Who made YOUSSEF AI, and who counts as its owner.
+"""Who X AI is, who made it, and who counts as its owner.
 
 Two different facts, kept apart on purpose:
 
-* **Creator knowledge** is fixed: YOUSSEF AI was created by Youssef,
+* **Creator knowledge** is fixed: X AI was created by Youssef,
   who owns the project. The agent says so when asked, briefly and
   without exaggeration. This lives in the base prompt too.
 * **Owner verification** is an account fact, never a chat claim. A
@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextvars
 import os
 
+NAME = "X AI"
 CREATOR_NAME = "يوسف"
 CREATOR_NAME_EN = "Youssef"
 
@@ -63,19 +64,19 @@ def identity_payload(user: dict | None = None) -> dict:
     """Public identity facts; owner flag only from verified account."""
     owner = is_owner(user)
     return {
-        "name": "YOUSSEF AI",
+        "name": NAME,
         "creator": CREATOR_NAME,
         "creator_en": CREATOR_NAME_EN,
         "owner": CREATOR_NAME,
-        "answer_ar": "اللي عملني هو يوسف، وهو صاحب المشروع.",
-        "answer_en": "I was created by Youssef, who owns this project.",
+        "answer_ar": "أنا X AI، اللي عملني يوسف وهو صاحب المشروع ومالكه.",
+        "answer_en": "I am X AI. I was created by Youssef, who owns this project.",
         "you_are_verified_owner": owner,
         "privacy_notice_ar": (
-            "تنبيه خصوصية: إدارة خدمة YOUSSEF AI (صاحب المشروع) قد "
+            "تنبيه خصوصية: إدارة خدمة X AI (صاحب المشروع يوسف) قد "
             "تطلع على حسابك ومحادثاتك لأغراض التشغيل والأمان والدعم، "
             "وكل اطلاع من الإدارة بيتسجل."),
         "privacy_notice_en": (
-            "Privacy notice: YOUSSEF AI service administration (the "
+            "Privacy notice: X AI service administration (the "
             "project owner) may access your account and conversations "
             "for operation, security and support, and every admin "
             "access is logged."),
@@ -91,4 +92,4 @@ def owner_prompt_note() -> str:
     if not current_is_owner():
         return ""
     return ("المستخدم الحالي حسابه موثّق من إعدادات السيرفر إنه يوسف، "
-            "صاحب المشروع اللي عملك. خاطبه باحترام كصاحب المشروع.")
+            "صاحب X AI ومالكه واللي عملك. خاطبه باحترام كصاحب المشروع.")

@@ -1,6 +1,6 @@
 """Phone control protocol: server -> the owner's own Android companion app.
 
-The user asked YOUSSEF AI to drive *his* phone with his permission: open
+The user asked X AI to drive *his* phone with his permission: open
 TikTok, open eFootball, open WhatsApp, go to a person and send a message.
 That needs a companion Android app with an Accessibility Service the owner
 enables explicitly and can revoke at any moment. This module is the server

@@ -118,7 +118,7 @@ def _supabase_shadow_user(request: Request) -> dict | None:
             "email": remote.get("email", ""), "supabase_id": remote["id"]}
 
 
-app = FastAPI(title="YOUSSEF AI", version="0.2.0", lifespan=lifespan,
+app = FastAPI(title="X AI", version="0.2.0", lifespan=lifespan,
               dependencies=[Depends(_set_user_context)])
 # No authentication yet: refuse anything that did not arrive on loopback.
 app.add_middleware(LoopbackOnlyMiddleware)
@@ -214,11 +214,11 @@ def health():
     if _config.AUTH_MODE == "public":
         from . import snapshot as _snapshot
 
-        return {"status": "ok", "app": "YOUSSEF AI",
+        return {"status": "ok", "app": "X AI", "creator": "يوسف", "owner": "يوسف",
                 "supabase_configured": supa["configured"],
                 "persistence": _snapshot.status()}
     configured = [name for name in providers.KEYED if keys.get_key(name)]
-    return {"status": "ok", "app": "YOUSSEF AI", "provider": provider_settings.choice(),
+    return {"status": "ok", "app": "X AI", "creator": "يوسف", "owner": "يوسف", "provider": provider_settings.choice(),
             "cloud_key_configured": bool(configured),
             "cloud_providers_with_keys": configured,
             "supabase_configured": supa["configured"]}
@@ -316,7 +316,7 @@ def users_me(request: Request):
 
 @app.get("/api/identity")
 def identity(request: Request):
-    """Who made YOUSSEF AI; owner flag only for a verified account."""
+    """Who X AI is and who made it; owner flag only for a verified account."""
     from . import identity as _identity
     from . import users as users_store
 
@@ -668,8 +668,48 @@ def _format_tool_task(task: dict) -> str:
             elif tool == "project_scaffold":
                 lines.append(f"عملت المشروع {output.get('folder')} ({output.get('template')}) على كمبيوتري.")
                 files.extend(output.get("files") or [])
+            elif tool == "project_build":
+                stages = " ← ".join(
+                    f"{stage.get('stage')}{' ✅' if stage.get('ok') else ' ❌'}"
+                    for stage in output.get("stages") or [])
+                checks = (output.get("tests") or {}).get("checks") or []
+                lines.append(
+                    f"بنيت المشروع {output.get('folder')} ({output.get('kind')}) "
+                    f"متعدد الملفات: {output.get('count')} ملف.\n"
+                    f"المراحل: {stages}\n"
+                    f"الاختبارات: {sum(1 for c in checks if c.get('ok'))}/"
+                    f"{len(checks)} عدّت ✅"
+                    + (f"\nإصلاحات: {', '.join(output['repairs'])}"
+                       if output.get("repairs") else "")
+                    + f"\nالتشغيل: {output.get('run')}")
+                if output.get("entry"):
+                    files.append(output["entry"])
+                if output.get("zip"):
+                    files.append(output["zip"])
+            elif tool == "workspace_zip":
+                lines.append(
+                    f"ضغطت {output.get('path')} في {output.get('zip')} "
+                    f"({output.get('zip_count')} ملف، "
+                    f"{output.get('zip_bytes')} بايت، "
+                    f"SHA-256: {str(output.get('zip_sha256'))[:16]}…)")
+                if output.get("zip"):
+                    files.append(output["zip"])
+            elif tool == "project_verify":
+                checks = output.get("checks") or []
+                lines.append(
+                    f"اختبرت {output.get('path')}: "
+                    f"{sum(1 for c in checks if c.get('ok'))}/{len(checks)} "
+                    f"فحص عدّى" + (" ✅" if output.get("ok") else
+                                   f" — وقع: {', '.join(output.get('failures') or [])}"))
             elif tool in ("text_video", "video_slideshow", "video_generate"):
-                lines.append(f"عملت الفيديو: {output.get('output')}")
+                detail = output.get("note") or output.get("kind") or ""
+                lines.append(
+                    f"عملت الفيديو: {output.get('output')} "
+                    f"({output.get('duration_seconds') or output.get('seconds')} ثانية، "
+                    f"{output.get('bytes')} بايت)"
+                    + (f"\n{detail}" if detail else ""))
+                if output.get("captions"):
+                    files.append(output["captions"])
                 if output.get("output"):
                     files.append(output["output"])
             elif tool == "reminder_create":

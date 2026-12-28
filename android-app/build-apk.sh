@@ -22,8 +22,8 @@ cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex && cd - >/dev/null
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 mkdir -p "$ROOT/build/outputs/apk/debug"
 "$BT/apksigner" sign --ks "$TOOLS/debug.keystore" --ks-pass pass:android \
-  --key-pass pass:android --out "$ROOT/build/outputs/apk/debug/youssef-ai-debug.apk" \
+  --key-pass pass:android --out "$ROOT/build/outputs/apk/debug/x-ai-debug.apk" \
   "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose "$ROOT/build/outputs/apk/debug/youssef-ai-debug.apk"
-"$BT/aapt" dump badging "$ROOT/build/outputs/apk/debug/youssef-ai-debug.apk" | head -8
-ls -l "$ROOT/build/outputs/apk/debug/youssef-ai-debug.apk"
+"$BT/apksigner" verify --verbose "$ROOT/build/outputs/apk/debug/x-ai-debug.apk"
+"$BT/aapt" dump badging "$ROOT/build/outputs/apk/debug/x-ai-debug.apk" | head -8
+ls -l "$ROOT/build/outputs/apk/debug/x-ai-debug.apk"

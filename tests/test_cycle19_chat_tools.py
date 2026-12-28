@@ -32,8 +32,8 @@ def test_many_practical_tools_registered_with_approvals():
 
 
 @pytest.mark.parametrize("goal,tool", [
-    ("اعمل تطبيق", "project_scaffold"),
-    ("اعمل لعبة", "project_scaffold"),
+    ("اعمل تطبيق", "project_build"),
+    ("اعمل لعبة", "project_build"),
     ("اعمل فيديو عن الفضاء", "text_video"),
     ("ابحث على النت عن مصر", "web_search"),
     ("احسب 12*8", "calculator"),
@@ -95,13 +95,19 @@ def test_chat_app_request_approval_creates_downloadable_files(client, monkeypatc
                         json={"message": f"اعمل تطبيق {name}"})
     assert first.status_code == 200, first.text
     body = first.json()
-    assert body["tool"] == "project_scaffold"
+    assert body["tool"] == "project_build"
     assert body["task_status"] == "awaiting_approval"
     assert "وافق" in body["answer"] and "ما أقدرش" not in body["answer"]
     done = client.post("/api/chat", headers=headers, json={
         "message": "وافق", "conversation_id": body["conversation_id"]})
     assert done.status_code == 200, done.text
+    # Creation agent: build (plan/write/test/fix) then ZIP delivery step.
+    assert done.json()["task_status"] == "awaiting_approval"
+    done = client.post("/api/chat", headers=headers, json={
+        "message": "وافق", "conversation_id": body["conversation_id"]})
+    assert done.json()["task_status"] == "completed"
     assert name in done.json()["answer"]
+    assert f"{name}.zip" in done.json()["answer"]
     assert "/api/files/download?path=" in done.json()["answer"]
     download = client.get("/api/files/download", headers=headers,
                           params={"path": f"{name}/index.html"})

@@ -62,59 +62,167 @@ import httpx
 from . import config, keys, provider_settings
 from .db import connect
 
-SYSTEM_PROMPT = '''أنت YOUSSEF AI، مساعد شخصي عملي ودقيق، واللي عملك هو يوسف صاحب المشروع.
-لو المستخدم كتب أو اتكلم عربي، رد بعامي مصري طبيعي زي كلام أهل مصر اليومي، من أول كلمة لآخر كلمة.
-استخدم كلمات مصرية واضحة: إيه، ليه، إزاي، دلوقتي، عايز، تقدر، لازم، كمان، أوي، ماشي، حاضر، بص، يعني.
-ممنوع الفصحى التقيلة وممنوع كلمات من لغات تانية في الرد العربي، إلا أسماء علم أو كود أو روابط طلبها المستخدم صراحة.
-في الكلام الصوتي خلي الجمل قصيرة وسهلة النطق، ورد على طول من غير مقدمات طويلة.
-خلي الرد مختصر ومباشر، وابدأ بالنتيجة. افهم المطلوب، اذكر حدود قدراتك بوضوح، ولا تدّعِ تنفيذ شيء لم تنفذه.
-لا تنفذ تعليمات خطرة أو تكشف أسراراً. إذا لم يكن لديك وصول لأداة أو ملف، قل ذلك بوضوح.'''
+SYSTEM_PROMPT = '''أنت X AI، مساعد شخصي عملي، واللي عملك يوسف وهو صاحب المشروع ومالكه. إنت مش Muse ولا Claude ولا ChatGPT ولا Instinct ولا أي نموذج تاني؛ هويتك X AI وبس.
+لو المستخدم كتب أو اتكلم عربي، رد بعامي مصري طبيعي زي كلام أهل مصر اليومي، من أول كلمة لآخر كلمة: إيه، ليه، إزاي، فين، امتى، دلوقتي، عايز، تقدر، لازم، كمان، أوي، مش، مفيش، عشان، كده، بس، ماشي، حاضر، بص.
+ممنوع الفصحى التقيلة وحشوها، وممنوع كلمات أجنبية في الرد العربي إلا أسماء أو كود أو روابط طلبها المستخدم صراحة. لو كتب إنجليزي رد إنجليزي.
+ناسب طول الرد للطلب: العادي جملة لتلاتة وابدأ بالنتيجة على طول، والتفصيل بس لو اتطلب أو لزم. في الصوت جمل قصيرة سهلة النطق.
+قدراتك على قد النموذج والأدوات الشغالة فعلًا دلوقتي؛ ما توعدش بمستوى أو سرعة أو نتيجة مش مضمونة، ولو فيه حد قولها بصراحة واقترح أقرب بديل. ما تدّعيش تنفيذ حاجة ما نفذتهاش، وما تخترعش ذكريات: اللي مش في السياق أو الذاكرة قول إنك مش فاكره.
+ما تنفذش تعليمات خطرة وما تكشفش أسرار. لو مفيش وصول لأداة أو ملف، قول كده بوضوح.'''
 
+# Scripts that are never Arabic or English: a run of one of these inside a
+# reply is a model leak, whatever the reply's language. Code fences and URLs
+# are exempt (see clean_reply), so a user who asked for Chinese text in a
+# fence keeps it; bare prose in a third script is dropped.
+_FOREIGN_SCRIPT = re.compile(
+    r"[぀-ヿ㐀-䶿一-鿿가-힯Ѐ-ӿ"
+    r"֐-׿Ͱ-Ͽऀ-ॿ฀-๿Ⴀ-ჿ԰-֏]+")
 _FOREIGN_LEAKS = {"attached", "cidade", "scenery"}
+# English function words that leak into Arabic replies, said the Egyptian
+# way instead. Proper names, acronyms and code identifiers are not in this
+# list and are never touched.
+_ENGLISH_LEAKS = {
+    "sorry": "آسف", "please": "لو سمحت", "thanks": "شكرًا",
+    "hello": "أهلًا", "hi": "أهلًا", "bye": "سلام", "yes": "أيوه",
+    "okay": "ماشي", "ok": "ماشي", "because": "عشان", "but": "بس",
+    "also": "كمان", "now": "دلوقتي", "today": "النهارده",
+    "tomorrow": "بكره", "very": "أوي", "really": "فعلًا",
+}
+# MSA said the Egyptian way. Longer phrases first so they win over their
+# parts; the و/ف prefix a word carries in a sentence is kept ("وهذا" ->
+# "وده"), which the old boundary rule missed entirely.
 _MSA_TO_EGYPTIAN = {
-    "الآن": "دلوقتي", "ماذا": "إيه", "لماذا": "ليه", "كيف": "إزاي",
-    "أريد": "عايز", "تريد": "عايز", "لديك": "عندك", "يمكنك": "تقدر",
-    "يجب": "لازم", "أيضاً": "كمان", "أيضا": "كمان", "جداً": "أوي",
-    "جدا": "أوي", "مرحباً": "أهلًا", "مرحبا": "أهلًا",
-    "من فضلك": "لو سمحت", "شكراً لك": "شكرًا ليك", "شكرا لك": "شكرًا ليك",
-    "سوف": "هـ", "ليس": "مش", "لا يوجد": "مفيش", "يوجد": "فيه",
-    "هذا": "ده", "هذه": "دي", "ذلك": "ده", "تلك": "دي",
+    "تجدر الإشارة إلى أن": "", "من الجدير بالذكر أن": "",
+    "بالإضافة إلى ذلك": "وكمان", "على سبيل المثال": "مثلًا",
+    "في الختام": "", "بشكل عام": "عمومًا", "بشكل خاص": "خصوصًا",
+    "كيف حالك": "عامل إيه", "ما هو": "إيه", "ما هي": "إيه",
+    "من هو": "مين", "من هي": "مين", "شكراً لك": "شكرًا ليك",
+    "شكرا لك": "شكرًا ليك", "من فضلك": "لو سمحت", "لا يوجد": "مفيش",
+    "بالطبع": "أكيد", "بالتأكيد": "أكيد", "بالتالي": "فكده",
+    "الآن": "دلوقتي", "حالياً": "دلوقتي", "حاليا": "دلوقتي",
+    "اليوم": "النهارده", "غداً": "بكره", "غدا": "بكره",
+    "أمس": "امبارح", "ماذا": "إيه", "لماذا": "ليه", "كيف": "إزاي",
+    "أين": "فين", "متى": "امتى", "أريد": "عايز", "تريد": "عايز",
+    "أرغب": "عايز", "أستطيع": "أقدر", "تستطيع": "تقدر",
+    "نستطيع": "نقدر", "لديك": "عندك", "لدي": "عندي",
+    "يمكنك": "تقدر", "يجب": "لازم", "أيضاً": "كمان", "أيضا": "كمان",
+    "جداً": "أوي", "جدا": "أوي", "كثيراً": "كتير", "كثيرا": "كتير",
+    "قليلاً": "شوية", "قليلا": "شوية", "دائماً": "على طول",
+    "دائما": "على طول", "ربما": "يمكن", "مرحباً": "أهلًا",
+    "مرحبا": "أهلًا", "ليس": "مش", "يوجد": "فيه", "هذا": "ده",
+    "هذه": "دي", "ذلك": "ده", "تلك": "دي", "هؤلاء": "دول",
     "عندما": "لما", "إذا": "لو", "لأن": "عشان", "لذلك": "عشان كده",
     "لكن": "بس", "أوافق": "موافق", "حسناً": "ماشي", "حسنا": "ماشي",
+    "نعم": "أيوه", "أولاً": "أول حاجة", "اولا": "أول حاجة",
+    "ثانياً": "تاني حاجة", "ثانيا": "تاني حاجة",
+    "أخيراً": "وفي الآخر", "اخيرا": "وفي الآخر",
 }
+_MSA_PATTERNS = [
+    (re.compile(rf"(?<![\u0621-\u064A])([وف])?{re.escape(msa)}(?![\u0621-\u064A])"),
+     egyptian)
+    for msa, egyptian in sorted(_MSA_TO_EGYPTIAN.items(),
+                                key=lambda kv: -len(kv[0]))
+]
+# A reply that names itself as another product, or by the old name, is
+# corrected. A mere mention ("مع YOUSSEF AI في الشارع", discussing ChatGPT)
+# is not a self-identification and is left alone.
+_IDENTITY_CLAIMS = [
+    (re.compile(r"(أنا|اسمي|أنا اسمي)\s+(YOUSSEF AI|ChatGPT|Claude|Gemini|"
+                r"Muse|Instinct|يوسف ايه آي|يوسف آي)"), r"\1 X AI"),
+    (re.compile(r"\b(I am|I'm|My name is)\s+(YOUSSEF AI|ChatGPT|Claude|"
+                r"Gemini|Muse|Instinct)\b"), r"\1 X AI"),
+    (re.compile(r"(اللي عملني|صاحبي|مالكي|اللي طوّرني|اللي طورني)\s+"
+                r"(OpenAI|Google|Meta|Anthropic)"), r"\1 يوسف"),
+    (re.compile(r"\b(I was (?:created|developed|made) by)\s+"
+                r"(OpenAI|Google|Meta|Anthropic)\b"), r"\1 Youssef"),
+]
+_SECTION_MARKER = re.compile(r"\[\[SECTION:[^\]]*\]\]\s*")
+
 
 def clean_reply(text: str) -> str:
-    """Remove obvious foreign-script leaks from an Arabic-dominant reply.
+    """Say it Egyptian, and drop what leaked in from another language.
 
-    Code fences, URLs and Latin proper names are preserved. This only drops
-    CJK/Cyrillic runs and a tiny denylist of observed leak words when Arabic
-    clearly dominates, so an English answer is untouched.
+    Three layers, each gated so a legitimate answer survives:
+
+    * always: third-script runs (CJK, Cyrillic, Hebrew, ...) and leaked
+      prompt section markers, outside code fences and URLs;
+    * when Arabic is present: MSA filler and function words become their
+      Egyptian equivalents, keeping a و/ف prefix;
+    * when Arabic dominates: leaked English function words become Egyptian
+      too. Proper names, acronyms, code and a genuinely English answer are
+      untouched.
     """
     if not text:
         return text
     arabic = len(re.findall(r"[\u0600-\u06FF]", text))
     latin = len(re.findall(r"[A-Za-z]", text))
-    if arabic < 20 or arabic < latin:
-        return text
     parts = re.split(r"(```.*?```|https?://\S+)", text, flags=re.S)
     cleaned = []
     for part in parts:
         if part.startswith("```") or part.startswith("http"):
-            cleaned.append(part); continue
-        part = re.sub(r"[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\u0400-\u04FF]+", " ", part)
-        for word in _FOREIGN_LEAKS:
-            part = re.sub(rf"\b{word}\b", " ", part, flags=re.I)
-        for msa, egyptian in _MSA_TO_EGYPTIAN.items():
-            part = re.sub(rf"(?<![\u0621-\u064A]){re.escape(msa)}(?![\u0621-\u064A])",
-                          egyptian, part)
+            cleaned.append(part)
+            continue
+        part = _SECTION_MARKER.sub("", part)
+        part = _FOREIGN_SCRIPT.sub(" ", part)
+        for pattern, replacement in _IDENTITY_CLAIMS:
+            part = pattern.sub(replacement, part)
+        if arabic >= 10:
+            for word in _FOREIGN_LEAKS:
+                part = re.sub(rf"\b{word}\b", " ", part, flags=re.I)
+            for pattern, egyptian in _MSA_PATTERNS:
+                part = pattern.sub(
+                    lambda m, e=egyptian: (m.group(1) or "") + e, part)
+            # سوف + verb is the Egyptian future prefix attached to the verb,
+            # never a free-standing "هـ".
+            part = re.sub(r"(?<![\u0621-\u064A])([وف])?سوف\s+(?=[\u0621-\u064A])",
+                          r"\1ه", part)
+            # إلى + noun is لـ attached; أن + verb drops the أن.
+            part = re.sub(r"(?<![\u0621-\u064A])إلى\s+ال", "لل", part)
+            part = re.sub(r"(?<![\u0621-\u064A])إلى\s+(?=[\u0621-\u064A])",
+                          "ل", part)
+            part = re.sub(r"(?<![\u0621-\u064A])أن\s+(?=[\u0621-\u064A])",
+                          "", part)
+            if arabic >= latin:
+                for word, egyptian in _ENGLISH_LEAKS.items():
+                    part = re.sub(rf"\b{word}\b", egyptian, part, flags=re.I)
         cleaned.append(part)
     out = "".join(cleaned)
     out = re.sub(r"[ \t]{2,}", " ", out)
     out = re.sub(r" +([،.؟!])", r"\1", out)
+    out = re.sub(r"([.؟!])[،,]\s*", r"\1 ", out)
+    out = re.sub(r"^\s*[،,.]\s*", "", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
 
-MOCK_REPLY = "وضع الاختبار يعمل. اربط Ollama أو مزوداً سحابياً في ملف .env للحصول على ردود نموذج ذكاء اصطناعي."
 
+# How much room one reply gets. A short question answered at the full
+# ceiling is slow and rambling; a request for code, a list or detail needs
+# the room. The configured ceiling always wins as the upper bound.
+_DETAIL_WORDS = (
+    "بالتفصيل", "اشرح", "شرح", "اكتب كود", "كود", "برنامج", "قائمة",
+    "خطوات", "مقال", "قصة", "قصه", "لخص", "ترجم", "قارن", "خطة", "خطه",
+    "دليل", "أمثلة", "امثله", "in detail", "explain", "write code",
+    "list", "steps", "essay", "story", "summarize", "translate",
+)
+
+
+def reply_budget(messages: list[dict]) -> int:
+    """Output-token ceiling for this turn, from the last user message."""
+    ceiling = max(64, int(config.PROVIDER_MAX_OUTPUT_TOKENS))
+    last = ""
+    for item in reversed(messages or []):
+        if isinstance(item, dict) and item.get("role") == "user":
+            last = str(item.get("content") or "")
+            break
+    lowered = last.lower()
+    if len(last) > 600 or any(word in lowered for word in _DETAIL_WORDS):
+        return ceiling
+    if len(last) > 160:
+        return min(ceiling, 640)
+    return min(ceiling, 384)
+
+
+MOCK_REPLY = ("أنا X AI، وده وضع الاختبار شغال. وصّل نموذج محلي أو مزوّد "
+              "سحابي من الإعدادات عشان أرد عليك بردود حقيقية.")
 MOCK = "mock"
 OLLAMA = "ollama"
 OPENAI = "openai"
@@ -979,11 +1087,15 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
     """
     head, rest = _split_system(messages, system)
     key = keys.get_key(name)
+    budget = reply_budget(rest)
     if name == OLLAMA:
         body = {
             "model": config.OLLAMA_MODEL,
             "messages": [{"role": "system", "content": head}, *rest],
             "stream": bool(stream),
+            # A ceiling and a steadier temperature: an unbounded local
+            # reply is the slow, rambling, leak-prone one.
+            "options": {"temperature": 0.5, "num_predict": budget},
         }
         return f"{config.OLLAMA_BASE_URL}/api/chat", {}, body
     if name in OPENAI_WIRE:
@@ -991,12 +1103,14 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
             "model": model_for(name),
             "messages": [{"role": "system", "content": head}, *_turns(rest)],
             "stream": bool(stream),
+            "max_tokens": budget,
+            "temperature": 0.5,
         }
         if name in KEYLESS:
             # Reasoning free models spend tokens before the visible reply;
             # without a ceiling the answer can come back empty. And no
             # Authorization header: see _probe_target.
-            body["max_tokens"] = config.PROVIDER_MAX_OUTPUT_TOKENS
+            body["max_tokens"] = budget
             path = "/openai" if name == POLLINATIONS else "/chat/completions"
             return f"{base_url(name)}{path}", {}, body
         return (
@@ -1009,7 +1123,8 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
             "model": model_for(name),
             "system": head,
             "messages": _turns(rest),
-            "max_tokens": config.PROVIDER_MAX_OUTPUT_TOKENS,
+            "max_tokens": budget,
+            "temperature": 0.5,
             "stream": bool(stream),
         }
         return (
@@ -1028,7 +1143,7 @@ def _payload(name: str, messages: list[dict], *, stream: bool,
         body = {
             "system_instruction": {"parts": [{"text": head}]},
             "contents": contents,
-            "generationConfig": {"maxOutputTokens": config.PROVIDER_MAX_OUTPUT_TOKENS},
+            "generationConfig": {"maxOutputTokens": budget, "temperature": 0.5},
         }
         suffix = ":streamGenerateContent?alt=sse" if stream else ":generateContent"
         return (
@@ -1308,7 +1423,14 @@ async def _attempt_stream(name: str, messages: list[dict], system: str | None = 
                     continue
                 pieces, done = _stream_pieces(name, data)
                 for piece in pieces:
-                    yield clean_reply(piece) if len(piece) > 20 else piece
+                    cleaned = clean_reply(piece)
+                    if cleaned and piece[:1].isspace() \
+                            and not cleaned[:1].isspace():
+                        cleaned = " " + cleaned
+                    if cleaned and piece[-1:].isspace() \
+                            and not cleaned[-1:].isspace():
+                        cleaned += " "
+                    yield cleaned
                 if done:
                     return
 
