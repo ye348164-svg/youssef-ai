@@ -4042,5 +4042,274 @@ html[dir="rtl"] .composer .send.pop{animation:send-pop-rtl .28s var(--spring)}
   }
 })();
 </script>
+<style id="xai-v54-open-black">
+/* =====================================================================
+   X AI v5.4 — clean black + blue, open interface.
+   No cards, no rectangles, no borders, no shadows: content sits
+   directly on the black background, separated by space and type.
+   Kept as-is: the pill composer, every circular button (send / mic /
+   plus / drawer / live orb), and functional overlays (plus menu,
+   mobile drawer, tab bar) as flat black with no border or shadow.
+   CSS only: every id, class, data-* hook, API call and script above
+   is untouched. Logical properties, so RTL/LTR mirror each other.
+   ===================================================================== */
+:root{
+  color-scheme:dark;
+  --bg:#05080f; --bg2:#070b14;
+  --panel:transparent; --panel-2:transparent; --panel-3:transparent;
+  --panel-solid:#0b1220;
+  --line:transparent; --line-strong:transparent;
+  --ink:#eef4ff; --muted:#9db1cc; --dim:#6f84a3;
+  --lime:#3b82f6; --lime-2:#93c5fd; --lime-deep:#2563eb; --lime-ink:#ffffff;
+  --lime-soft:transparent; --lime-line:transparent;
+  --red:#fb7185; --amber:#fbbf24;
+  --radius:0; --radius-sm:0;
+  --shadow:none; --glow:none;
+}
+body{
+  background:
+    radial-gradient(980px 460px at 88% -12%, rgba(59,130,246,.14), transparent 62%),
+    radial-gradient(760px 420px at -6% 108%, rgba(37,99,235,.08), transparent 58%),
+    linear-gradient(180deg,#070b14,#04060b 420px);
+  color:var(--ink);
+}
+::selection{background:#1d4ed8;color:#ffffff}
+:focus-visible{outline:2px solid var(--lime);outline-offset:2px;box-shadow:none}
+*::-webkit-scrollbar-thumb{background:#1e2f4d;border:0}
+*::-webkit-scrollbar-thumb:hover{background:#2a4470}
+a{color:var(--lime-2)}
+
+/* layout & headings: type and space only */
+.head h1{color:var(--ink)}
+.head h1::after{display:none}
+.head p{color:var(--muted)}
+.grid{gap:22px}
+.list{gap:4px}
+
+/* sidebar: open, no panel, no edge line */
+.side{background:transparent;border:0;box-shadow:none;backdrop-filter:none}
+html[dir="rtl"] .side{box-shadow:none}
+.brand{color:var(--ink)}
+.brand .dot{border-radius:50%;background:transparent;box-shadow:none}
+.brand-name{color:var(--ink)}
+.brand-name span{background:linear-gradient(120deg,#93c5fd,#3b82f6 65%,#2563eb);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.owner-mark{background:transparent;border:0;color:var(--lime-2)}
+.side .foot{border:0;color:var(--dim)}
+.side>.note{color:var(--dim)}
+.nav button{background:transparent;border:0;box-shadow:none;color:var(--muted)}
+.nav button .ico{color:var(--dim)}
+.nav button:hover{background:transparent;color:var(--ink);transform:none}
+html[dir="ltr"] .nav button:hover{transform:none}
+.nav button:hover .ico{color:var(--lime)}
+.nav button.active{background:transparent;border:0;box-shadow:none;
+  color:var(--lime-2);font-weight:800}
+html[dir="ltr"] .nav button.active{background:transparent}
+.nav button.active .ico{color:var(--lime);filter:none}
+
+/* buttons: plain text actions, blue for primary (circles untouched) */
+.btn{background:transparent;border:0;box-shadow:none;color:var(--ink);
+  padding:10px 12px}
+.btn:hover{background:transparent;color:var(--lime-2);filter:none}
+.btn.primary{background:transparent;color:#60a5fa;font-weight:850;box-shadow:none}
+.btn.primary:hover{background:transparent;color:var(--lime-2);box-shadow:none;filter:none}
+.btn.ghost{background:transparent;border:0;color:var(--ink)}
+.btn.ghost:hover{background:transparent;color:var(--lime-2);border:0}
+.btn.danger{background:transparent;border:0;color:var(--red)}
+.btn:disabled{opacity:.4;box-shadow:none}
+#drawer-new{background:transparent;color:#60a5fa;box-shadow:none;
+  text-align:start;padding:12px;font-size:16px}
+#drawer-new:hover{color:var(--lime-2)}
+.lang-toggle{background:transparent!important;border:0;color:#60a5fa}
+
+/* surfaces: cards / stats / items / empty / banners are now open text */
+.card,.card.pad,.stat,.item,.empty,.list>.empty,.messages .empty,
+.banner,.banner.ok,.banner.bad,.banner.warn,
+.approval,.ap,.ap.decided,.ap.gone,.confirm,.ba .col,
+.mini-stats .m,.voice-owner-locked,#owner-panel,#phone-pairing-result,
+.tablewrap,.thinking{
+  background:transparent;border:0;box-shadow:none;border-radius:0}
+.card.pad{padding:18px 2px}
+.card.pad:hover{border:0}
+.stat{padding:10px 2px}
+.stat::before{display:none}
+.stat:hover{box-shadow:none;transform:none;border:0}
+.stat .v{color:var(--ink)}
+.item{padding:14px 2px}
+.item:hover{background:transparent;border:0;box-shadow:none;transform:none}
+.item:hover .t{color:var(--lime-2)}
+.empty{padding:44px 10px;color:var(--muted)}
+.banner{color:var(--ink);padding:12px 2px}
+.banner.bad{color:#fda4af;box-shadow:none}
+.banner.warn{color:#fcd34d}
+.banner.ok{color:var(--lime-2)}
+.banner.ok::before{background:var(--lime-deep);color:#fff}
+.banner.bad::before{background:#e11d48;color:#fff}
+.banner.warn::before{background:#f59e0b;color:#1c1005}
+.ap{padding:16px 2px}
+.approval{padding:14px 2px}
+.ba .col{padding:10px 2px}
+.confirm{padding:12px 2px}
+.mini-stats .m{padding:6px 2px;color:var(--muted)}
+.mini-stats .m b{color:var(--lime-2)}
+.voice-owner-locked{padding:16px 2px}
+.voice-owner-locked>strong{color:var(--lime-2)}
+#owner-panel>strong{color:var(--lime-2)}
+#owner-users .item:hover{border:0}
+#phone-pairing-result{padding:14px 2px}
+#phone-pairing-code{color:var(--lime-2);text-shadow:none}
+.state-error{background:transparent!important;border:0!important;color:#fda4af}
+
+/* status pills, tags, chips: colored text + dot, no pill box */
+.pill,.pill.ok,.pill.bad,.pill.warn,.tag,.badge,
+.tag.done,.tag.rule,.tag.hint,.tag.fail,.tag.dest,.tag.wait,.tag.retired{
+  background:transparent;border:0;box-shadow:none;padding-inline:2px}
+.pill{color:var(--muted)}
+.pill.ok{color:var(--lime-2)}
+.pill.bad{color:#fda4af}
+.pill.warn{color:#fcd34d}
+.pill .led{box-shadow:none}
+.pill.ok .led{background:var(--lime);box-shadow:none}
+.pill.bad .led{background:var(--red);box-shadow:none}
+.pill.warn .led{background:#f59e0b;box-shadow:none}
+.tag,.badge{color:var(--muted)}
+.tag.done,.tag.rule,.tag.hint{color:var(--lime-2)}
+.tag.fail,.tag.dest{color:#fda4af}
+.tag.wait{color:#fcd34d}
+.convs .chip,.chips .chip{background:transparent;border:0;box-shadow:none;
+  color:var(--muted);padding:8px 6px}
+.convs .chip:hover,.chips .chip:hover{background:transparent;border:0;
+  color:var(--lime-2);transform:none}
+.convs .chip.on,.chips .chip.on{background:transparent;border:0;
+  color:var(--lime-2);font-weight:850;box-shadow:none}
+
+/* chat: open messages, no bubbles; starters are plain choices */
+.msg{color:var(--ink)}
+.msg .who{color:var(--dim)}
+.msg.user{background:transparent;border:0;box-shadow:none;color:var(--ink);
+  border-radius:0;padding:4px 2px}
+.msg.user .who{color:#60a5fa}
+.msg.assistant{border:0;padding-inline-start:2px}
+.msg.assistant .who{color:var(--lime-2)}
+.msg.assistant .who::before{background:var(--lime);box-shadow:none}
+.thinking{color:var(--muted);padding:6px 2px}
+.thinking i{background:var(--lime-deep)}
+.thinking i:nth-child(2){background:#60a5fa}
+.thinking i:nth-child(3){background:#1e3a5f}
+#chat-empty{padding:48px 10px 30px}
+#chat-empty .empty-mark,.empty-mark{border-radius:50%;background:transparent;
+  box-shadow:none}
+#chat-empty .empty-title{color:var(--ink)}
+#chat-empty small{color:var(--muted)}
+#chat-empty .chips{gap:8px 22px}
+#chat-empty .chip.starter,#chat-empty .chip.starter-live{
+  background:transparent;border:0;box-shadow:none;border-radius:0;
+  min-height:0;padding:14px 6px;color:var(--ink);font-size:17px}
+#chat-empty .chip.starter:hover{background:transparent;border:0;
+  color:var(--lime-2);box-shadow:none;transform:none}
+#chat-empty .chip.starter-live{background:transparent;border:0;
+  color:#60a5fa;box-shadow:none}
+#chat-empty .chip.starter-live:hover{background:transparent;color:var(--lime-2);
+  filter:none;transform:none}
+
+/* composer: kept — flat dark pill, no border, no shadow;
+   circular send / mic / plus kept exactly as circles */
+.composer{background:#0b1220;border:0;box-shadow:none;border-radius:30px}
+.composer:focus-within{border:0;box-shadow:none}
+.composer textarea{color:var(--ink)}
+.composer textarea::placeholder{color:var(--dim)}
+.composer .send{border:0;color:#fff;box-shadow:none;
+  background:linear-gradient(150deg,#3b82f6,#2563eb 65%,#1d4ed8)}
+.composer .send:hover{filter:brightness(1.1)}
+.composer .send:disabled{box-shadow:none}
+.composer .send.live-mode{background:#12233f;color:var(--lime-2);box-shadow:none}
+.composer .send.live-mode:hover{background:#1a2f52}
+.composer .mic{border:0;background:transparent;color:var(--muted)}
+.composer .mic:hover{background:#12233f;color:var(--lime-2);border:0}
+.composer .mic.listening{background:var(--lime-deep);color:#fff;border:0}
+#read-toggle:not(.off){background:#12233f;color:var(--lime-2);border:0}
+#voice-note{color:var(--dim)}
+#voice-note:not(:empty){color:var(--lime-2)}
+.plus-menu summary{background:#12233f;color:var(--lime-2)}
+.plus-menu summary:hover{background:#1a2f52}
+.plus-menu[open] summary{background:var(--lime-deep);color:#fff}
+/* plus menu is a functional overlay: flat black, no border/shadow */
+.plus-pop{background:#0b1220;border:0;box-shadow:none}
+.plus-pop button{background:transparent;color:var(--ink)}
+.plus-pop button:hover{background:transparent;color:var(--lime-2)}
+.plus-pop button[aria-pressed="true"]{background:transparent;
+  color:var(--lime-2);font-weight:850}
+
+/* forms: underline only, no input boxes */
+.field label{color:var(--muted)}
+.field input,.field select{background-color:transparent;border:0;
+  border-bottom:1px solid #1e2f4d;border-radius:0;box-shadow:none;
+  color:var(--ink);padding:11px 2px}
+.field input::placeholder{color:var(--dim)}
+.field input:focus,.field select:focus{background-color:transparent;border:0;
+  border-bottom:1px solid var(--lime);box-shadow:none}
+#phone-pairing-input{background-color:transparent}
+.note{color:var(--dim)}
+.note code,.inline-mono{color:var(--lime-2)}
+.switch{border:0}
+.switch:hover{background:transparent}
+.toggle{background:#1c2b45;border:0;box-shadow:none}
+.toggle i{background:#dbeafe;box-shadow:none}
+.toggle.on{background:var(--lime-deep);border:0;box-shadow:none}
+input[type="range"],input[type="checkbox"]{accent-color:var(--lime-deep)}
+#account-form,#account-register-form{border:0}
+.voice-slider label{color:var(--muted)}
+.voice-slider output{color:var(--lime-2)}
+#voice-choice-note.ok{color:var(--lime-2)}
+#voice-choice-note.bad{color:var(--red)}
+
+/* code, env, audit table: open text, no dark boxes or row lines */
+.mono{background:transparent;border:0;border-radius:0;color:#bfdbfe;
+  padding:8px 2px}
+.mono.cmd{color:#fde68a;border:0}
+.kv .v.mono{background:transparent;border:0;padding:0}
+.env code{background:transparent;border:0;color:var(--lime-2);padding:2px}
+table.audit th{background:transparent;border:0;color:var(--dim)}
+table.audit td{border:0}
+table.audit tbody tr:hover td{background:transparent}
+.progress{background:#12203a}
+.progress i{background:linear-gradient(90deg,#2563eb,#3b82f6,#60a5fa);
+  box-shadow:none}
+
+/* live: big blue circle kept, rings/shadows gone, text controls */
+#live-overlay{color:var(--ink);
+  background:radial-gradient(760px 520px at 50% 28%,rgba(59,130,246,.22),transparent 65%),
+             radial-gradient(520px 380px at 85% 105%,rgba(37,99,235,.16),transparent 60%),
+             rgba(4,6,11,.97)}
+#live-orb{box-shadow:none}
+#live-overlay[data-state="error"] #live-orb{box-shadow:none}
+@keyframes orb-listen{50%{transform:scale(1.055)}}
+.live-title{color:var(--ink)}
+.live-sub{color:var(--muted)}
+#live-state{background:transparent;border:0;box-shadow:none;color:var(--lime-2)}
+#live-status{color:var(--ink)}
+#live-transcript{color:var(--lime-2)}
+
+/* waking overlay */
+#waking{color:var(--ink);
+  background:radial-gradient(760px 420px at 50% 32%,rgba(59,130,246,.18),transparent 65%),
+             rgba(4,6,11,.97)!important}
+#waking img{border-radius:50%;box-shadow:none}
+
+/* mobile: flat black tab bar + drawer overlays, no lines or shadows */
+@media (max-width:900px){
+  .tabbar{background:rgba(5,8,15,.96);border:0;box-shadow:none}
+  .tabbar button{background:transparent;color:var(--dim)}
+  .tabbar button.active{background:transparent;color:var(--lime-2)}
+  .tabbar button.active::after{background:var(--lime);box-shadow:none}
+  #drawer-toggle{border:0;background:#0b1220;color:var(--lime-2);box-shadow:none}
+  .side.drawer-open{background:#05080f;border:0;box-shadow:none}
+  html[dir="rtl"] .side.drawer-open{box-shadow:none}
+  table.audit tr{border:0}
+}
+@media (max-width:520px){
+  .composer{border-radius:26px}
+}
+</style>
 </body>
 </html>
