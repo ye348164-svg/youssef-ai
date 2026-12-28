@@ -1,10 +1,11 @@
-"""Egyptian server TTS without Google/key + private personal voice tone.
+"""Egyptian/Arabic server TTS without Google/key + owner-only voice.
 
 edge-tts is mocked here (the live synthesis is verified separately and
 recorded in the delivery report); these tests pin the wiring: Salma/
 Shakir ar-EG first, the other Egyptian voice next, a configured
-provider last, honest status, and a consented per-account sample whose
-pitch/rate is applied only for its owner and really deleted on request.
+provider last, honest status, and that a regular account can no longer
+record/replace/delete the global voice (owner-only; full owner flow
+and voice options live in tests/test_xai_v3_agent.py).
 """
 
 import io
@@ -29,9 +30,9 @@ def _no_voice_key(monkeypatch):
 def _fake_edge(monkeypatch, fail_voices=()):
     calls = []
 
-    def fake(text, voice_name, rate, pitch):
+    def fake(text, voice_name, rate, pitch, volume="+0%"):
         calls.append({"text": text, "voice": voice_name,
-                      "rate": rate, "pitch": pitch})
+                      "rate": rate, "pitch": pitch, "volume": volume})
         if voice_name in fail_voices:
             raise RuntimeError("service closed the connection")
         return b"\xff\xf3fake-mp3-" + voice_name.encode()
@@ -118,13 +119,17 @@ def test_voice_status_honest_tts_free_stt_needs_key(client, monkeypatch):
     assert status["tts"]["available"] is True
     assert status["tts"]["provider"] == "edge-tts"
     assert status["tts"]["requires_key"] is False
-    assert status["tts"]["voices"] == [
+    assert status["tts"]["egyptian_voices"] == [
         "ar-EG-SalmaNeural", "ar-EG-ShakirNeural"]
+    assert status["tts"]["voices"][:2] == [
+        "ar-EG-SalmaNeural", "ar-EG-ShakirNeural"]
+    assert len(status["tts"]["voices"]) >= 20  # Arabic catalog
     assert status["stt"]["available"] is False
     assert status["stt"]["free_server_without_key"] is False
     assert "Groq" in status["stt"]["reason"]
     assert "مفيش STT سيرفر مجاني موثوق" in status["stt"]["reason"]
     assert status["personal_voice"]["cloning"] == "approximation_only"
+    assert status["owner_voice"]["owner_only"] is True
     # STT refuses honestly instead of fabricating a transcript.
     response = client.post(
         "/api/voice/transcribe",
@@ -173,75 +178,29 @@ def test_sample_analysis_pitch_and_rate():
         voice.analyze_sample(b"not audio at all" * 100)
 
 
-def test_personal_sample_consent_isolation_use_and_delete(client, monkeypatch):
+def test_regular_user_cannot_record_or_change_global_voice(client, monkeypatch):
+    """The recorded voice is the owner's, global, and owner-only.
+
+    A regular/guest account gets 403 for sample upload, enable/disable
+    and delete, and nothing is saved. (Owner upload -> global default,
+    options/preview/settings: tests/test_xai_v3_agent.py.)
+    """
     _no_voice_key(monkeypatch)
     calls = _fake_edge(monkeypatch)
-    owner, owner_h = _guest(client, monkeypatch)
-    other, other_h = _guest(client, monkeypatch)
+    _user, headers = _guest(client, monkeypatch)
     sample = _wav(freq=140)
-
-    # No explicit consent -> nothing is saved.
-    refused = client.post(
-        "/api/voice/sample", headers=owner_h,
+    assert client.post(
+        "/api/voice/sample", headers=headers,
         files={"file": ("me.wav", sample, "audio/wav")},
-        data={"consent": ""})
-    assert refused.status_code == 400
-    assert client.get("/api/voice/profile",
-                      headers=owner_h).json()["exists"] is False
-
-    saved = client.post(
-        "/api/voice/sample", headers=owner_h,
-        files={"file": ("me.wav", sample, "audio/wav")},
-        data={"consent": "true"})
-    assert saved.status_code == 200, saved.text
-    profile = saved.json()["profile"]
-    assert profile["enabled"] is True and profile["private"] is True
-    assert profile["cloning"] == "approximation_only"
-    assert "مش استنساخ كامل" in profile["note"]
-    assert profile["tts"]["base_voice"] == "ar-EG-ShakirNeural"
-    assert "sample_file" not in str(profile)  # no path leaks
-
-    # Isolation: the other account sees nothing and speaks un-personalised.
-    assert client.get("/api/voice/profile",
-                      headers=other_h).json()["exists"] is False
-    client.post("/api/voice/speak", headers=other_h, json={"text": "سلام"})
-    assert calls[-1]["voice"] == "ar-EG-SalmaNeural"
+        data={"consent": "true"}).status_code == 403
+    assert client.post("/api/voice/profile/use", headers=headers,
+                       json={"enabled": False}).status_code == 403
+    assert client.delete("/api/voice/profile",
+                         headers=headers).status_code == 403
+    profile = client.get("/api/voice/profile", headers=headers).json()
+    assert profile["exists"] is False and profile["can_manage"] is False
+    # Plain Egyptian default still speaks for the regular user.
+    spoken = client.post("/api/voice/speak", headers=headers,
+                         json={"text": "سلام"})
+    assert spoken.headers["x-voice-name"] == "ar-EG-SalmaNeural"
     assert calls[-1]["pitch"] == "+0Hz" and calls[-1]["rate"] == "+0%"
-
-    # Owner: pitch/rate from the sample are applied to the Egyptian voice.
-    spoken = client.post("/api/voice/speak", headers=owner_h,
-                         json={"text": "سلام يا جماعة"})
-    assert spoken.headers["x-voice-personal-applied"] == "true"
-    assert calls[-1]["voice"] == "ar-EG-ShakirNeural"
-    assert calls[-1]["pitch"] == voice._format_pitch(profile["tts"]["pitch_hz"])
-    assert calls[-1]["rate"] == voice._format_rate(profile["tts"]["rate_percent"])
-
-    # Use button off -> plain voice; on -> personal again.
-    off = client.post("/api/voice/profile/use", headers=owner_h,
-                      json={"enabled": False})
-    assert off.json()["enabled"] is False
-    client.post("/api/voice/speak", headers=owner_h, json={"text": "سلام"})
-    assert calls[-1]["pitch"] == "+0Hz"
-    on = client.post("/api/voice/profile/use", headers=owner_h,
-                     json={"enabled": True})
-    assert on.json()["enabled"] is True
-    # The other account cannot toggle or delete the owner's profile.
-    assert client.post("/api/voice/profile/use", headers=other_h,
-                       json={"enabled": False}).status_code == 404
-    assert client.delete("/api/voice/profile",
-                         headers=other_h).json()["deleted"] is False
-    assert client.get("/api/voice/profile",
-                      headers=owner_h).json()["exists"] is True
-
-    # Real deletion: files gone from the owner's workspace folder.
-    folder = (Path(config.WORKSPACE_DIR) / "users" / str(owner["id"])
-              / "voice_profile")
-    assert (folder / "sample.wav").is_file()
-    assert client.delete("/api/voice/profile",
-                         headers=owner_h).json()["deleted"] is True
-    assert not folder.exists()
-    assert client.get("/api/voice/profile",
-                      headers=owner_h).json()["exists"] is False
-    client.post("/api/voice/speak", headers=owner_h, json={"text": "سلام"})
-    assert calls[-1]["voice"] == "ar-EG-SalmaNeural"
-    assert calls[-1]["pitch"] == "+0Hz"

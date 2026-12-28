@@ -50,6 +50,22 @@ def verify_result(tool: str, args: dict, output) -> tuple[bool, str]:
             return _verify_video(args, output)
         if tool == "device_status":
             return _verify_device_status(output)
+        if tool == "web_search":
+            return _verify_web_search(args, output)
+        if tool == "reminder_create":
+            return _verify_reminder_create(args, output)
+        if tool == "reminder_list":
+            return _verify_reminder_list(output)
+        if tool == "csv_create":
+            return _verify_csv_create(args, output)
+        if tool == "csv_summary":
+            return _verify_csv_summary(args, output)
+        if tool == "image_poster":
+            return _verify_poster(args, output)
+        if tool == "phone_command":
+            return _verify_phone_command(args, output)
+        if tool == "text_extract":
+            return _verify_text_extract(args, output)
     except Exception as exc:  # noqa: BLE001 - a failed check is a failed step, never a crash
         return False, f"the result could not be verified ({type(exc).__name__})"
     if output is None:
@@ -217,3 +233,261 @@ def _verify_device_status(output) -> tuple[bool, str]:
     if not isinstance(output, dict) or not output:
         return False, "the environment probe returned nothing"
     return True, "the environment was probed"
+
+
+# ---------------------------------------------------------- practical tools
+# The practical tools (app.tools.practical) used to fall through to "the tool
+# returned a result". Each check below re-reads the world the tool changed:
+# the file on disk, the reminder row, the queued phone command.
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _verify_web_search(args: dict, output) -> tuple[bool, str]:
+    from urllib.parse import urlsplit
+
+    if not isinstance(output, dict) or not isinstance(output.get("results"), list):
+        return False, "the web search did not return a result list"
+    results = output["results"]
+    if output.get("count") != len(results):
+        return False, "the web search count does not match its results"
+    query = args.get("query")
+    if isinstance(query, str) and query.strip() and \
+            str(output.get("query") or "").strip() != query.strip():
+        return False, "the web search answered a different query"
+    limit = args.get("limit")
+    if _is_int(limit) and len(results) > max(1, min(limit, 10)):
+        return False, "the web search returned more results than asked"
+    for result in results:
+        if not isinstance(result, dict):
+            return False, "a web search result was not an object"
+        if not isinstance(result.get("title"), str):
+            return False, "a web search result had no title"
+        parts = urlsplit(str(result.get("url") or ""))
+        if parts.scheme not in ("http", "https") or not parts.hostname \
+                or parts.username or parts.password:
+            return False, "a web search result had no safe link"
+        if "snippet" in result and not isinstance(result["snippet"], str):
+            return False, "a web search result had a malformed snippet"
+    return True, "the web search returned consistent results with safe links"
+
+
+def _current_user_id():
+    try:
+        from ..users import current_user_id
+
+        return current_user_id()
+    except Exception:
+        return None
+
+
+def _verify_reminder_create(args: dict, output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or output.get("saved") is not True:
+        return False, "the reminder did not report being saved"
+    if not _is_int(output.get("id")) or output["id"] <= 0:
+        return False, "the reminder did not report a stored id"
+    title = str(args.get("title") or "").strip()
+    if title and str(output.get("title") or "").strip() != title:
+        return False, "the saved reminder has a different title"
+    # The row itself, for this user, with the title the step asked for
+    # (stored truncated to 300 chars by the tool).
+    from ..db import connect
+
+    with connect() as c:
+        row = c.execute(
+            "SELECT title, due FROM reminders WHERE id=? AND user_id IS ?",
+            (output["id"], _current_user_id()),
+        ).fetchone()
+    if row is None:
+        return False, "the reminder is not stored for this user"
+    if title and row["title"] != title[:300]:
+        return False, "the stored reminder has a different title"
+    due = str(args.get("due") or "")
+    if due and str(row["due"] or "") != due[:80]:
+        return False, "the stored reminder has a different due value"
+    return True, "the reminder row is stored for this user"
+
+
+def _verify_reminder_list(output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not isinstance(output.get("reminders"), list):
+        return False, "the reminder list did not return reminders"
+    if output.get("count") != len(output["reminders"]):
+        return False, "the reminder count does not match its list"
+    for reminder in output["reminders"]:
+        if not isinstance(reminder, dict) or not _is_int(reminder.get("id")) \
+                or not isinstance(reminder.get("title"), str):
+            return False, "a listed reminder was malformed"
+    return True, "the reminder list is consistent"
+
+
+def _read_csv_rows(path: str):
+    import csv
+    import io
+
+    target = Path(resolve_path(path))
+    if not target.is_file():
+        return None, None
+    text = target.read_text(encoding="utf-8-sig", errors="replace")
+    return target, list(csv.reader(io.StringIO(text)))
+
+
+def _expected_csv_rows(data) -> list:
+    rows = []
+    for line in str(data or "").replace(";", ",").splitlines():
+        cells = [cell.strip() for cell in line.split(",")]
+        if any(cells):
+            rows.append(cells)
+    return rows
+
+
+def _verify_csv_create(args: dict, output) -> tuple[bool, str]:
+    path = args.get("path")
+    if not isinstance(path, str) or not path.lower().endswith(".csv"):
+        return False, "the CSV step did not name a .csv file"
+    if not isinstance(output, dict) or output.get("path") != path:
+        return False, "the CSV tool reported a different file"
+    target, rows = _read_csv_rows(path)
+    if target is None or not rows:
+        return False, "the CSV file is not on disk"
+    if output.get("rows") != len(rows):
+        return False, "the CSV row count does not match the file"
+    if output.get("columns") != max(len(row) for row in rows):
+        return False, "the CSV column count does not match the file"
+    if output.get("bytes") != target.stat().st_size:
+        return False, "the CSV byte count does not match the file"
+    expected = _expected_csv_rows(args.get("data"))
+    if expected and rows != expected:
+        return False, "the CSV on disk does not match the data that was asked for"
+    return True, "the CSV file is on disk with the requested rows"
+
+
+def _verify_csv_summary(args: dict, output) -> tuple[bool, str]:
+    path = args.get("path")
+    if not isinstance(path, str) or not path:
+        return False, "the CSV summary did not name a file"
+    if not isinstance(output, dict) or output.get("path") != path:
+        return False, "the CSV summary reported a different file"
+    _target, rows = _read_csv_rows(path)
+    if rows is None:
+        return False, "the summarized CSV is not on disk"
+    if not rows:
+        if output.get("rows") == 0 and output.get("columns") == 0:
+            return True, "the empty CSV was summarized as empty"
+        return False, "the CSV summary does not match the empty file"
+    header = rows[0]
+    if output.get("rows") != len(rows) - 1 or output.get("columns") != len(header):
+        return False, "the CSV summary dimensions do not match the file"
+    if output.get("header") != header:
+        return False, "the CSV summary header does not match the file"
+    numeric = output.get("numeric")
+    if not isinstance(numeric, dict):
+        return False, "the CSV summary had no numeric analysis"
+    for index, name in enumerate(header):
+        values = []
+        for row in rows[1:]:
+            if index < len(row):
+                try:
+                    values.append(float(row[index].replace(",", "")))
+                except ValueError:
+                    pass
+        key = name or f"column_{index + 1}"
+        if not values:
+            if key in numeric:
+                return False, "the CSV summary invented a numeric column"
+            continue
+        stats = numeric.get(key)
+        if not isinstance(stats, dict) or stats.get("count") != len(values) \
+                or abs(float(stats.get("sum", 0)) - sum(values)) > 1e-9 \
+                or abs(float(stats.get("min", 0)) - min(values)) > 1e-9 \
+                or abs(float(stats.get("max", 0)) - max(values)) > 1e-9:
+            return False, "the CSV summary numbers do not match the file"
+    return True, "the CSV summary matches the file on disk"
+
+
+def _verify_poster(args: dict, output) -> tuple[bool, str]:
+    import html as _html
+
+    path = args.get("path")
+    if not isinstance(path, str) or not path.lower().endswith(".svg"):
+        return False, "the poster step did not name a .svg file"
+    if not isinstance(output, dict) or output.get("path") != path \
+            or output.get("format") != "svg":
+        return False, "the poster tool reported a different file"
+    target = Path(resolve_path(path))
+    if not target.is_file() or target.stat().st_size == 0:
+        return False, "the poster file is not on disk"
+    if output.get("bytes") != target.stat().st_size:
+        return False, "the poster byte count does not match the file"
+    svg = target.read_text(encoding="utf-8", errors="replace")
+    if "<svg" not in svg or "</svg>" not in svg:
+        return False, "the poster file is not an SVG image"
+    title = str(args.get("title") or "").strip()
+    if title and _html.escape(title[:90]) not in svg:
+        return False, "the poster does not carry the requested title"
+    if not _is_int(output.get("width")) or not _is_int(output.get("height")) \
+            or output["width"] <= 0 or output["height"] <= 0:
+        return False, "the poster did not report real dimensions"
+    return True, "the poster SVG is on disk with the requested title"
+
+
+_PHONE_TYPES = {"open": "open_app", "open_app": "open_app",
+                "send": "send_message", "send_message": "send_message",
+                "type": "type_text", "type_text": "type_text",
+                "back": "back", "home": "home"}
+
+
+def _verify_phone_command(args: dict, output) -> tuple[bool, str]:
+    if not isinstance(output, dict) or not isinstance(output.get("command_id"), str) \
+            or not output["command_id"]:
+        return False, "the phone command was not queued with an id"
+    status = output.get("status")
+    if status not in ("pending", "awaiting_confirmation"):
+        return False, "the phone command was not left pending or awaiting confirmation"
+    if output.get("needs_confirmation") is not (status == "awaiting_confirmation"):
+        return False, "the phone command confirmation flag is inconsistent"
+    # The queued row itself: this user's command, the asked-for type, and a
+    # status that has not failed/cancelled/expired since it was queued.
+    import json as _json
+
+    from ..db import connect
+
+    user_id = str(_current_user_id() or "local")
+    with connect() as c:
+        row = c.execute(
+            "SELECT type, payload, status FROM phone_commands "
+            "WHERE id=? AND user_id=?",
+            (output["command_id"], user_id),
+        ).fetchone()
+    if row is None:
+        return False, "the phone command is not queued for this user"
+    expected_type = _PHONE_TYPES.get(str(args.get("action") or "").strip().lower())
+    if expected_type and row["type"] != expected_type:
+        return False, "the queued phone command has a different type"
+    if row["status"] in ("failed", "cancelled", "expired"):
+        return False, "the queued phone command already failed or was cancelled"
+    app = str(args.get("app") or "").strip()
+    if app and expected_type in ("open_app", "send_message"):
+        try:
+            payload = _json.loads(row["payload"] or "{}")
+        except ValueError:
+            payload = {}
+        if str(payload.get("app") or "") != app:
+            return False, "the queued phone command names a different app"
+    return True, "the phone command is queued for the paired phone"
+
+
+def _verify_text_extract(args: dict, output) -> tuple[bool, str]:
+    path = args.get("path")
+    if not isinstance(output, dict) or output.get("path") != path:
+        return False, "the text extraction reported a different file"
+    if not isinstance(path, str) or not Path(resolve_path(path)).is_file():
+        return False, "the extracted file is not on disk"
+    text = output.get("text")
+    if not isinstance(text, str) or not _is_int(output.get("characters")):
+        return False, "the text extraction returned no text"
+    if output["characters"] < len(text):
+        return False, "the text extraction character count is inconsistent"
+    if output.get("truncated") is False and output["characters"] != len(text):
+        return False, "the text extraction claims no truncation but dropped text"
+    return True, "the extracted text is consistent with its source file"

@@ -62,8 +62,8 @@ def test_the_page_is_still_arabic_and_right_to_left():
 def test_the_existing_look_was_kept():
     """The MVP adds controls; it does not replace the interface."""
     for marker in (
-        "--violet:#8b7cff",
-        "--radius:18px",
+        "--violet:var(--lime)",
+        "--radius:20px",
         ".tabbar",
         ".composer",
         'class="brand"',

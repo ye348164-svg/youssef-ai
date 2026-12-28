@@ -1699,69 +1699,204 @@ async def voice_transcribe(file: UploadFile = File(...), language: str = "ar"):
 
 class SpeakInput(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
-    voice: str = Field(default="", max_length=40)
+    voice: str = Field(default="", max_length=60)
     use_personal_voice: bool = True
+    use_owner_voice: bool | None = None
+    preset: str | None = Field(default=None, max_length=30)
+    rate_percent: float | None = Field(default=None, ge=-50, le=50)
+    pitch_hz: float | None = Field(default=None, ge=-50, le=50)
+    energy: float | None = Field(default=None, ge=0, le=100)
 
 
-@app.post("/api/voice/speak")
-def voice_speak(body: SpeakInput):
-    """Egyptian server TTS (edge-tts, no key, no Google) as MP3.
-
-    The caller's enabled personal tone profile (pitch/rate from their
-    own consented sample) is applied unless use_personal_voice=false.
-    Response headers name the provider/voice that actually answered.
-    """
+def _voice_response(info: dict):
     from fastapi.responses import Response
 
-    from . import voice
-
-    try:
-        info = voice.speak_with_info(body.text, body.voice,
-                                     body.use_personal_voice)
-    except voice.VoiceUnavailable as exc:
-        raise HTTPException(503, str(exc))
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
     return Response(
         content=info["audio"], media_type=info["media_type"],
         headers={
             "X-Voice-Provider": info["provider"],
             "X-Voice-Name": info["voice"],
             "X-Voice-Personal-Applied": str(info["personal_applied"]).lower(),
+            "X-Voice-Owner-Applied": str(info["owner_applied"]).lower(),
+            "X-Voice-Source": info["source"],
+            "X-Voice-Preset": info["preset"],
+            "X-Voice-Rate": info["rate"],
+            "X-Voice-Pitch": info["pitch"],
+            "X-Voice-Energy": str(info["energy"]),
         },
     )
 
 
-@app.post("/api/voice/sample")
-async def voice_sample_upload(file: UploadFile = File(...),
-                              consent: str = Form(default="")):
-    """Save the caller's own voice sample, only with explicit consent.
+@app.get("/api/voice/options")
+def voice_options():
+    """Arabic voice catalog (Egyptian first, male/female), presets for
+    speed/pitch/energy, the caller's saved choice, and owner-voice state.
+    Anyone may browse and preview; saving a choice is per-account."""
+    from . import voice
 
-    Stored in the caller's isolated workspace, analysed for pitch/rate,
-    and used solely to approximate their tone on the Egyptian TTS voice
-    in their own account. Not published, not downloadable, not shared.
+    return voice.voice_options()
+
+
+class VoiceSettingsInput(BaseModel):
+    voice: str | None = Field(default=None, max_length=60)
+    preset: str | None = Field(default=None, max_length=30)
+    rate_percent: float | None = Field(default=None, ge=-50, le=50)
+    pitch_hz: float | None = Field(default=None, ge=-50, le=50)
+    energy: float | None = Field(default=None, ge=0, le=100)
+
+
+@app.get("/api/voice/settings")
+def voice_settings_get():
+    """The caller's saved voice choice (or the default, unsaved)."""
+    from . import voice
+
+    return voice.voice_settings()
+
+
+@app.put("/api/voice/settings")
+@app.post("/api/voice/settings")
+def voice_settings_save(body: VoiceSettingsInput):
+    """Save the caller's own voice/speed/pitch/energy choice.
+
+    This changes playback for this account only; it never records,
+    replaces or disables the owner's global voice.
     """
+    from . import voice
+
+    try:
+        return voice.save_voice_settings(
+            voice=body.voice, preset=body.preset,
+            rate_percent=body.rate_percent, pitch_hz=body.pitch_hz,
+            energy=body.energy)
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/voice/settings")
+def voice_settings_reset():
+    """Drop the caller's saved choice; back to default/owner voice."""
+    from . import voice
+
+    try:
+        return {"reset": voice.reset_voice_settings(),
+                "settings": voice.voice_settings()}
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc))
+
+
+class VoicePreviewInput(BaseModel):
+    voice: str = Field(default="", max_length=60)
+    text: str = Field(default="", max_length=300)
+    preset: str | None = Field(default=None, max_length=30)
+    rate_percent: float | None = Field(default=None, ge=-50, le=50)
+    pitch_hz: float | None = Field(default=None, ge=-50, le=50)
+    energy: float | None = Field(default=None, ge=0, le=100)
+
+
+@app.post("/api/voice/preview")
+def voice_preview(body: VoicePreviewInput):
+    """Hear a candidate voice/settings exactly as chosen, saving nothing."""
+    from . import voice
+
+    try:
+        info = voice.preview_voice(
+            voice=body.voice, text=body.text, preset=body.preset,
+            rate_percent=body.rate_percent, pitch_hz=body.pitch_hz,
+            energy=body.energy)
+    except voice.VoiceUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _voice_response(info)
+
+
+@app.post("/api/voice/speak")
+def voice_speak(body: SpeakInput):
+    """Arabic server TTS (edge-tts, no key, no Google) as MP3.
+
+    Explicit voice/settings win, then the caller's saved choice, then
+    the owner's enabled global voice, then Egyptian Salma. Response
+    headers name the provider/voice/settings that actually answered.
+    """
+    from . import voice
+
+    try:
+        info = voice.speak_with_info(
+            body.text, body.voice, body.use_personal_voice,
+            rate_percent=body.rate_percent, pitch_hz=body.pitch_hz,
+            energy=body.energy, preset=body.preset,
+            use_owner_voice=body.use_owner_voice)
+    except voice.VoiceUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _voice_response(info)
+
+
+def _voice_owner_or_403(request: Request):
+    """Only the verified owner manages the global voice; everyone 403.
+
+    Local single-owner mode (no account, not public) is the owner on
+    their own machine, as with the global provider keys. On the public
+    server a regular/guest/anonymous caller can never record, replace,
+    disable or delete the global voice.
+    """
+    from . import identity as _identity
+    from . import users as users_store
+
+    user = users_store.user_from_request(request) or _supabase_shadow_user(request)
+    if _identity.is_owner(user):
+        return user
+    if user is None and config.AUTH_MODE != "public":
+        return None
+    raise HTTPException(
+        403,
+        "صوت X AI العام للمالك بس: المستخدم العادي ما يقدرش يسجل أو "
+        "يبدل أو يوقف أو يحذف الصوت العام. تقدر تختار صوت جاهز "
+        "وإعداداتك من خيارات الصوت لنفسك بس.")
+
+
+@app.post("/api/voice/sample")
+async def voice_sample_upload(request: Request,
+                              file: UploadFile = File(...),
+                              consent: str = Form(default="")):
+    """OWNER ONLY: save the owner's sample as the global X AI voice.
+
+    Regular users get 403 before anything is read or analysed. The
+    sample is stored server-side outside every account workspace, is
+    never published or downloadable, and only its measured tone
+    (pitch/rate on an Egyptian voice) is applied for everyone.
+    """
+    _voice_owner_or_403(request)
     from . import voice
 
     agreed = consent.strip().lower() in {"true", "1", "yes", "موافق", "اوافق"}
     audio = await file.read()
     try:
-        profile = voice.save_personal_sample(
+        profile = voice.save_owner_sample(
             audio, file.filename or "sample.wav", consent=agreed)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
     except voice.VoiceUnavailable as exc:
         raise HTTPException(503, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    return {"saved": True, "profile": profile}
+    return {"saved": True, "scope": "global", "profile": profile}
 
 
 @app.get("/api/voice/profile")
 def voice_profile_get():
+    """Global owner-voice state. Details only for the owner; the sample
+    itself is never returned to anyone."""
     from . import voice
 
-    profile = voice.personal_profile()
+    profile = voice.owner_voice_profile()
     if not profile:
-        return {"exists": False, "enabled": False,
+        return {"exists": False, "enabled": False, "scope": "global",
+                "owner_only": True,
+                "can_manage": voice.can_manage_owner_voice(),
                 "cloning": "approximation_only", "note": voice.CLONING_NOTE}
     return profile
 
@@ -1771,22 +1906,30 @@ class PersonalVoiceUseInput(BaseModel):
 
 
 @app.post("/api/voice/profile/use")
-def voice_profile_use(body: PersonalVoiceUseInput):
-    """The use/don't-use button for the caller's personal tone profile."""
+def voice_profile_use(request: Request, body: PersonalVoiceUseInput):
+    """OWNER ONLY: enable/disable the global owner voice (else 403)."""
+    _voice_owner_or_403(request)
     from . import voice
 
-    profile = voice.set_personal_voice_enabled(body.enabled)
+    try:
+        profile = voice.set_owner_voice_enabled(body.enabled)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
     if profile is None:
-        raise HTTPException(404, "مفيش عينة صوت شخصية محفوظة لحسابك")
+        raise HTTPException(404, "مفيش عينة صوت مالك محفوظة على السيرفر")
     return profile
 
 
 @app.delete("/api/voice/profile")
-def voice_profile_delete():
-    """Delete the caller's sample + profile files for real."""
+def voice_profile_delete(request: Request):
+    """OWNER ONLY: delete the global sample + profile for real (else 403)."""
+    _voice_owner_or_403(request)
     from . import voice
 
-    return {"deleted": voice.delete_personal_voice()}
+    try:
+        return {"deleted": voice.delete_owner_voice(), "scope": "global"}
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
 
 
 @app.get("/api/devices/status")

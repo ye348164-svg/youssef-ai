@@ -15,20 +15,25 @@ notes are transcribed by Groq Whisper (whisper-large-v3-turbo); with a
 configured provider, its transcription endpoint is used; with neither,
 the server refuses and the phone's own recognizer is the live fallback.
 
-Personal voice: a user may upload a short sample of their own voice,
-only with explicit consent, only into their own isolated workspace.
-We measure two light things from it — median pitch and speaking rate —
-and apply them as pitch/rate offsets on the Egyptian edge-tts voice.
-That is a tone approximation, not voice cloning: real cloning models
-are too heavy for the free Railway server, and this module never claims
+Voice options: every user picks from the Arabic edge-tts catalog
+(Egyptian Salma/Shakir first, then Saudi, Emirati, Levantine and the
+rest — male and female), with speed, pitch and energy controls and
+presets, previews a candidate before choosing, and saves the choice on
+their own account. That choice changes only their own playback.
+
+Owner voice: later, only the verified owner may record/upload a sample
+of his own voice; it becomes the default X AI voice for everyone. A
+regular user cannot record, replace, disable or delete that global
+voice (403). We measure median pitch and speaking rate from the sample
+and apply them as pitch/rate offsets on the Egyptian edge-tts voice —
+a tone approximation, not voice cloning, and this module never claims
 otherwise. The sample is never published, never downloadable through
-the API, never used for another account, and delete removes the files.
+the API, and owner delete removes the files for real.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import io
 import json
 import math
@@ -55,26 +60,94 @@ MAX_SAMPLE_SECONDS = 60.0
 
 EGYPTIAN_VOICES = ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural")
 DEFAULT_VOICE = EGYPTIAN_VOICES[0]
+
+# The Arabic edge-tts catalog, Egyptian voices first. Every id here is a
+# real Microsoft Edge neural voice (verified against edge-tts
+# list_voices); synthesis still falls back to the Egyptian pair if the
+# service ever closes one. (id, Arabic name, gender, country, dialect)
+_VOICE_CATALOG = (
+    ("ar-EG-SalmaNeural", "سلمى", "female", "مصر", "مصري"),
+    ("ar-EG-ShakirNeural", "شاكر", "male", "مصر", "مصري"),
+    ("ar-SA-ZariyahNeural", "زارية", "female", "السعودية", "سعودي"),
+    ("ar-SA-HamedNeural", "حامد", "male", "السعودية", "سعودي"),
+    ("ar-AE-FatimaNeural", "فاطمة", "female", "الإمارات", "إماراتي"),
+    ("ar-AE-HamdanNeural", "حمدان", "male", "الإمارات", "إماراتي"),
+    ("ar-KW-NouraNeural", "نورة", "female", "الكويت", "كويتي"),
+    ("ar-KW-FahedNeural", "فهد", "male", "الكويت", "كويتي"),
+    ("ar-QA-AmalNeural", "أمل", "female", "قطر", "قطري"),
+    ("ar-QA-MoazNeural", "معاذ", "male", "قطر", "قطري"),
+    ("ar-BH-LailaNeural", "ليلى", "female", "البحرين", "بحريني"),
+    ("ar-BH-AliNeural", "علي", "male", "البحرين", "بحريني"),
+    ("ar-OM-AyshaNeural", "عائشة", "female", "عُمان", "عُماني"),
+    ("ar-OM-AbdullahNeural", "عبدالله", "male", "عُمان", "عُماني"),
+    ("ar-LB-LaylaNeural", "ليلى", "female", "لبنان", "لبناني"),
+    ("ar-LB-RamiNeural", "رامي", "male", "لبنان", "لبناني"),
+    ("ar-SY-AmanyNeural", "أماني", "female", "سوريا", "سوري"),
+    ("ar-SY-LaithNeural", "ليث", "male", "سوريا", "سوري"),
+    ("ar-JO-SanaNeural", "سناء", "female", "الأردن", "أردني"),
+    ("ar-JO-TaimNeural", "تيم", "male", "الأردن", "أردني"),
+    ("ar-IQ-RanaNeural", "رنا", "female", "العراق", "عراقي"),
+    ("ar-IQ-BasselNeural", "باسل", "male", "العراق", "عراقي"),
+    ("ar-LY-ImanNeural", "إيمان", "female", "ليبيا", "ليبي"),
+    ("ar-LY-OmarNeural", "عمر", "male", "ليبيا", "ليبي"),
+    ("ar-DZ-AminaNeural", "أمينة", "female", "الجزائر", "جزائري"),
+    ("ar-DZ-IsmaelNeural", "إسماعيل", "male", "الجزائر", "جزائري"),
+    ("ar-MA-MounaNeural", "منى", "female", "المغرب", "مغربي"),
+    ("ar-MA-JamalNeural", "جمال", "male", "المغرب", "مغربي"),
+    ("ar-TN-ReemNeural", "ريم", "female", "تونس", "تونسي"),
+    ("ar-TN-HediNeural", "الهادي", "male", "تونس", "تونسي"),
+    ("ar-YE-MaryamNeural", "مريم", "female", "اليمن", "يمني"),
+    ("ar-YE-SalehNeural", "صالح", "male", "اليمن", "يمني"),
+)
+ARABIC_VOICES = tuple(entry[0] for entry in _VOICE_CATALOG)
+
+# Speed / pitch / energy presets. Energy is loudness (edge-tts volume);
+# the strong presets also nudge rate and pitch so the voice carries.
+VOICE_PRESETS = {
+    "natural": {"label": "طبيعي", "rate_percent": 0, "pitch_hz": 0,
+                "energy": 50, "note": "الصوت زي ما هو من غير تعديل."},
+    "strong": {"label": "قوي", "rate_percent": 5, "pitch_hz": 5,
+               "energy": 85, "note": "أعلى وأوضح، حضور أقوى."},
+    "energetic": {"label": "حماسي", "rate_percent": 15, "pitch_hz": 10,
+                  "energy": 100, "note": "سريع وحيوي على الآخر."},
+    "calm": {"label": "هادي", "rate_percent": -10, "pitch_hz": -5,
+             "energy": 35, "note": "أبطأ وأهدى."},
+    "deep": {"label": "عميق", "rate_percent": -5, "pitch_hz": -20,
+             "energy": 70, "note": "نبرة أعمق وأتقل."},
+    "clear": {"label": "واضح", "rate_percent": -5, "pitch_hz": 0,
+              "energy": 65, "note": "أبطأ شوية وأعلى، للشرح والقراءة."},
+}
+RATE_RANGE = (-50, 50)      # percent
+PITCH_RANGE = (-50, 50)     # Hz offset
+ENERGY_RANGE = (0, 100)     # 50 = unchanged loudness
+PREVIEW_TEXT = ("أهلًا بيك في X AI. ده صوت تجريبي، "
+                "اسمعه كويس واختار الصوت اللي يعجبك.")
+DEFAULT_SETTINGS = {"voice": DEFAULT_VOICE, "preset": "natural",
+                    "rate_percent": 0, "pitch_hz": 0, "energy": 50}
+
 _VOICE_ALIASES = {
     "": DEFAULT_VOICE,
-    "salma": EGYPTIAN_VOICES[0], "female": EGYPTIAN_VOICES[0],
-    "woman": EGYPTIAN_VOICES[0], "ست": EGYPTIAN_VOICES[0],
-    "بنت": EGYPTIAN_VOICES[0], "سلمى": EGYPTIAN_VOICES[0],
-    "shakir": EGYPTIAN_VOICES[1], "male": EGYPTIAN_VOICES[1],
-    "man": EGYPTIAN_VOICES[1], "راجل": EGYPTIAN_VOICES[1],
-    "ولد": EGYPTIAN_VOICES[1], "شاكر": EGYPTIAN_VOICES[1],
-    EGYPTIAN_VOICES[0].lower(): EGYPTIAN_VOICES[0],
-    EGYPTIAN_VOICES[1].lower(): EGYPTIAN_VOICES[1],
+    "female": EGYPTIAN_VOICES[0], "woman": EGYPTIAN_VOICES[0],
+    "ست": EGYPTIAN_VOICES[0], "بنت": EGYPTIAN_VOICES[0],
+    "male": EGYPTIAN_VOICES[1], "man": EGYPTIAN_VOICES[1],
+    "راجل": EGYPTIAN_VOICES[1], "ولد": EGYPTIAN_VOICES[1],
 }
+for _voice_id, _arabic_name, _gender, _country, _dialect in _VOICE_CATALOG:
+    _VOICE_ALIASES.setdefault(_voice_id.lower(), _voice_id)
+    _VOICE_ALIASES.setdefault(
+        _voice_id.split("-")[-1].replace("Neural", "").lower(), _voice_id)
+    _VOICE_ALIASES.setdefault(_arabic_name, _voice_id)
 # Rough natural pitch of each base voice, used only to turn a measured
 # sample pitch into a small offset. Offsets are clamped hard: this is a
 # tone nudge, not a caricature.
 _BASE_PITCH_HZ = {EGYPTIAN_VOICES[0]: 200.0, EGYPTIAN_VOICES[1]: 120.0}
 CLONING_NOTE = (
-    "ده تقريب لنبرة صوتك (درجة الصوت وسرعة الكلام) على صوت مصري جاهز، "
-    "مش استنساخ كامل لصوتك؛ الاستنساخ الحقيقي تقيل على سيرفر Railway "
-    "المجاني. العينة خاصة بحسابك بس، مش بتتنشر ومش بتتستخدم لحد غيرك، "
-    "وتقدر تحذفها في أي وقت والحذف فعلي من السيرفر."
+    "صوت المالك تقريب لنبرته (درجة الصوت وسرعة الكلام) على صوت مصري "
+    "جاهز، مش استنساخ كامل؛ الاستنساخ الحقيقي تقيل على سيرفر Railway "
+    "المجاني. العينة مش بتتنشر ومش بتتزل من الـAPI، والمالك بس هو اللي "
+    "يقدر يسجلها أو يبدلها أو يوقفها أو يحذفها، والحذف فعلي من السيرفر. "
+    "أي مستخدم يقدر يختار صوت جاهز وإعدادات سرعة ونبرة وطاقة لنفسه بس، "
+    "من غير ما يغير صوت X AI العام."
 )
 STT_REASON = (
     "تفريغ الصوت على السيرفر محتاج مفتاح Groq المجاني (Whisper) في خانة "
@@ -121,8 +194,199 @@ def _edge_enabled() -> bool:
 
 
 def resolve_voice(voice: str = "") -> str | None:
-    """Canonical Egyptian voice for a name/alias, or None if unknown."""
+    """Canonical catalog voice for an id/name/alias, or None if unknown."""
     return _VOICE_ALIASES.get((voice or "").strip().lower())
+
+
+def voice_options() -> dict:
+    """The full picker contract: voices, presets, ranges, current choice."""
+    return {
+        "voices": [
+            {"id": voice_id, "name": name, "gender": gender,
+             "gender_ar": "ست" if gender == "female" else "رجل",
+             "country": country, "dialect": dialect,
+             "locale": "-".join(voice_id.split("-")[:2]),
+             "provider": "edge-tts", "previewable": True,
+             "egyptian": voice_id in EGYPTIAN_VOICES}
+            for voice_id, name, gender, country, dialect in _VOICE_CATALOG
+        ],
+        "presets": [
+            {"id": preset_id, **preset}
+            for preset_id, preset in VOICE_PRESETS.items()
+        ],
+        "ranges": {
+            "rate_percent": {"min": RATE_RANGE[0], "max": RATE_RANGE[1]},
+            "pitch_hz": {"min": PITCH_RANGE[0], "max": PITCH_RANGE[1]},
+            "energy": {"min": ENERGY_RANGE[0], "max": ENERGY_RANGE[1]},
+        },
+        "default_voice": DEFAULT_VOICE,
+        "egyptian_voices": list(EGYPTIAN_VOICES),
+        "preview_text": PREVIEW_TEXT,
+        "settings": voice_settings(),
+        "owner_voice": owner_voice_profile() or {
+            "exists": False, "enabled": False, "scope": "global",
+            "owner_only": True, "can_manage": can_manage_owner_voice(),
+            "cloning": "approximation_only", "note": CLONING_NOTE},
+        "note": ("اختار صوت واسمع معاينته قبل ما تحفظه؛ اختيارك بيتحفظ "
+                 "على حسابك وبيغير الصوت عندك إنت بس. صوت المالك العام "
+                 "المالك بس اللي يقدر يسجله أو يبدله."),
+    }
+
+
+def _clamp(value, bounds) -> float:
+    return max(bounds[0], min(bounds[1], float(value)))
+
+
+def normalize_voice_settings(voice=None, preset=None, rate_percent=None,
+                             pitch_hz=None, energy=None, base=None) -> dict:
+    """Validate/merge a settings choice over ``base`` (or the default)."""
+    settings = dict(DEFAULT_SETTINGS)
+    if base:
+        settings.update({k: base[k] for k in DEFAULT_SETTINGS if k in base})
+    if preset is not None:
+        preset_id = str(preset).strip().lower()
+        if preset_id == "custom":
+            settings["preset"] = "custom"
+        elif preset_id in VOICE_PRESETS:
+            chosen = VOICE_PRESETS[preset_id]
+            settings.update(preset=preset_id,
+                            rate_percent=chosen["rate_percent"],
+                            pitch_hz=chosen["pitch_hz"],
+                            energy=chosen["energy"])
+        else:
+            raise ValueError(
+                "البريست ده مش معروف. المتاح: "
+                + ", ".join(VOICE_PRESETS) + " أو custom.")
+    if voice is not None and str(voice).strip():
+        resolved = resolve_voice(str(voice))
+        if resolved is None:
+            raise ValueError(
+                "الصوت ده مش معروف. شوف الخيارات من /api/voice/options "
+                "واختار صوت مصري أو عربي من الكتالوج.")
+        settings["voice"] = resolved
+    custom = False
+    if rate_percent is not None:
+        settings["rate_percent"] = _clamp(rate_percent, RATE_RANGE)
+        custom = True
+    if pitch_hz is not None:
+        settings["pitch_hz"] = _clamp(pitch_hz, PITCH_RANGE)
+        custom = True
+    if energy is not None:
+        settings["energy"] = int(round(_clamp(energy, ENERGY_RANGE)))
+        custom = True
+    if custom and preset is None:
+        settings["preset"] = "custom"
+    settings["rate_percent"] = int(round(float(settings["rate_percent"])))
+    settings["pitch_hz"] = int(round(float(settings["pitch_hz"])))
+    settings["energy"] = int(round(float(settings["energy"])))
+    return settings
+
+
+def _settings_user_key() -> str | None:
+    """Whose saved choice this is; None = nobody (public, signed out)."""
+    uid = _current_user_id()
+    if uid is not None:
+        return str(int(uid))
+    if config.AUTH_MODE == "public":
+        return None
+    return "local"  # local single-owner mode
+
+
+def _ensure_voice_preferences(c) -> None:
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS voice_preferences("
+        "user_key TEXT PRIMARY KEY, voice TEXT NOT NULL, preset TEXT,"
+        "rate_percent REAL, pitch_hz REAL, energy INTEGER,"
+        "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+
+
+def saved_voice_settings() -> dict | None:
+    """The caller's saved choice, or None if they never saved one."""
+    user_key = _settings_user_key()
+    if user_key is None:
+        return None
+    try:
+        from .db import connect
+
+        with connect() as c:
+            _ensure_voice_preferences(c)
+            row = c.execute(
+                "SELECT voice, preset, rate_percent, pitch_hz, energy "
+                "FROM voice_preferences WHERE user_key=?",
+                (user_key,)).fetchone()
+    except Exception:
+        return None
+    if row is None:
+        return None
+    try:
+        return normalize_voice_settings(
+            voice=row["voice"], preset=row["preset"] or "custom",
+            rate_percent=row["rate_percent"], pitch_hz=row["pitch_hz"],
+            energy=row["energy"])
+    except (ValueError, TypeError):
+        return None
+
+
+def voice_settings() -> dict:
+    """Effective settings for the caller, naming where they came from."""
+    saved = saved_voice_settings()
+    if saved:
+        return {**saved, "saved": True, "source": "saved"}
+    return {**DEFAULT_SETTINGS, "saved": False, "source": "default"}
+
+
+def save_voice_settings(voice=None, preset=None, rate_percent=None,
+                        pitch_hz=None, energy=None) -> dict:
+    """Save the caller's own choice. Never touches the global voice."""
+    user_key = _settings_user_key()
+    if user_key is None:
+        raise PermissionError("سجل دخول الأول عشان تحفظ اختيار الصوت.")
+    settings = normalize_voice_settings(
+        voice=voice, preset=preset, rate_percent=rate_percent,
+        pitch_hz=pitch_hz, energy=energy,
+        base=saved_voice_settings() or DEFAULT_SETTINGS)
+    from .db import connect
+
+    with connect() as c:
+        _ensure_voice_preferences(c)
+        c.execute(
+            "INSERT INTO voice_preferences(user_key, voice, preset,"
+            "rate_percent, pitch_hz, energy, updated_at) "
+            "VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) "
+            "ON CONFLICT(user_key) DO UPDATE SET voice=excluded.voice,"
+            "preset=excluded.preset, rate_percent=excluded.rate_percent,"
+            "pitch_hz=excluded.pitch_hz, energy=excluded.energy,"
+            "updated_at=CURRENT_TIMESTAMP",
+            (user_key, settings["voice"], settings["preset"],
+             settings["rate_percent"], settings["pitch_hz"],
+             settings["energy"]))
+    return {**settings, "saved": True, "source": "saved"}
+
+
+def reset_voice_settings() -> bool:
+    """Drop the caller's saved choice (back to default/owner voice)."""
+    user_key = _settings_user_key()
+    if user_key is None:
+        raise PermissionError("سجل دخول الأول عشان تغير اختيار الصوت.")
+    from .db import connect
+
+    with connect() as c:
+        _ensure_voice_preferences(c)
+        cur = c.execute(
+            "DELETE FROM voice_preferences WHERE user_key=?", (user_key,))
+        return cur.rowcount > 0
+
+
+def can_manage_owner_voice() -> bool:
+    """True only for the verified owner (or local single-owner mode)."""
+    try:
+        from . import identity
+
+        if identity.current_is_owner():
+            return True
+    except Exception:
+        pass
+    return _current_user_id() is None and config.AUTH_MODE != "public"
 
 
 def status() -> dict:
@@ -131,7 +395,8 @@ def status() -> dict:
     edge = _edge_enabled()
     stt_available = configured or groq
     tts_available = edge or configured
-    profile = personal_profile()
+    profile = owner_voice_profile()
+    settings = voice_settings()
     return {
         # Back-compatible summary fields.
         "configured": bool(tts_available or stt_available),
@@ -150,13 +415,21 @@ def status() -> dict:
             "requires_key": False if edge else True,
             "needs_internet": True,
             "language": "ar-EG",
-            "voices": list(EGYPTIAN_VOICES),
+            "voices": list(ARABIC_VOICES),
+            "egyptian_voices": list(EGYPTIAN_VOICES),
+            "voice_count": len(ARABIC_VOICES),
             "default_voice": DEFAULT_VOICE,
+            "options_url": "/api/voice/options",
+            "preview_url": "/api/voice/preview",
+            "settings": settings,
             "fallback_provider": (config.VOICE_PROVIDER or "configured")
             if configured else None,
-            "note": ("صوت مصري من السيرفر بـedge-tts (Salma/Shakir)، مجاني "
+            "note": ("أصوات مصرية وعربية من السيرفر بـedge-tts (سلمى/شاكر "
+                     "المصريين أولًا وبعدهم أصوات عربية رجل وست)، مجاني "
                      "ومن غير مفتاح ومن غير جوجل؛ محتاج نت من السيرفر. "
-                     "لو فشل، بيجرب الصوت المصري التاني وبعده أي مزود مهيأ."
+                     "سرعة ونبرة وطاقة قابلة للظبط، ومعاينة قبل الاختيار، "
+                     "واختيارك بيتحفظ على حسابك. لو صوت فشل، بيجرب "
+                     "المصري البديل وبعده أي مزود مهيأ."
                      if edge else
                      "edge-tts مش متاح على السيرفر ده دلوقتي."),
         },
@@ -170,9 +443,18 @@ def status() -> dict:
             "free_server_without_key": False,
             "reason": "" if stt_available else STT_REASON,
         },
+        "settings": settings,
+        "owner_voice": profile or {
+            "exists": False, "enabled": False, "scope": "global",
+            "owner_only": True, "can_manage": can_manage_owner_voice(),
+            "cloning": "approximation_only", "note": CLONING_NOTE},
+        # Back-compatible alias: this is the owner's global voice now,
+        # not a per-user sample.
         "personal_voice": {
             "exists": bool(profile),
             "enabled": bool(profile and profile.get("enabled")),
+            "scope": "global", "owner_only": True,
+            "can_manage": can_manage_owner_voice(),
             "cloning": "approximation_only",
             "note": CLONING_NOTE,
         },
@@ -257,12 +539,12 @@ def _load_edge_tts():
 
 
 async def _edge_synthesize_async(text: str, voice: str, rate: str,
-                                 pitch: str) -> bytes:
+                                 pitch: str, volume: str = "+0%") -> bytes:
     edge_tts = _load_edge_tts()
     proxy = (os.getenv("https_proxy") or os.getenv("HTTPS_PROXY")
              or os.getenv("all_proxy") or os.getenv("ALL_PROXY") or None)
     communicate = edge_tts.Communicate(
-        text, voice, rate=rate, pitch=pitch, proxy=proxy,
+        text, voice, rate=rate, pitch=pitch, volume=volume, proxy=proxy,
         connect_timeout=6, receive_timeout=15,
         max_retries=1, retry_delay=0.5,
     )
@@ -279,18 +561,20 @@ async def _edge_synthesize_async(text: str, voice: str, rate: str,
     return bytes(audio)
 
 
-def _edge_synthesize(text: str, voice: str, rate: str, pitch: str) -> bytes:
+def _edge_synthesize(text: str, voice: str, rate: str, pitch: str,
+                     volume: str = "+0%") -> bytes:
     """Sync wrapper; safe from a threadpool endpoint or an event loop."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_edge_synthesize_async(text, voice, rate, pitch))
+        return asyncio.run(
+            _edge_synthesize_async(text, voice, rate, pitch, volume))
     result: dict = {}
 
     def _run() -> None:
         try:
             result["audio"] = asyncio.run(
-                _edge_synthesize_async(text, voice, rate, pitch))
+                _edge_synthesize_async(text, voice, rate, pitch, volume))
         except BaseException as exc:  # noqa: BLE001 - re-raised below
             result["error"] = exc
 
@@ -320,55 +604,105 @@ def _configured_speak(text: str, voice: str) -> bytes:
 
 
 def _format_rate(percent: float) -> str:
-    value = max(-40, min(40, int(round(percent))))
+    value = max(RATE_RANGE[0], min(RATE_RANGE[1], int(round(percent))))
     return f"{value:+d}%"
 
 
 def _format_pitch(hz: float) -> str:
-    value = max(-40, min(40, int(round(hz))))
+    value = max(PITCH_RANGE[0], min(PITCH_RANGE[1], int(round(hz))))
     return f"{value:+d}Hz"
 
 
+def _format_volume(energy: float) -> str:
+    """Energy 0..100 -> edge-tts volume offset (50 = unchanged)."""
+    value = int(round(_clamp(energy, ENERGY_RANGE))) - 50
+    return f"{value:+d}%"
+
+
 def speak_with_info(text: str, voice: str = "",
-                    use_personal_voice: bool = True) -> dict:
-    """Egyptian MP3 + who actually produced it. No VOICE_API_KEY needed."""
+                    use_personal_voice: bool = True,
+                    rate_percent=None, pitch_hz=None, energy=None,
+                    preset=None, use_saved_settings: bool = True,
+                    use_owner_voice: bool | None = None) -> dict:
+    """Arabic MP3 + who actually produced it. No VOICE_API_KEY needed.
+
+    Precedence: an explicit voice/settings in this call, then the
+    caller's saved choice, then the owner's global voice (when the
+    owner has recorded one and enabled it), then Egyptian Salma.
+    A saved/explicit choice changes only this caller's playback; it
+    never replaces the global owner voice.
+    """
     clean = _clean_for_speech(text)
     if not clean:
         raise ValueError("اكتب نص الأول")
     if len((text or "").strip()) > MAX_SPEAK_CHARS:
         raise ValueError(f"النص أطول من الحد المسموح ({MAX_SPEAK_CHARS} حرف)")
 
-    profile = personal_profile() if use_personal_voice else None
-    personal = bool(profile and profile.get("enabled"))
+    owner_flag = use_personal_voice if use_owner_voice is None \
+        else use_owner_voice
+    explicit = bool((voice or "").strip()) or preset is not None or \
+        rate_percent is not None or pitch_hz is not None or energy is not None
+    saved = saved_voice_settings() if use_saved_settings else None
     requested = resolve_voice(voice) if (voice or "").strip() else None
-    if (voice or "").strip() and requested is None and not _configured_provider():
+    if (voice or "").strip() and requested is None \
+            and not _configured_provider():
         raise ValueError(
-            "الصوت ده مش معروف. المتاح: Salma أو Shakir (مصري ar-EG).")
-    base_voice = requested or (
-        profile["tts"]["base_voice"] if personal else DEFAULT_VOICE)
-    rate = _format_rate(profile["tts"]["rate_percent"] if personal else 0)
-    pitch = _format_pitch(profile["tts"]["pitch_hz"] if personal else 0)
+            "الصوت ده مش معروف. شوف الخيارات من /api/voice/options "
+            "واختار صوت مصري أو عربي من الكتالوج.")
+    settings = normalize_voice_settings(
+        voice=requested, preset=preset, rate_percent=rate_percent,
+        pitch_hz=pitch_hz, energy=energy,
+        base=saved or DEFAULT_SETTINGS)
+    owner = None
+    if owner_flag and not explicit and not saved:
+        profile = _read_owner_profile()
+        if profile and profile.get("enabled"):
+            owner = profile
+    if explicit:
+        source = "explicit"
+    elif saved:
+        source = "saved"
+    elif owner:
+        source = "owner"
+    else:
+        source = "default"
+    base_voice = settings["voice"]
+    owner_rate = owner_pitch = 0.0
+    if owner:
+        base_voice = owner["tts"]["base_voice"]
+        owner_rate = float(owner["tts"]["rate_percent"])
+        owner_pitch = float(owner["tts"]["pitch_hz"])
+    rate = _format_rate(settings["rate_percent"] + owner_rate)
+    volume = _format_volume(settings["energy"])
 
     errors: list[str] = []
     # An unknown explicit voice name belongs to the configured provider;
-    # everything else (no voice, Egyptian name/alias, personal profile)
-    # goes through the free Egyptian edge-tts path first.
-    if _edge_enabled() and (requested is not None or not (voice or "").strip()):
-        # Requested Egyptian voice first, then the other Egyptian voice:
-        # one voice can be closed/rate-limited while the other answers.
-        order = [base_voice] + [v for v in EGYPTIAN_VOICES if v != base_voice]
+    # everything else goes through the free Arabic edge-tts path first,
+    # falling back to the Egyptian pair.
+    if _edge_enabled() and (requested is not None
+                             or not (voice or "").strip()):
+        order = [base_voice] + [v for v in EGYPTIAN_VOICES
+                                if v != base_voice]
         for candidate in order:
-            # A personal pitch offset is relative to its base voice; on
-            # the fallback voice keep rate only, pitch would be wrong.
-            cand_pitch = pitch if candidate == base_voice else "+0Hz"
+            # The owner's pitch offset is relative to its base voice; on
+            # a fallback voice keep the caller's own pitch only.
+            cand_pitch = _format_pitch(
+                settings["pitch_hz"]
+                + (owner_pitch if owner and candidate == base_voice else 0))
             try:
-                audio = _edge_synthesize(clean, candidate, rate, cand_pitch)
+                audio = _edge_synthesize(clean, candidate, rate,
+                                         cand_pitch, volume)
+                owner_applied = bool(owner and candidate == base_voice)
                 return {
                     "audio": audio, "media_type": "audio/mpeg",
                     "provider": "edge-tts", "voice": candidate,
-                    "rate": rate, "pitch": cand_pitch,
-                    "personal_applied": bool(personal and candidate == base_voice),
-                    "cloning": "approximation_only" if personal else None,
+                    "rate": rate, "pitch": cand_pitch, "volume": volume,
+                    "energy": settings["energy"],
+                    "preset": settings["preset"], "source": source,
+                    "settings": settings,
+                    "owner_applied": owner_applied,
+                    "personal_applied": owner_applied,
+                    "cloning": "approximation_only" if owner else None,
                 }
             except Exception as exc:  # noqa: BLE001 - fallback chain
                 errors.append(f"{candidate}: {type(exc).__name__}")
@@ -379,28 +713,51 @@ def speak_with_info(text: str, voice: str = "",
             "audio": audio, "media_type": "audio/mpeg",
             "provider": config.VOICE_PROVIDER or "configured",
             "voice": provider_voice or config.TTS_VOICE,
-            "rate": rate, "pitch": pitch,
-            # The configured provider has no pitch/rate knobs here.
-            "personal_applied": False,
-            "cloning": "approximation_only" if personal else None,
+            "rate": rate, "pitch": _format_pitch(settings["pitch_hz"]),
+            "volume": volume, "energy": settings["energy"],
+            "preset": settings["preset"], "source": source,
+            "settings": settings,
+            # The configured provider has no pitch/rate/volume knobs here.
+            "owner_applied": False, "personal_applied": False,
+            "cloning": "approximation_only" if owner else None,
         }
     raise VoiceUnavailable(
-        "الصوت المصري من السيرفر (edge-tts) معرفش يشتغل دلوقتي"
+        "الصوت العربي من السيرفر (edge-tts) معرفش يشتغل دلوقتي"
         + (f" ({'; '.join(errors)})" if errors else "")
         + " ومفيش مزود صوت مهيأ كبديل. اتأكد إن السيرفر واصل للنت "
           "وحاول تاني؛ مفيش جوجل في المسار ده.")
 
 
 def speak(text: str, voice: str = "",
-          use_personal_voice: bool = True) -> tuple[bytes, str]:
-    info = speak_with_info(text, voice, use_personal_voice)
+          use_personal_voice: bool = True, **settings) -> tuple[bytes, str]:
+    info = speak_with_info(text, voice, use_personal_voice, **settings)
     return info["audio"], info["media_type"]
 
 
-# ------------------------------------------------------------- personal voice
+def preview_voice(voice: str = "", rate_percent=None, pitch_hz=None,
+                  energy=None, preset=None, text: str = "") -> dict:
+    """Synthesize a candidate exactly as chosen, saving nothing.
+
+    Preview never applies the caller's saved choice or the owner voice:
+    what you hear is precisely the voice/settings being considered.
+    """
+    sample = (text or "").strip() or PREVIEW_TEXT
+    if len(sample) > 300:
+        raise ValueError("نص المعاينة أطول من الحد المسموح (300 حرف)")
+    return speak_with_info(
+        sample, voice=voice, rate_percent=rate_percent,
+        pitch_hz=pitch_hz, energy=energy, preset=preset,
+        use_saved_settings=False, use_owner_voice=False)
+
+
+# ---------------------------------------------------------- owner voice
 _SAMPLE_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus",
                 ".webm", ".flac"}
-_PROFILE_DIR = "voice_profile"
+# The owner's sample lives at the unscoped workspace root, outside every
+# account's users/<id> tree: no regular user's workspace tools can read
+# it, and no API endpoint serves it. Only its measured tone is applied.
+_OWNER_VOICE_DIR = "xai_voice"
+_PROFILE_DIR = _OWNER_VOICE_DIR  # back-compatible name
 
 
 def _current_user_id() -> int | None:
@@ -411,24 +768,24 @@ def _current_user_id() -> int | None:
         return None
 
 
-def _profile_dir() -> Path:
-    """The caller's own workspace folder — isolation is by construction.
-
-    workspace_root() already scopes to users/<id> in public mode, so one
-    account's sample physically lives outside every other account's tree.
-    """
-    from .tools.sandbox import workspace_root
-
-    root = workspace_root()
-    folder = root / _PROFILE_DIR
-    if folder.is_symlink():
-        raise VoiceUnavailable("مسار ملف الصوت الشخصي مش آمن")
+def _owner_voice_dir() -> Path:
+    root = Path(config.WORKSPACE_DIR)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent.parent / root
+    folder = root / _OWNER_VOICE_DIR
+    if folder.is_symlink() or root.is_symlink():
+        raise VoiceUnavailable("مسار صوت المالك مش آمن")
     return folder
 
 
-def _read_profile_file() -> dict | None:
+def _profile_dir() -> Path:  # back-compatible alias
+    return _owner_voice_dir()
+
+
+def _read_owner_profile() -> dict | None:
+    """The global owner profile, or None. Internal: carries file names."""
     try:
-        folder = _profile_dir()
+        folder = _owner_voice_dir()
     except Exception:
         return None
     path = folder / "profile.json"
@@ -438,33 +795,64 @@ def _read_profile_file() -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
-    if not isinstance(data, dict):
-        return None
-    # Never apply another account's profile, even if files were moved.
-    if data.get("owner_user_id") != _current_user_id():
+    if not isinstance(data, dict) or data.get("scope") != "global":
         return None
     sample = folder / str(data.get("sample_file") or "")
     if sample.is_symlink() or not sample.is_file():
         return None
+    tts = data.get("tts") or {}
+    if tts.get("base_voice") not in EGYPTIAN_VOICES:
+        return None
     return data
 
 
-def personal_profile() -> dict | None:
-    """Public view of the caller's profile (no filesystem paths)."""
-    data = _read_profile_file()
+def _read_profile_file() -> dict | None:  # back-compatible alias
+    return _read_owner_profile()
+
+
+def owner_voice_profile() -> dict | None:
+    """Public view of the global owner voice (never paths or the sample).
+
+    Everyone may see that it exists and whether it is on; only the
+    owner sees the measured analysis, and only the owner can change it.
+    """
+    data = _read_owner_profile()
     if not data:
         return None
-    return {
+    manage = can_manage_owner_voice()
+    profile = {
         "exists": True,
         "enabled": bool(data.get("enabled")),
-        "consent_at": data.get("consent_at"),
-        "sample": data.get("sample") or {},
-        "analysis": data.get("analysis") or {},
-        "tts": data.get("tts") or {},
+        "scope": "global",
+        "owner_only": True,
+        "can_manage": manage,
         "cloning": "approximation_only",
         "note": CLONING_NOTE,
         "private": True,
     }
+    if manage:
+        sample = data.get("sample") or {}
+        profile.update({
+            "consent_at": data.get("consent_at"),
+            "sample": {key: sample.get(key)
+                       for key in ("bytes", "format", "duration_s")},
+            "analysis": data.get("analysis") or {},
+            "tts": data.get("tts") or {},
+        })
+    return profile
+
+
+def personal_profile() -> dict | None:
+    """Back-compatible alias: the owner's global voice profile."""
+    return owner_voice_profile()
+
+
+def _require_owner_voice_manager() -> None:
+    if not can_manage_owner_voice():
+        raise PermissionError(
+            "صوت X AI العام للمالك بس: المستخدم العادي ما يقدرش يسجل "
+            "أو يبدل أو يوقف أو يحذف الصوت العام. تقدر تختار صوت جاهز "
+            "وإعداداتك من خيارات الصوت لنفسك بس.")
 
 
 def _decode_pcm16(audio: bytes) -> tuple[list[int], int]:
@@ -613,13 +1001,19 @@ def _tts_from_analysis(analysis: dict) -> dict:
     }
 
 
-def save_personal_sample(audio: bytes, filename: str = "sample.wav",
-                         consent: bool = False) -> dict:
-    """Store the caller's own sample + tone profile. Consent is explicit."""
+def save_owner_sample(audio: bytes, filename: str = "sample.wav",
+                      consent: bool = False) -> dict:
+    """Store the OWNER's sample as the global X AI voice. Owner only.
+
+    A regular user calling this gets PermissionError (API: 403) and
+    nothing is analysed or written.
+    """
+    _require_owner_voice_manager()
     if not consent:
         raise ValueError(
-            "لازم موافقة صريحة الأول: العينة دي صوتك إنت وموافق إن X AI "
-            "يستخدمها لتقريب نبرتك في حسابك بس.")
+            "لازم موافقة صريحة الأول: العينة دي صوتك إنت كمالك وموافق إن "
+            "X AI يستخدم تقريب نبرتها كصوته العام لكل المستخدمين، "
+            "والعينة نفسها مش هتتنشر.")
     if not audio:
         raise ValueError("الملف الصوتي فاضي")
     if len(audio) > MAX_SAMPLE_BYTES:
@@ -628,7 +1022,7 @@ def save_personal_sample(audio: bytes, filename: str = "sample.wav",
     if ext not in _SAMPLE_EXTS:
         raise ValueError("صيغة العينة مش مدعومة؛ سجل wav أو m4a أو mp3 أو webm.")
     analysis = analyze_sample(audio)  # validate + measure before writing
-    folder = _profile_dir()
+    folder = _owner_voice_dir()
     folder.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(folder, 0o700)
@@ -647,7 +1041,8 @@ def save_personal_sample(audio: bytes, filename: str = "sample.wav",
         pass
     tmp.replace(folder / sample_name)
     data = {
-        "version": 1,
+        "version": 2,
+        "scope": "global",
         "owner_user_id": _current_user_id(),
         "consent_at": int(time.time()),
         "enabled": True,
@@ -656,7 +1051,6 @@ def save_personal_sample(audio: bytes, filename: str = "sample.wav",
             "bytes": len(audio),
             "format": ext.lstrip("."),
             "duration_s": analysis["duration_s"],
-            "sha256": hashlib.sha256(audio).hexdigest(),
         },
         "analysis": analysis,
         "tts": _tts_from_analysis(analysis),
@@ -669,15 +1063,23 @@ def save_personal_sample(audio: bytes, filename: str = "sample.wav",
     except OSError:
         pass
     profile_tmp.replace(folder / "profile.json")
-    return personal_profile() or {}
+    return owner_voice_profile() or {}
 
 
-def set_personal_voice_enabled(enabled: bool) -> dict | None:
-    data = _read_profile_file()
+def save_personal_sample(audio: bytes, filename: str = "sample.wav",
+                         consent: bool = False) -> dict:
+    """Back-compatible alias: saving a sample is owner-only now."""
+    return save_owner_sample(audio, filename, consent=consent)
+
+
+def set_owner_voice_enabled(enabled: bool) -> dict | None:
+    """Enable/disable the global owner voice. Owner only (else 403)."""
+    _require_owner_voice_manager()
+    data = _read_owner_profile()
     if not data:
         return None
     data["enabled"] = bool(enabled)
-    folder = _profile_dir()
+    folder = _owner_voice_dir()
     tmp = folder / ".profile.json.tmp"
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     try:
@@ -685,13 +1087,19 @@ def set_personal_voice_enabled(enabled: bool) -> dict | None:
     except OSError:
         pass
     tmp.replace(folder / "profile.json")
-    return personal_profile()
+    return owner_voice_profile()
 
 
-def delete_personal_voice() -> bool:
-    """Real deletion: sample + profile files are removed from disk."""
+def set_personal_voice_enabled(enabled: bool) -> dict | None:
+    """Back-compatible alias: toggling the global voice is owner-only."""
+    return set_owner_voice_enabled(enabled)
+
+
+def delete_owner_voice() -> bool:
+    """Real deletion of the global sample + profile. Owner only (403)."""
+    _require_owner_voice_manager()
     try:
-        folder = _profile_dir()
+        folder = _owner_voice_dir()
     except Exception:
         return False
     if not folder.is_dir():
@@ -706,3 +1114,8 @@ def delete_personal_voice() -> bool:
     except OSError:
         pass
     return deleted
+
+
+def delete_personal_voice() -> bool:
+    """Back-compatible alias: deleting the global voice is owner-only."""
+    return delete_owner_voice()
