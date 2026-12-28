@@ -81,26 +81,27 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     static final String SERVER = "https://youssef-ai-production.up.railway.app";
-    // X AI 5.3 design tokens: clean light-blue premium, blue
-    // accent, calm blue-grey surfaces, one blue accent (the dot
-    // in the X. mark) reserved for action/state. 8dp spacing rhythm,
-    // 18-28dp radii, bold display type over quiet 13-14sp support text.
-    private static final int BG = Color.rgb(247, 250, 255);
-    private static final int BG2 = Color.rgb(234, 242, 255);
-    private static final int SURFACE = Color.rgb(255, 255, 255);
-    private static final int CARD = Color.rgb(255, 255, 255);
-    private static final int CARD2 = Color.rgb(232, 238, 247);
-    private static final int BORDER = Color.rgb(203, 216, 234);
-    private static final int BORDER_SOFT = Color.rgb(219, 230, 245);
-    private static final int GREEN = Color.rgb(37, 99, 235);
+    // X AI 5.4 design tokens: clean black theme, blue accent,
+    // open layout with no cards/rectangles or borders around
+    // content. Only inputs, round buttons and the composer keep
+    // their filled shapes. Token names are unchanged from earlier
+    // versions so no behaviour depends on the rename.
+    private static final int BG = Color.rgb(0, 0, 0);
+    private static final int BG2 = Color.rgb(8, 12, 22);
+    private static final int SURFACE = Color.rgb(18, 24, 38);
+    private static final int CARD = Color.rgb(24, 32, 48);
+    private static final int CARD2 = Color.rgb(34, 45, 66);
+    private static final int BORDER = Color.rgb(51, 68, 96);
+    private static final int BORDER_SOFT = Color.rgb(36, 49, 72);
+    private static final int GREEN = Color.rgb(59, 130, 246);
     private static final int LIME_LIGHT = Color.rgb(96, 165, 250);
     private static final int GREEN_DARK = Color.rgb(29, 78, 216);
-    private static final int GREEN_SOFT = Color.rgb(219, 234, 254);
-    private static final int WHITE = Color.rgb(15, 31, 61);
-    private static final int MUTED = Color.rgb(71, 85, 105);
-    private static final int FAINT = Color.rgb(100, 116, 139);
-    private static final int DANGER = Color.rgb(220, 38, 38);
-    private static final int AMBER = Color.rgb(180, 83, 9);
+    private static final int GREEN_SOFT = Color.rgb(16, 32, 64);
+    private static final int WHITE = Color.rgb(248, 250, 252);
+    private static final int MUTED = Color.rgb(148, 163, 184);
+    private static final int FAINT = Color.rgb(120, 135, 155);
+    private static final int DANGER = Color.rgb(239, 68, 68);
+    private static final int AMBER = Color.rgb(245, 158, 11);
 
     private LinearLayout messages;
     private ScrollView chatScroll;
@@ -266,7 +267,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 5.3 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 5.4 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -360,8 +361,7 @@ public class MainActivity extends Activity {
     private void addAccountForms(LinearLayout root, TextView error) {
         LinearLayout segment = row(Gravity.CENTER);
         segment.setPadding(dp(5), dp(5), dp(5), dp(5));
-        segment.setBackground(gradient(new int[]{SURFACE, SURFACE},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1), BORDER));
+        segment.setBackgroundColor(Color.TRANSPARENT);
         Button haveAccount = segmentButton("عندي حساب");
         Button newAccount = segmentButton("حساب جديد");
         segment.addView(haveAccount, new LinearLayout.LayoutParams(0,
@@ -517,7 +517,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        TextView subtitle = text("● متصل · X AI 5.3 · الحفظ تلقائي", 12, GREEN, true);
+        TextView subtitle = text("● متصل · X AI 5.4 · الحفظ تلقائي", 12, GREEN, true);
         subtitle.setSingleLine(true);
         subtitle.setPadding(0, 0, 0, 0);
         titleBox.addView(subtitle);
@@ -959,9 +959,8 @@ public class MainActivity extends Activity {
         }
         attachmentPreview.setVisibility(View.VISIBLE);
         attachmentPreview.setPadding(dp(10), dp(10), dp(10), dp(10));
-        attachmentPreview.setBackground(gradient(new int[]{CARD, SURFACE},
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(20), dp(1), BORDER));
-        attachmentPreview.setElevation(dp(6));
+        attachmentPreview.setBackgroundColor(Color.TRANSPARENT);
+        attachmentPreview.setElevation(0);
         if (attachmentType.startsWith("image/")) {
             ImageView thumb = new ImageView(this);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1118,9 +1117,10 @@ public class MainActivity extends Activity {
     }
 
     private void addBubble(String value, boolean mine) {
-        // Own message: blue pill, white text (the X AI accent).
-        // Assistant: quiet layered card with the X AI label and blue dot.
-        // Long-press any bubble to copy it.
+        // Open messages: plain text on the black background, no
+        // bubble/card background, border or shadow. Own messages
+        // read in the blue accent; the assistant keeps its label.
+        // Long-press any message to copy it.
         LinearLayout wrap = column();
         if (!mine) {
             LinearLayout who = row(Gravity.CENTER_VERTICAL);
@@ -1133,17 +1133,12 @@ public class MainActivity extends Activity {
             who.addView(name);
             wrap.addView(who);
         }
-        TextView bubble = text(value, 16, mine ? Color.WHITE : WHITE, mine);
+        TextView bubble = text(value, 16, mine ? LIME_LIGHT : WHITE, mine);
         bubble.setLineSpacing(dp(3), 1.14f);
-        bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.86f));
-        bubble.setPadding(dp(17), dp(13), dp(17), dp(13));
-        GradientDrawable bg = mine
-                ? gradient(new int[]{LIME_LIGHT, GREEN},
-                        GradientDrawable.Orientation.TL_BR, dp(24), 0, 0)
-                : gradient(new int[]{CARD, SURFACE},
-                        GradientDrawable.Orientation.TOP_BOTTOM, dp(24), dp(1), BORDER_SOFT);
-        bubble.setBackground(bg);
-        bubble.setElevation(dp(3));
+        bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.92f));
+        bubble.setPadding(dp(4), dp(6), dp(4), dp(6));
+        bubble.setBackgroundColor(Color.TRANSPARENT);
+        bubble.setElevation(0);
         bubble.setOnLongClickListener(v -> {
             ClipboardManager clipboard = (ClipboardManager)
                     getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1242,8 +1237,7 @@ public class MainActivity extends Activity {
                 GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
         orbWrap.addView(halo, new FrameLayout.LayoutParams(dp(280), dp(280)));
         View ring = new View(this);
-        ring.setBackground(gradient(new int[]{CARD, SURFACE},
-                GradientDrawable.Orientation.TL_BR, dp(999), dp(1), BORDER));
+        ring.setBackgroundColor(Color.TRANSPARENT);
         FrameLayout.LayoutParams ringParams =
                 new FrameLayout.LayoutParams(dp(248), dp(248));
         ringParams.gravity = Gravity.CENTER;
@@ -1405,11 +1399,8 @@ public class MainActivity extends Activity {
         if (voiceState != null) {
             voiceState.setText(state);
             int fg = error ? DANGER : thinking ? LIME_LIGHT : GREEN;
-            int bg = error ? Color.rgb(254, 226, 226) : GREEN_SOFT;
             voiceState.setTextColor(fg);
-            voiceState.setBackground(gradient(new int[]{bg, bg},
-                    GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
-                    error ? DANGER : GREEN_DARK));
+            voiceState.setBackgroundColor(Color.TRANSPARENT);
         }
         if (voiceCircle != null) {
             voiceCircle.setBackground(orbBg(error ? DANGER : GREEN));
@@ -2330,9 +2321,8 @@ public class MainActivity extends Activity {
         phone.addView(createPairing, match());
         LinearLayout codeCard = column();
         codeCard.setGravity(Gravity.CENTER_HORIZONTAL);
-        codeCard.setPadding(dp(16), dp(14), dp(16), dp(14));
-        codeCard.setBackground(gradient(new int[]{GREEN_SOFT, SURFACE},
-                GradientDrawable.Orientation.TL_BR, dp(20), dp(1), GREEN_DARK));
+        codeCard.setPadding(dp(4), dp(14), dp(4), dp(14));
+        codeCard.setBackgroundColor(Color.TRANSPARENT);
         codeCard.setVisibility(View.GONE);
         TextView pairingCode = text("", 44, GREEN, true);
         pairingCode.setGravity(Gravity.CENTER);
@@ -2445,7 +2435,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> { Store.clearSession(this); showWelcome(); });
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 5.3 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 5.4 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -2740,9 +2730,9 @@ public class MainActivity extends Activity {
         button.setBackground(selected
                 ? gradient(new int[]{LIME_LIGHT, GREEN},
                         GradientDrawable.Orientation.TL_BR, dp(19), 0, 0)
-                : pressable(new int[]{CARD, SURFACE},
-                        new int[]{CARD2, CARD}, dp(19), BORDER_SOFT));
-        button.setElevation(selected ? dp(6) : 0);
+                : pressable(new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
+                        new int[]{SURFACE, SURFACE}, dp(19), 0));
+        button.setElevation(0);
     }
 
     private interface SliderChange { void onChange(int progress); }
@@ -2811,9 +2801,8 @@ public class MainActivity extends Activity {
         card.addView(head, match());
 
         LinearLayout promptCard = column();
-        promptCard.setPadding(dp(16), dp(12), dp(16), dp(12));
-        promptCard.setBackground(gradient(new int[]{GREEN_SOFT, SURFACE},
-                GradientDrawable.Orientation.TL_BR, dp(18), dp(1), GREEN_DARK));
+        promptCard.setPadding(dp(4), dp(12), dp(4), dp(12));
+        promptCard.setBackgroundColor(Color.TRANSPARENT);
         TextView promptLabel = text("اقرا الجملة دي بصوتك الطبيعي:", 13, GREEN, true);
         promptLabel.setPadding(0, 0, 0, dp(4));
         promptCard.addView(promptLabel);
@@ -3493,9 +3482,8 @@ public class MainActivity extends Activity {
     private LinearLayout bottomNav(String active) {
         LinearLayout nav = row(Gravity.CENTER);
         nav.setPadding(dp(6), dp(6), dp(6), dp(6));
-        nav.setBackground(gradient(new int[]{CARD, SURFACE},
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(999), dp(1), BORDER));
-        nav.setElevation(dp(12));
+        nav.setBackgroundColor(Color.TRANSPARENT);
+        nav.setElevation(0);
         String[][] tabs = {
                 {"chat", "💬 شات"}, {"live", "🎙 لايف"},
                 {"conversations", "☰ محادثات"}, {"settings", "⚙ إعدادات"}};
@@ -3533,9 +3521,9 @@ public class MainActivity extends Activity {
             int radius, int strokeColor) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{-android.R.attr.state_enabled},
-                gradient(new int[]{CARD, CARD},
+                gradient(new int[]{SURFACE, SURFACE},
                         GradientDrawable.Orientation.TOP_BOTTOM,
-                        radius, dp(1), BORDER));
+                        radius, 0, 0));
         states.addState(new int[]{android.R.attr.state_pressed},
                 gradient(pressed, GradientDrawable.Orientation.TOP_BOTTOM,
                         radius, strokeColor == 0 ? 0 : dp(1), strokeColor));
@@ -3566,7 +3554,7 @@ public class MainActivity extends Activity {
 
     private View divider() {
         View view = new View(this);
-        view.setBackgroundColor(BORDER_SOFT);
+        view.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
         params.setMargins(0, dp(6), 0, dp(6));
@@ -3598,27 +3586,24 @@ public class MainActivity extends Activity {
         TextView view = text(value, 12, fg, true);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(true);
-        view.setPadding(dp(13), dp(7), dp(13), dp(7));
-        view.setBackground(gradient(new int[]{bg, bg},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
-                bg == GREEN_SOFT ? GREEN_DARK : BORDER));
+        view.setPadding(dp(6), dp(7), dp(6), dp(7));
+        view.setBackgroundColor(Color.TRANSPARENT);
         return view;
     }
 
     private void stylePill(TextView view, String value, int fg, int bg) {
         view.setText(value);
         view.setTextColor(fg);
-        view.setBackground(gradient(new int[]{bg, bg},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
-                bg == GREEN_SOFT ? GREEN_DARK : BORDER));
+        view.setBackgroundColor(Color.TRANSPARENT);
     }
 
+    /** Open section (formerly a card): plain content on the
+     *  background, no card fill, border or shadow. */
     private LinearLayout card() {
         LinearLayout layout = column();
-        layout.setPadding(dp(20), dp(18), dp(20), dp(18));
-        layout.setBackground(gradient(new int[]{CARD, SURFACE},
-                GradientDrawable.Orientation.TL_BR, dp(28), dp(1), BORDER_SOFT));
-        layout.setElevation(dp(8));
+        layout.setPadding(dp(2), dp(16), dp(2), dp(16));
+        layout.setBackgroundColor(Color.TRANSPARENT);
+        layout.setElevation(0);
         return layout;
     }
 
@@ -3628,8 +3613,7 @@ public class MainActivity extends Activity {
         TextView iconView = text(icon, 17, GREEN, true);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(7), 0, dp(7));
-        iconView.setBackground(gradient(new int[]{GREEN_SOFT, GREEN_SOFT},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(12), dp(1), GREEN_DARK));
+        iconView.setBackgroundColor(Color.TRANSPARENT);
         titleRow.addView(iconView, new LinearLayout.LayoutParams(dp(40), dp(40)));
         titleRow.addView(spacer(dp(10)));
         TextView titleView = text(title, 19, WHITE, true);
@@ -3663,8 +3647,7 @@ public class MainActivity extends Activity {
             box.addView(text(sub, 14, MUTED, false));
         }
         View accent = new View(this);
-        accent.setBackground(gradient(new int[]{GREEN, GREEN_DARK},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0));
+        accent.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout.LayoutParams accentParams =
                 new LinearLayout.LayoutParams(dp(64), dp(5));
         accentParams.setMargins(0, dp(4), 0, dp(8));
@@ -3674,18 +3657,18 @@ public class MainActivity extends Activity {
 
     private LinearLayout listCard(String icon, String title, String sub) {
         LinearLayout item = row(Gravity.CENTER_VERTICAL);
-        item.setPadding(dp(17), dp(15), dp(17), dp(15));
-        item.setBackground(pressable(new int[]{CARD, SURFACE},
-                new int[]{CARD2, CARD}, dp(23), BORDER_SOFT));
-        item.setElevation(dp(6));
+        item.setPadding(dp(6), dp(15), dp(6), dp(15));
+        item.setBackground(pressable(
+                new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
+                new int[]{SURFACE, SURFACE}, dp(23), 0));
+        item.setElevation(0);
         item.setClickable(true);
         item.setFocusable(true);
         addPressFeedback(item);
         TextView iconView = text(icon, 16, GREEN, true);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(8), 0, dp(8));
-        iconView.setBackground(gradient(new int[]{GREEN_SOFT, GREEN_SOFT},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(14), dp(1), GREEN_DARK));
+        iconView.setBackgroundColor(Color.TRANSPARENT);
         item.addView(iconView, new LinearLayout.LayoutParams(dp(46), dp(46)));
         item.addView(spacer(dp(12)));
         LinearLayout labels = column();
@@ -3706,26 +3689,16 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout stateCard(String icon, String title, String sub) {
-        // Empty / loading states stay lime; errors get a red wash so
-        // the three states read differently at a glance.
+        // Open empty / loading / error state: icon and text only,
+        // no card fill, border or shadow. Errors read red.
         boolean error = "⚠️".equals(icon);
         LinearLayout box = card();
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(22), dp(26), dp(22), dp(26));
-        if (error) {
-            box.setBackground(gradient(
-                    new int[]{Color.rgb(254, 226, 226), SURFACE},
-                    GradientDrawable.Orientation.TL_BR, dp(28), dp(1),
-                    Color.rgb(252, 165, 165)));
-        }
         TextView iconView = text(icon, 30, error ? DANGER : GREEN, true);
         iconView.setGravity(Gravity.CENTER);
         iconView.setPadding(0, dp(14), 0, dp(14));
-        iconView.setBackground(gradient(
-                new int[]{error ? Color.rgb(254, 202, 202) : GREEN_SOFT,
-                        error ? Color.rgb(254, 202, 202) : GREEN_SOFT},
-                GradientDrawable.Orientation.LEFT_RIGHT, dp(999), dp(1),
-                error ? DANGER : GREEN_DARK));
+        iconView.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout iconRow = row(Gravity.CENTER);
         iconRow.addView(iconView, new LinearLayout.LayoutParams(dp(68), dp(68)));
         box.addView(iconRow, match());
@@ -3746,7 +3719,7 @@ public class MainActivity extends Activity {
         view.setPadding(0, 0, 0, 0);
         view.setBackground(gradient(new int[]{GREEN,
                 LIME_LIGHT},
-                GradientDrawable.Orientation.TL_BR, dp(999), dp(2), GREEN_DARK));
+                GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
         view.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         return view;
     }
@@ -3834,12 +3807,12 @@ public class MainActivity extends Activity {
         view.setBackground(pressable(
                 new int[]{LIME_LIGHT, GREEN},
                 new int[]{GREEN_DARK, GREEN}, dp(19), 0));
-        view.setElevation(dp(8));
+        view.setElevation(0);
         addPressFeedback(view);
         return view;
     }
 
-    /** Quiet action: layered neutral surface, thin border, white text. */
+    /** Quiet action: open text button, no fill or border. */
     private Button secondaryButton(String label) {
         Button view = new Button(this);
         view.setText(label);
@@ -3849,8 +3822,9 @@ public class MainActivity extends Activity {
         view.setPadding(dp(20), dp(14), dp(20), dp(14));
         view.setMinHeight(dp(54));
         view.setAllCaps(false);
-        view.setBackground(pressable(new int[]{CARD, SURFACE},
-                new int[]{CARD2, CARD}, dp(19), BORDER_SOFT));
+        view.setBackground(pressable(
+                new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
+                new int[]{SURFACE, SURFACE}, dp(19), 0));
         addPressFeedback(view);
         return view;
     }
@@ -3859,9 +3833,9 @@ public class MainActivity extends Activity {
         Button view = secondaryButton(label);
         view.setTextColor(DANGER);
         view.setBackground(pressable(
-                new int[]{Color.rgb(254, 226, 226), Color.rgb(255, 241, 242)},
-                new int[]{Color.rgb(254, 202, 202), Color.rgb(254, 226, 226)},
-                dp(19), Color.rgb(252, 165, 165)));
+                new int[]{Color.TRANSPARENT, Color.TRANSPARENT},
+                new int[]{Color.rgb(69, 10, 10), Color.rgb(69, 10, 10)},
+                dp(19), 0));
         return view;
     }
 
@@ -3879,7 +3853,7 @@ public class MainActivity extends Activity {
 
     private void styleSegment(Button view, boolean selected) {
         view.setTextColor(selected ? Color.WHITE : MUTED);
-        if (selected) view.setElevation(dp(5));
+        view.setElevation(0);
         view.setBackground(selected
                 ? gradient(new int[]{LIME_LIGHT, GREEN},
                         GradientDrawable.Orientation.LEFT_RIGHT, dp(999), 0, 0)
