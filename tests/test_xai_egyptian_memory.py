@@ -30,7 +30,7 @@ def test_xai_identity_everywhere_on_the_server(client):
         # Honest limits, and no borrowed identity.
         assert "مش Muse" in prompt and "ChatGPT" in prompt
         assert "النموذج" in prompt
-    assert base_layer.version() == "base-5"
+    assert base_layer.version() == "base-6"
     assert identity.NAME == "X AI"
 
 

@@ -165,7 +165,7 @@ def test_android_blue_live_composer_drawer_plus():
                    "كلمة التنبيه", "المفاتيح والإعدادات", "لوحة المالك"):
         assert needle in MAIN
     assert "showPlusMenu" in MAIN
-    for needle in ("كاميرا", "صور", "ملفات", "إضافات وأدوات",
+    for needle in ("كاميرا", "صور", "ملفات", "إعدادات وأدوات",
                    "تفكير أعمق", "محادثة لايف"):
         assert needle in MAIN
     assert 'pickAttachment("image/*")' in MAIN

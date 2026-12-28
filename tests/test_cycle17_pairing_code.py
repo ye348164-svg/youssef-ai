@@ -33,7 +33,7 @@ def test_android_settings_has_create_show_copy_then_pair():
     for needle in (
         "إنشاء رمز إقران",
         '"/api/phone/pairing"',
-        '"Bearer " + Store.session(this)',
+        '"Bearer " + session',
         "pairingCode.setText(created)",
         "الرمز صالح لمدة",
         "نسخ الرمز",

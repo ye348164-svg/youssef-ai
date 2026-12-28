@@ -44,9 +44,13 @@ public class ControlService extends AccessibilityService {
         super.onServiceConnected();
         Store.log(this, "خدمة التحكم اتفعّلت بإذنك");
         running = true;
-        worker = new Thread(this::loop, "youssef-companion-poll");
-        worker.setDaemon(true);
-        worker.start();
+        // onServiceConnected can fire again (OEM rebinds); never run
+        // two poll workers racing the same command queue.
+        if (worker == null || !worker.isAlive()) {
+            worker = new Thread(this::loop, "youssef-companion-poll");
+            worker.setDaemon(true);
+            worker.start();
+        }
     }
 
     @Override public boolean onUnbind(Intent intent) {
@@ -169,7 +173,8 @@ public class ControlService extends AccessibilityService {
                 Store.log(this, "الإيقاف الفوري وقف تنفيذ باقي الأوامر");
                 return;
             }
-            JSONObject command = commands.getJSONObject(i);
+            JSONObject command = commands.optJSONObject(i);
+            if (command == null) continue;
             String id = command.optString("id");
             if (id.isEmpty() || id.length() > 128 || seen.contains(id)) continue;
             // Persisted replay guard: survives service/process death,
@@ -333,21 +338,24 @@ public class ControlService extends AccessibilityService {
     private boolean tapDescription(String description) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         return root != null && findAndClick(root, description,
-                new int[]{0});
+                new int[]{0}, 0);
     }
 
     private boolean findAndClick(AccessibilityNodeInfo node,
-                                 String description, int[] visited) {
-        // Bounded walk: a huge/recursive accessibility tree must not
-        // spin the service thread.
-        if (++visited[0] > 2500) return false;
+                                 String description, int[] visited,
+                                 int depth) {
+        // Bounded walk (count and depth): a huge/recursive
+        // accessibility tree must not spin or stack-overflow the
+        // service thread.
+        if (++visited[0] > 2500 || depth > 64) return false;
         CharSequence desc = node.getContentDescription();
         if (desc != null && desc.toString().trim()
                 .equalsIgnoreCase(description)
                 && node.isVisibleToUser() && click(node)) return true;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null && findAndClick(child, description, visited)) {
+            if (child != null && findAndClick(child, description,
+                    visited, depth + 1)) {
                 return true;
             }
         }
@@ -356,7 +364,7 @@ public class ControlService extends AccessibilityService {
 
     private boolean click(AccessibilityNodeInfo node) {
         AccessibilityNodeInfo current = node;
-        while (current != null) {
+        for (int depth = 0; current != null && depth < 32; depth++) {
             if (current.isClickable() && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true;
             }
@@ -375,7 +383,7 @@ public class ControlService extends AccessibilityService {
         AccessibilityNodeInfo target = focused != null
                 && focused.isEditable() && focused.isEnabled()
                 && focused.isVisibleToUser()
-                ? focused : findEditable(root, new int[]{0});
+                ? focused : findEditable(root, new int[]{0}, 0);
         if (target == null) return false;
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle args = new Bundle();
@@ -384,14 +392,15 @@ public class ControlService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node,
-                                               int[] visited) {
-        if (++visited[0] > 2500) return null;
+                                               int[] visited, int depth) {
+        if (++visited[0] > 2500 || depth > 64) return null;
         if (node.isEditable() && node.isEnabled()
                 && node.isVisibleToUser()) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                AccessibilityNodeInfo found = findEditable(child, visited);
+                AccessibilityNodeInfo found = findEditable(child, visited,
+                        depth + 1);
                 if (found != null) return found;
             }
         }

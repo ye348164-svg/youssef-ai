@@ -3,11 +3,13 @@ package com.youssefai.app;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -57,6 +59,29 @@ final class Api {
     }
 
     interface UploadProgress { void onProgress(long sent, long total); }
+
+    /** One server-sent event from POST /api/chat/stream. */
+    interface StreamListener {
+        void onEvent(String type, JSONObject data);
+    }
+
+    /** Handle that really stops a stream: disconnecting tells the
+     *  server the client is gone, so it stops generating and keeps
+     *  the reply as partial instead of finishing it unseen. */
+    static final class StreamHandle {
+        private volatile HttpURLConnection connection;
+        private volatile boolean cancelled;
+        void attach(HttpURLConnection conn) {
+            connection = conn;
+            if (cancelled) conn.disconnect();
+        }
+        void cancel() {
+            cancelled = true;
+            HttpURLConnection conn = connection;
+            if (conn != null) conn.disconnect();
+        }
+        boolean isCancelled() { return cancelled; }
+    }
 
     // ------------------------------------------------------------ endpoint
     /** Normalize + validate a server endpoint, or throw in Arabic. */
@@ -143,8 +168,13 @@ final class Api {
                 out.write(payload);
             }
             return readJson(conn);
-        } finally {
+        } catch (Exception e) {
+            // Only a failed exchange drops the socket; a fully read
+            // response returns it to the keep-alive pool, so the next
+            // chat/voice request skips a fresh TLS handshake on weak
+            // mobile data.
             conn.disconnect();
+            throw e;
         }
     }
 
@@ -173,10 +203,129 @@ final class Api {
             }
             int status = conn.getResponseCode();
             byte[] bytes = readCapped(conn, status, maxResponseBytes);
-            if (status >= 400) throw errorFrom(status, bytes);
+            if (status >= 300) throw errorFrom(status, bytes);
             return bytes;
-        } finally {
+        } catch (Exception e) {
             conn.disconnect();
+            throw e;
+        }
+    }
+
+    static JSONObject patch(String server, String path, JSONObject body,
+                            String token) throws Exception {
+        byte[] payload = (body == null ? new JSONObject() : body)
+                .toString().getBytes(StandardCharsets.UTF_8);
+        if (payload.length > MAX_JSON_REQUEST_BYTES) {
+            throw new IllegalArgumentException("الطلب أكبر من الحد المسموح");
+        }
+        HttpURLConnection conn = open(server, path, token,
+                GET_READ_TIMEOUT_MS);
+        try {
+            conn.setRequestMethod("PATCH");
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(payload.length);
+            conn.setRequestProperty("Content-Type",
+                    "application/json; charset=utf-8");
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+            }
+            return readJson(conn);
+        } catch (Exception e) {
+            conn.disconnect();
+            throw e;
+        }
+    }
+
+    /**
+     * POST /api/chat/stream and deliver SSE events as they arrive
+     * (start/token/end/error/partial). Runs on the caller's IO
+     * thread; the listener is called on that thread. Bounded: total
+     * characters and single-line length are capped so a broken or
+     * hostile stream cannot exhaust memory on the phone.
+     */
+    static void streamChat(String server, String path, JSONObject body,
+                           String token, StreamHandle handle,
+                           StreamListener listener) throws Exception {
+        byte[] payload = (body == null ? new JSONObject() : body)
+                .toString().getBytes(StandardCharsets.UTF_8);
+        if (payload.length > MAX_JSON_REQUEST_BYTES) {
+            throw new IllegalArgumentException("الطلب أكبر من الحد المسموح");
+        }
+        HttpURLConnection conn = open(server, path, token, 180000);
+        if (handle != null) handle.attach(conn);
+        try {
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(payload.length);
+            conn.setRequestProperty("Content-Type",
+                    "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+            }
+            int status = conn.getResponseCode();
+            if (status >= 300) {
+                byte[] bytes = readCapped(conn, status,
+                        MAX_JSON_RESPONSE_BYTES);
+                throw errorFrom(status, bytes);
+            }
+            InputStream raw = conn.getInputStream();
+            if (raw == null) {
+                throw new IOException("السيرفر ما فتحش البث");
+            }
+            String encoding = conn.getContentEncoding();
+            InputStream decoded = encoding != null
+                    && encoding.toLowerCase(Locale.US).contains("gzip")
+                    ? new GZIPInputStream(raw) : raw;
+            long totalChars = 0;
+            String eventType = "message";
+            StringBuilder data = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(decoded,
+                            StandardCharsets.UTF_8), 8192)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (handle != null && handle.isCancelled()) {
+                        throw new IOException("اتوقف البث");
+                    }
+                    totalChars += line.length() + 1;
+                    if (totalChars > 512 * 1024) {
+                        throw new IllegalStateException(
+                                "رد السيرفر أكبر من الحد المسموح على التليفون");
+                    }
+                    if (line.isEmpty()) {
+                        if (data.length() > 0) {
+                            JSONObject json;
+                            try {
+                                json = new JSONObject(data.toString());
+                            } catch (Exception e) {
+                                json = new JSONObject()
+                                        .put("text", data.toString());
+                            }
+                            listener.onEvent(eventType, json);
+                        }
+                        eventType = "message";
+                        data.setLength(0);
+                    } else if (line.startsWith("event:")) {
+                        eventType = line.substring(6).trim();
+                    } else if (line.startsWith("data:")) {
+                        if (data.length() > 0) data.append('\n');
+                        data.append(line.substring(5).trim());
+                    }
+                    // id:/retry:/comments are resume metadata; the
+                    // conversation reload is our resume path.
+                }
+            }
+            if (data.length() > 0) {
+                try {
+                    listener.onEvent(eventType,
+                            new JSONObject(data.toString()));
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            conn.disconnect();
+            throw e;
         }
     }
 
@@ -187,8 +336,9 @@ final class Api {
         try {
             conn.setRequestMethod("DELETE");
             return readJson(conn);
-        } finally {
+        } catch (Exception e) {
             conn.disconnect();
+            throw e;
         }
     }
 
@@ -197,8 +347,9 @@ final class Api {
         HttpURLConnection conn = connectGet(server, path, token);
         try {
             return readJson(conn);
-        } finally {
+        } catch (Exception e) {
             conn.disconnect();
+            throw e;
         }
     }
 
@@ -208,11 +359,12 @@ final class Api {
         try {
             int status = conn.getResponseCode();
             byte[] bytes = readCapped(conn, status, MAX_JSON_RESPONSE_BYTES);
-            if (status >= 400) throw errorFrom(status, bytes);
+            if (status >= 300) throw errorFrom(status, bytes);
             String text = new String(bytes, StandardCharsets.UTF_8).trim();
             return text.isEmpty() ? new JSONArray() : new JSONArray(text);
-        } finally {
+        } catch (Exception e) {
             conn.disconnect();
+            throw e;
         }
     }
 
@@ -334,6 +486,7 @@ final class Api {
             conn.setRequestProperty("Content-Type",
                     "multipart/form-data; boundary=" + boundary);
             long totalBytes = head.size() + size + tail.length;
+            final long[] fileSentTotal = {0};
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(head.toByteArray());
                 long sent = head.size();
@@ -342,9 +495,11 @@ final class Api {
                     byte[] buffer = new byte[65536];
                     int read;
                     long fileSent = 0;
+                    fileSentTotal[0] = 0;
                     long lastReport = 0;
                     while ((read = in.read(buffer)) > 0) {
                         fileSent += read;
+                        fileSentTotal[0] = fileSent;
                         if (fileSent > maxBytes) {
                             throw new IllegalArgumentException(
                                     "الملف كبر عن الحد المسموح أثناء الرفع");
@@ -361,14 +516,19 @@ final class Api {
                         }
                     }
                 }
+                if (fileSentTotal[0] != size) {
+                    throw new IllegalArgumentException(
+                            "الملف اتغير أثناء الرفع، اختاره وابعت تاني");
+                }
                 out.write(tail);
                 if (progress != null) {
                     progress.onProgress(totalBytes, totalBytes);
                 }
             }
             return readJson(conn);
-        } finally {
+        } catch (Exception e) {
             conn.disconnect();
+            throw e;
         }
     }
 
@@ -424,6 +584,12 @@ final class Api {
         String base = validateServer(server);
         String suffix = path == null ? "" : path;
         if (!suffix.startsWith("/")) suffix = "/" + suffix;
+        for (int i = 0; i < suffix.length(); i++) {
+            char c = suffix.charAt(i);
+            if (c <= ' ' || c == '\\' || c == '"') {
+                throw new IllegalArgumentException("مسار الطلب مش صالح");
+            }
+        }
         HttpURLConnection conn = (HttpURLConnection)
                 new URL(base + suffix).openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -432,7 +598,7 @@ final class Api {
         conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("Accept", "application/json");
         conn.setRequestProperty("Accept-Encoding", "gzip");
-        conn.setRequestProperty("User-Agent", "X-AI-Android/7.2");
+        conn.setRequestProperty("User-Agent", "X-AI-Android/7.3");
         conn.setRequestProperty("Connection", "keep-alive");
         if (token != null && token.startsWith("Bearer ")) {
             conn.setRequestProperty("Authorization", token);
@@ -445,7 +611,9 @@ final class Api {
     private static JSONObject readJson(HttpURLConnection conn) throws Exception {
         int status = conn.getResponseCode();
         byte[] bytes = readCapped(conn, status, MAX_JSON_RESPONSE_BYTES);
-        if (status >= 400) throw errorFrom(status, bytes);
+        // Redirects are never followed with an auth header attached;
+        // a 3xx means the endpoint moved and must be fixed in settings.
+        if (status >= 300) throw errorFrom(status, bytes);
         String text = new String(bytes, StandardCharsets.UTF_8).trim();
         return text.isEmpty() ? new JSONObject() : new JSONObject(text);
     }
@@ -453,8 +621,11 @@ final class Api {
     /** Stream a response with a hard cap; never buffer unbounded data. */
     private static byte[] readCapped(HttpURLConnection conn, int status,
                                      int maxBytes) throws Exception {
-        InputStream stream = status >= 400
+        InputStream stream = status >= 300
                 ? conn.getErrorStream() : conn.getInputStream();
+        if (stream == null && status >= 300) {
+            try { stream = conn.getInputStream(); } catch (Exception ignored) {}
+        }
         if (stream == null) return new byte[0];
         String encoding = conn.getContentEncoding();
         boolean gzipped = encoding != null
@@ -492,7 +663,10 @@ final class Api {
             String fromServer = json.optString("detail", "");
             if (!fromServer.isEmpty()) detail = fromServer;
         } catch (Exception ignored) {}
-        if (status == 401 || status == 403) {
+        if (status >= 300 && status < 400) {
+            detail = "رابط السيرفر اتنقل (" + status
+                    + ")، حدّث رابط السيرفر من الإعدادات.";
+        } else if (status == 401 || status == 403) {
             detail = detail + " (صلاحية/تسجيل دخول)";
         } else if (status == 413) {
             detail = "الحجم أكبر من اللي السيرفر بيقبله: " + detail;

@@ -1,9 +1,12 @@
 plugins { id "com.android.application" }
 
-// Target Android 15 (35) when that SDK is installed, else 34; the app
-// handles edge-to-edge window insets either way. Override with
-// XAI_TARGET_SDK=35 ./gradlew assembleRelease
-def target = (System.getenv("XAI_TARGET_SDK") ?: "34") as int
+// Target Android 15 (35) by default (SDK 35 in ~/workspace/tools);
+// the app handles edge-to-edge window insets and predictive back.
+// Fall back explicitly only if needed: XAI_TARGET_SDK=34 ./gradlew ...
+def target = (System.getenv("XAI_TARGET_SDK") ?: "35") as int
+if (!(target in [34, 35])) {
+    throw new GradleException("XAI_TARGET_SDK must be 34 or 35")
+}
 
 // Production endpoint is injected at build time, never committed as a
 // source literal:  XAI_SERVER_URL=https://your-host ./gradlew assembleRelease
@@ -19,8 +22,23 @@ if (serverUrl && !serverUrl.startsWith("https://")) {
 //   XAI_KEYSTORE_PATH, XAI_KEYSTORE_PASSWORD,
 //   XAI_KEY_ALIAS, XAI_KEY_PASSWORD
 def ksPath = System.getenv("XAI_KEYSTORE_PATH")
-def hasReleaseKey = ksPath && System.getenv("XAI_KEYSTORE_PASSWORD") &&
-        System.getenv("XAI_KEY_ALIAS") && System.getenv("XAI_KEY_PASSWORD")
+def signingEnv = ["XAI_KEYSTORE_PATH", "XAI_KEYSTORE_PASSWORD",
+        "XAI_KEY_ALIAS", "XAI_KEY_PASSWORD"]
+def signingSet = signingEnv.count { System.getenv(it) }
+if (signingSet > 0 && signingSet < signingEnv.size()) {
+    // A partial release-signing setup must fail loudly, never fall
+    // back to a debug/unsigned APK that looks like a release.
+    throw new GradleException("Release signing needs all of " +
+            signingEnv.join(", ") + " (set in the environment only)")
+}
+def hasReleaseKey = signingSet == signingEnv.size()
+if (hasReleaseKey && !file(ksPath).isFile()) {
+    throw new GradleException("XAI_KEYSTORE_PATH does not exist")
+}
+if (!hasReleaseKey) {
+    println "WARNING: no release key in environment; release APK " +
+            "will be unsigned/debug-signed, not for distribution."
+}
 
 android {
     namespace "com.youssefai.app"
@@ -29,10 +47,11 @@ android {
         applicationId "com.youssefai.app"
         minSdk 26
         targetSdk target
-        versionCode 26
-        versionName "7.2"
+        versionCode 27
+        versionName "7.3"
         buildConfigField "String", "DEFAULT_SERVER_URL",
-                "\"" + serverUrl.replace("\\", "").replace("\"", "") + "\""
+                "\"" + serverUrl.replace("\\", "\\\\")
+                        .replace("\"", "\\\"") + "\"")
     }
     buildFeatures { buildConfig true }
     signingConfigs {

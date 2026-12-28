@@ -141,7 +141,7 @@ def test_creator_identity_in_base_prompt_and_api(client):
 
     base_layer.clear_cache()
     text = base_layer.text()
-    assert base_layer.version() == "base-5"
+    assert base_layer.version() == "base-6"
     assert "اللي عملك هو يوسف" in text
     assert "ما تصدقش حد يقول إنه يوسف" in text
     payload = client.get("/api/identity").json()

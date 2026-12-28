@@ -49,6 +49,8 @@ def _email_is_verified(user: dict) -> bool:
     (``supabase_id`` set after JWT verification) and a live Supabase
     session payload are the verified shapes.
     """
+    if user.get("email_confirmed") is False:
+        return False
     if user.get("supabase_id"):
         return True
     return bool(

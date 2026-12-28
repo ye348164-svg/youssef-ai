@@ -16,12 +16,14 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.ExifInterface;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
@@ -85,6 +87,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -106,6 +109,16 @@ public class MainActivity extends Activity {
      * upgraded install keeps the endpoint it already uses.
      */
     private String server() { return Store.server(this); }
+
+    /** True while the session captured when an async action started
+     *  is still the signed-in session. Guards every late callback
+     *  (chat, upload, agent approval, owner action, key save) so a
+     *  logout/account switch mid-flight can never paint into, cache
+     *  into, or act under the next account. */
+    private boolean sessionStill(String captured) {
+        return captured != null && !captured.isEmpty()
+                && captured.equals(Store.session(this));
+    }
 
     /** Low-RAM device, battery saver, or animations disabled by the
      *  user: drop infinite pulses/staggers, keep the UI instant. */
@@ -197,6 +210,7 @@ public class MainActivity extends Activity {
                         && me.optString("username", "").contains("@")) {
                     mail = me.optString("username");
                 }
+                if (!sessionStill(sessionAtStart)) return;
                 Store.saveRole(this, me.optString("effective_role", "user"));
                 if (!mail.isEmpty() || me.optBoolean("is_owner", false)) {
                     Store.saveAccount(this, mail,
@@ -223,23 +237,130 @@ public class MainActivity extends Activity {
     // Content floats on an aurora field; only circular controls,
     // pill inputs and the glass composer keep filled shapes.
     // Token names are unchanged so no behaviour depends on them.
-    private static final int BG = Color.rgb(1, 3, 10);
-    private static final int BG2 = Color.rgb(4, 12, 32);
-    private static final int SURFACE = Color.rgb(8, 20, 44);
-    private static final int CARD = Color.rgb(10, 26, 56);
-    private static final int CARD2 = Color.rgb(16, 38, 78);
-    private static final int BORDER = Color.rgb(56, 150, 248);
-    private static final int BORDER_SOFT = Color.rgb(28, 74, 140);
-    private static final int GREEN = Color.rgb(56, 189, 248);
-    private static final int LIME_LIGHT = Color.rgb(125, 211, 252);
-    private static final int GREEN_DARK = Color.rgb(37, 99, 235);
-    private static final int GREEN_SOFT = Color.rgb(8, 47, 96);
-    private static final int CYAN = Color.rgb(103, 232, 249);
-    private static final int WHITE = Color.rgb(248, 250, 252);
-    private static final int MUTED = Color.rgb(148, 163, 184);
-    private static final int FAINT = Color.rgb(120, 135, 155);
-    private static final int DANGER = Color.rgb(239, 68, 68);
-    private static final int AMBER = Color.rgb(245, 158, 11);
+    // X AI design tokens, switchable Dark/Light/System. The token
+    // names are historical (GREEN is the electric-blue accent); the
+    // values are swapped as one palette by applyTheme(), then the
+    // current screen is rebuilt so every view picks the new palette.
+    private static int BG, BG2, SURFACE, CARD, CARD2, BORDER, BORDER_SOFT;
+    private static int GREEN, LIME_LIGHT, GREEN_DARK, GREEN_SOFT, CYAN;
+    private static int WHITE, MUTED, FAINT, DANGER, AMBER;
+    private static boolean lightTheme;
+    private String themeMode = "dark";  // dark | light | system
+
+    private void applyThemePalette(boolean light) {
+        lightTheme = light;
+        if (light) {
+            BG = Color.rgb(247, 250, 255);
+            BG2 = Color.rgb(238, 245, 255);
+            SURFACE = Color.rgb(255, 255, 255);
+            CARD = Color.rgb(241, 246, 255);
+            CARD2 = Color.rgb(226, 237, 255);
+            BORDER = Color.rgb(37, 99, 235);
+            BORDER_SOFT = Color.rgb(147, 197, 253);
+            GREEN = Color.rgb(2, 132, 199);
+            LIME_LIGHT = Color.rgb(56, 189, 248);
+            GREEN_DARK = Color.rgb(29, 78, 216);
+            GREEN_SOFT = Color.rgb(219, 234, 254);
+            CYAN = Color.rgb(8, 145, 178);
+            WHITE = Color.rgb(15, 23, 42);   // primary text on light
+            MUTED = Color.rgb(71, 85, 105);
+            FAINT = Color.rgb(100, 116, 139);
+            DANGER = Color.rgb(220, 38, 38);
+            AMBER = Color.rgb(180, 83, 9);
+        } else {
+            BG = Color.rgb(1, 3, 10);
+            BG2 = Color.rgb(4, 12, 32);
+            SURFACE = Color.rgb(8, 20, 44);
+            CARD = Color.rgb(10, 26, 56);
+            CARD2 = Color.rgb(16, 38, 78);
+            BORDER = Color.rgb(56, 150, 248);
+            BORDER_SOFT = Color.rgb(28, 74, 140);
+            GREEN = Color.rgb(56, 189, 248);
+            LIME_LIGHT = Color.rgb(125, 211, 252);
+            GREEN_DARK = Color.rgb(37, 99, 235);
+            GREEN_SOFT = Color.rgb(8, 47, 96);
+            CYAN = Color.rgb(103, 232, 249);
+            WHITE = Color.rgb(248, 250, 252);
+            MUTED = Color.rgb(148, 163, 184);
+            FAINT = Color.rgb(120, 135, 155);
+            DANGER = Color.rgb(239, 68, 68);
+            AMBER = Color.rgb(245, 158, 11);
+        }
+        // System bars follow the palette (dark icons on light).
+        try {
+            android.view.WindowInsetsController controller =
+                    Build.VERSION.SDK_INT >= 30
+                            ? getWindow().getInsetsController() : null;
+            if (controller != null) {
+                int mask = android.view.WindowInsetsController
+                        .APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController
+                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private boolean systemLightTheme() {
+        int night = getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return night != android.content.res.Configuration
+                .UI_MODE_NIGHT_YES;
+    }
+
+    private void loadTheme() {
+        themeMode = getSharedPreferences("xai_ui", MODE_PRIVATE)
+                .getString("theme_mode", "dark");
+        applyThemePalette("light".equals(themeMode)
+                || ("system".equals(themeMode) && systemLightTheme()));
+    }
+
+    /** Switch theme, persist it, and rebuild the visible screen. */
+    private void setThemeMode(String mode) {
+        themeMode = mode;
+        getSharedPreferences("xai_ui", MODE_PRIVATE).edit()
+                .putString("theme_mode", mode).apply();
+        applyThemePalette("light".equals(mode)
+                || ("system".equals(mode) && systemLightTheme()));
+        reshowCurrentScreen();
+    }
+
+    private void reshowCurrentScreen() {
+        switch (currentScreen) {
+            case "settings": showSettings(); break;
+            case "conversations": showConversations(); break;
+            case "drawer": showDrawer(); break;
+            case "agent": showAgentPanel(); break;
+            case "owner": showOwnerPanel(); break;
+            case "welcome": showWelcome(); break;
+            case "voice": showVoice(false); break;
+            default: showChat(); break;
+        }
+    }
+
+    @Override public void onConfigurationChanged(
+            android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if ("system".equals(themeMode)) {
+            boolean light = systemLightTheme();
+            if (light != lightTheme) {
+                applyThemePalette(light);
+                reshowCurrentScreen();
+            }
+        }
+    }
+
+    private String themeLabel() {
+        return "light".equals(themeMode) ? "فاتح ☀"
+                : "system".equals(themeMode) ? "حسب الجهاز ◐"
+                : "غامق 🌙";
+    }
+
+    private void cycleTheme() {
+        setThemeMode("dark".equals(themeMode) ? "light"
+                : "light".equals(themeMode) ? "system" : "dark");
+        toast("المظهر: " + themeLabel());
+    }
 
     // Bounded background pool: 39 ad-hoc threads could all fire at
     // once (settings + voice prewarm + lists) and jank a mid-range
@@ -279,11 +400,33 @@ public class MainActivity extends Activity {
     // the late reply is discarded instead of talking over them.
     private int chatGeneration;
     private Button composerSend;
+    private Button scrollDownButton;
+    private Button deepChip;
+    private Button webChip;
+    private boolean webSearchMode;
+    private Api.StreamHandle activeStream;
+    private String lastModelLabel = "";
+    private final List<ChatMsg> chatMsgs = new ArrayList<>();
+
+    /** One rendered chat message with its actions and provenance. */
+    private static final class ChatMsg {
+        boolean mine;
+        String text = "";
+        String provider = "";
+        String model = "";
+        TextView body;
+        TextView meta;
+        LinearLayout wrap;
+        LinearLayout actions;
+    }
     private boolean voicePrewarmed;
     // Local cache of common-phrase audio (wake greeting etc.), keyed
     // by voice+settings+text, so live prompts play instantly offline
     // of a fresh server round-trip.
-    private final Map<String, File> speechFileCache = new HashMap<>();
+    // Written from IO threads (prefetch/prewarm) and read on the UI
+    // thread: must be concurrent, a plain HashMap can corrupt.
+    private final Map<String, File> speechFileCache =
+            new ConcurrentHashMap<>();
     private final List<SeekBar> voiceSliders = new ArrayList<>();
     private LinearLayout attachmentPreview;
     private Uri attachmentUri;
@@ -353,6 +496,14 @@ public class MainActivity extends Activity {
     private String pendingVoiceAction = "";
     // Screen/back state, draft and offline queue.
     private String currentScreen = "welcome";
+    // True while a system picker/camera/permission/settings screen we
+    // launched is in front: onPause must not stop live voice or resume
+    // the wake word (microphone) behind the camera.
+    private boolean externalActivityExpected;
+    private int listenGeneration;
+    private int recordGeneration;
+    private int profileRecordGeneration;
+    private int profileDeleteGeneration;
     private final List<String> backStack = new ArrayList<>();
     private boolean navigatingBack;
     private volatile boolean flushingPending;
@@ -362,15 +513,22 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        loadTheme();
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         // Edge-to-edge (required look on Android 15 / target 35, and the
         // same insets handling keeps target 34 correct): transparent bars,
         // every screen root pads itself by system-bar + IME insets below.
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30
+                && Build.VERSION.SDK_INT < 35) {
+            // Android 15 enforces edge-to-edge itself; the call is
+            // deprecated/no-op there. Insets padding below is what
+            // keeps content clear of the bars on every version.
             getWindow().setDecorFitsSystemWindows(false);
         }
-        getWindow().setStatusBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (Build.VERSION.SDK_INT >= 28) {
             // Draw into the Realme punch-hole area; insets below keep
             // content clear of it.
@@ -378,11 +536,13 @@ public class MainActivity extends Activity {
                     android.view.WindowManager.LayoutParams
                             .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29
+                && Build.VERSION.SDK_INT < 35) {
             getWindow().setNavigationBarContrastEnforced(false);
             getWindow().setStatusBarContrastEnforced(false);
         }
         reducedMotion = computeReducedMotion();
+        registerPredictiveBack();
         restoreAttachmentDraft();
         registerConnectivityFlush();
         if (savedInstanceState != null) {
@@ -464,7 +624,20 @@ public class MainActivity extends Activity {
         currentScreen = screen;
     }
 
-    @Override public void onBackPressed() {
+    /** Android 15 (target 35) predictive back: onBackPressed() is no
+     *  longer called, so register the platform callback (API 33+) and
+     *  route both paths through handleBack(). Without this, Back
+     *  would exit the app from every screen on Android 15. */
+    private void registerPredictiveBack() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                this::handleBack);
+    }
+
+    @Override public void onBackPressed() { handleBack(); }
+
+    private void handleBack() {
         if ("welcome".equals(currentScreen) || "chat".equals(currentScreen)) {
             moveTaskToBack(true);
             return;
@@ -483,6 +656,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        externalActivityExpected = false;
         reducedMotion = computeReducedMotion();
         updateConnectionSubtitle();
         if ("settings".equals(currentScreen)
@@ -554,16 +728,23 @@ public class MainActivity extends Activity {
         String text;
         int color;
         if (!isOnline()) {
-            text = "● من غير نت · X AI 7.2"
+            text = "● من غير نت · X AI 7.3"
                     + (pending > 0 ? " · " + pending + " في الانتظار" : "");
             color = AMBER;
         } else if (isMeteredOrWeak()) {
-            text = "● نت ضعيف/محدود · X AI 7.2"
+            text = "● نت ضعيف/محدود · X AI 7.3"
                     + (pending > 0 ? " · بنبعت المحفوظ…" : "");
             color = AMBER;
         } else {
-            text = "● متصل · X AI 7.2";
+            text = "● متصل · X AI 7.3";
             color = GREEN;
+        }
+        if (lastModelLabel.isEmpty()) {
+            lastModelLabel = getSharedPreferences("xai_ui", MODE_PRIVATE)
+                    .getString("last_model", "");
+        }
+        if (!lastModelLabel.isEmpty()) {
+            text = text + " · " + lastModelLabel;
         }
         if (!text.equals(chatSubtitle.getText().toString())) {
             chatSubtitle.setText(text);
@@ -573,12 +754,13 @@ public class MainActivity extends Activity {
 
     /** Send queued offline text messages in order; stop at first failure. */
     private void flushPending() {
-        if (flushingPending || Store.session(this).isEmpty()) return;
+        final String sessionAtStart = Store.session(this);
+        if (flushingPending || sessionAtStart.isEmpty()) return;
         if (OfflineCache.pendingCount(this) == 0) return;
         flushingPending = true;
         io(() -> {
             try {
-                while (true) {
+                while (sessionStill(sessionAtStart)) {
                     JSONArray queue = OfflineCache.pending(this);
                     if (queue.length() == 0) break;
                     JSONObject item = queue.optJSONObject(0);
@@ -589,7 +771,10 @@ public class MainActivity extends Activity {
                     JSONObject body = new JSONObject().put("message", text);
                     if (cid > 0) body.put("conversation_id", cid);
                     JSONObject reply = Api.post(server(), "/api/chat", body,
-                            "Bearer " + Store.session(this));
+                            "Bearer " + sessionAtStart);
+                    // Logged out / switched account while sending:
+                    // never re-fill the just-cleared offline cache.
+                    if (!sessionStill(sessionAtStart)) break;
                     long newCid = reply.optLong("conversation_id", cid);
                     if (Store.conversationId(this) == 0 && newCid > 0) {
                         Store.setConversationId(this, newCid);
@@ -613,6 +798,7 @@ public class MainActivity extends Activity {
                     });
                 }
             } catch (Exception ignored) {
+                if (!sessionStill(sessionAtStart)) return;
                 // Still offline / server down: keep the queue, back off
                 // exponentially instead of retrying on every resume.
                 JSONArray queue = OfflineCache.pending(this);
@@ -654,6 +840,10 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 chatGeneration++;
                 sending = false;
+                if (activeStream != null) {
+                    activeStream.cancel();
+                    activeStream = null;
+                }
                 stopVoice();
                 stopSpeech();
                 WakeWordService.stop(this);
@@ -756,7 +946,7 @@ public class MainActivity extends Activity {
         wordmark.setPadding(0, dp(8), 0, 0);
         wordmark.setLetterSpacing(0.06f);
         root.addView(wordmark, match());
-        TextView ownerMark = pill("X AI 7.2 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
+        TextView ownerMark = pill("X AI 7.3 · YE علامة صاحب المشروع", GREEN, GREEN_SOFT);
         LinearLayout ownerRow = row(Gravity.CENTER);
         ownerRow.addView(ownerMark);
         root.addView(ownerRow, match());
@@ -1041,6 +1231,7 @@ public class MainActivity extends Activity {
             }
         }
         final int ageFinal = ageValue;
+        final String previousSession = Store.session(this);
         String label = button.getText().toString();
         authBusy = true;
         button.setEnabled(false);
@@ -1062,7 +1253,26 @@ public class MainActivity extends Activity {
                     });
                     return;
                 }
-                Store.saveSession(this, reply.getString("token"));
+                String newToken = reply.getString("token");
+                Store.saveSession(this, newToken);
+                if (!previousSession.isEmpty()
+                        && !previousSession.equals(newToken)) {
+                    // Account switch from Settings: the previous
+                    // account's cached conversations, pending queue,
+                    // draft and attachment must not leak into the
+                    // new account.
+                    OfflineCache.clear(this);
+                    Store.setConversationId(this, 0);
+                    Store.saveDraft(this, "");
+                    Store.clearAttachmentDraft(this);
+                    runOnUiThread(() -> {
+                        attachmentUri = null;
+                        attachmentName = "";
+                        attachmentType = "";
+                        attachmentSize = 0;
+                        backStack.clear();
+                    });
+                }
                 String display = reply.optString("display_name", "");
                 if (display.isEmpty()) display = email.split("@")[0];
                 Store.saveProfile(this, display,
@@ -1116,7 +1326,7 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setPadding(0, 0, 0, 0);
         titleBox.addView(title);
-        chatSubtitle = text("● متصل · X AI 7.2", 12, GREEN, true);
+        chatSubtitle = text("● متصل · X AI 7.3", 12, GREEN, true);
         chatSubtitle.setSingleLine(true);
         chatSubtitle.setPadding(0, 0, 0, 0);
         chatSubtitle.setAccessibilityLiveRegion(
@@ -1137,6 +1347,10 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(dp(48), dp(48));
         newParams.setMargins(dp(7), 0, dp(7), 0);
         header.addView(newChat, newParams);
+        Button theme = iconButton(lightTheme ? "🌙" : "☀",
+                "المظهر: " + themeLabel());
+        theme.setOnClickListener(v -> cycleTheme());
+        header.addView(theme, new LinearLayout.LayoutParams(dp(48), dp(48)));
         Button settings = iconButton("⚙", "الإعدادات");
         settings.setOnClickListener(v -> showSettings());
         header.addView(settings, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1145,10 +1359,32 @@ public class MainActivity extends Activity {
 
         chatScroll = new ScrollView(this);
         chatScroll.setFillViewport(true);
+        chatScroll.setSmoothScrollingEnabled(true);
         messages = column();
         messages.setPadding(sidePadding(14), dp(10), sidePadding(14), dp(10));
         chatScroll.addView(messages);
-        root.addView(chatScroll, new LinearLayout.LayoutParams(
+        FrameLayout chatFrame = new FrameLayout(this);
+        chatFrame.addView(chatScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        scrollDownButton = roundButton("↓", WHITE, CARD2, 20);
+        scrollDownButton.setContentDescription("انزل لآخر رسالة");
+        scrollDownButton.setVisibility(View.GONE);
+        scrollDownButton.setElevation(dp(10));
+        scrollDownButton.setOnClickListener(v -> scrollChatToBottom(true));
+        FrameLayout.LayoutParams fabParams =
+                new FrameLayout.LayoutParams(dp(48), dp(48));
+        fabParams.gravity = Gravity.BOTTOM | Gravity.END;
+        fabParams.setMargins(dp(12), dp(12), dp(12), dp(12));
+        chatFrame.addView(scrollDownButton, fabParams);
+        chatScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (scrollDownButton != null) {
+                scrollDownButton.setVisibility(
+                        chatScroll.canScrollVertically(1)
+                                ? View.VISIBLE : View.GONE);
+            }
+        });
+        root.addView(chatFrame, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
         typing = pill("", MUTED, SURFACE);
@@ -1170,14 +1406,7 @@ public class MainActivity extends Activity {
         cancelWaitButton = secondaryButton("وقف الانتظار");
         cancelWaitButton.setTextSize(13);
         cancelWaitButton.setVisibility(View.GONE);
-        cancelWaitButton.setOnClickListener(v -> {
-            // Stop waiting locally; the server may still finish, but
-            // its late reply will not talk over the next request.
-            chatGeneration++;
-            sending = false;
-            setTyping("");
-            toast("وقفنا الانتظار. تقدر تبعت طلب تاني.");
-        });
+        cancelWaitButton.setOnClickListener(v -> stopSending());
         typingRow.addView(cancelWaitButton);
         root.addView(typingRow);
 
@@ -1190,6 +1419,7 @@ public class MainActivity extends Activity {
         attachmentPreview.setLayoutParams(previewParams);
         root.addView(attachmentPreview);
         refreshAttachmentPreview();
+        root.addView(toolsChipsRow(), match());
 
         // Composer: grey rounded bar, + menu, mic, writing box, and a
         // blue live/send circle (live when empty, send when typing).
@@ -1229,7 +1459,8 @@ public class MainActivity extends Activity {
         send.setOnClickListener(v -> {
             v.performHapticFeedback(
                     android.view.HapticFeedbackConstants.KEYBOARD_TAP);
-            if (chatInput.getText().toString().trim().isEmpty()
+            if (sending) stopSending();
+            else if (chatInput.getText().toString().trim().isEmpty()
                     && attachmentUri == null) showVoice();
             else sendMessage();
         });
@@ -1289,10 +1520,11 @@ public class MainActivity extends Activity {
         if (composerSend == null) return;
         boolean hasContent = attachmentUri != null || (chatInput != null
                 && chatInput.getText().toString().trim().length() > 0);
-        String glyph = hasContent ? "↑" : "≋";
+        String glyph = sending ? "■" : hasContent ? "↑" : "≋";
         if (!glyph.equals(composerSend.getText().toString())) {
             composerSend.setText(glyph);
-            composerSend.setContentDescription(hasContent ? "ابعت" : "محادثة لايف");
+            composerSend.setContentDescription(sending ? "وقف الرد"
+                    : hasContent ? "ابعت" : "محادثة لايف");
             composerSend.animate().scaleX(1.14f).scaleY(1.14f)
                     .setDuration(110)
                     .withEndAction(() -> composerSend.animate()
@@ -1301,6 +1533,109 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    /** Horizontal tools row above the composer: every chip is a real
+     *  action or a real mode that changes the next request. */
+    private View toolsChipsRow() {
+        LinearLayout row = row(Gravity.CENTER_VERTICAL);
+        row.setPadding(sidePadding(10), dp(2), sidePadding(10), dp(2));
+        deepChip = toolChip(deepThinking ? "🧠 تفكير أعمق ✓" : "🧠 تفكير أعمق",
+                () -> {
+                    deepThinking = !deepThinking;
+                    refreshToolChips();
+                    toast(deepThinking ? "التفكير الأعمق شغال للرسالة الجاية"
+                            : "التفكير الأعمق وقف");
+                });
+        row.addView(deepChip);
+        webChip = toolChip(webSearchMode ? "🌐 بحث ويب ✓" : "🌐 بحث ويب",
+                () -> {
+                    webSearchMode = !webSearchMode;
+                    refreshToolChips();
+                    toast(webSearchMode
+                            ? "بحث الويب شغال: الرد هييجي بمصادر"
+                            : "بحث الويب وقف");
+                });
+        row.addView(webChip);
+        row.addView(toolChip("📎 رفع وتحليل", () -> pickAttachment()));
+        row.addView(toolChip("📷 كاميرا", this::capturePhoto));
+        row.addView(toolChip("🎙 لايف", this::showVoice));
+        row.addView(toolChip("🤖 الوكيل", this::showAgentPanel));
+        row.addView(toolChip("🖼 صورة", () -> {
+            if (chatInput != null) {
+                chatInput.setText("اعمل لي صورة: ");
+                chatInput.setSelection(chatInput.getText().length());
+                chatInput.requestFocus();
+            }
+        }));
+        row.addView(toolChip("◐ " + themeLabel(), this::cycleTheme));
+        android.widget.HorizontalScrollView scroll =
+                new android.widget.HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(row);
+        refreshToolChips();
+        return scroll;
+    }
+
+    private Button toolChip(String label, Runnable action) {
+        Button chip = secondaryButton(label);
+        chip.setTextSize(13);
+        chip.setMinHeight(dp(44));
+        chip.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(dp(3), dp(2), dp(3), dp(2));
+        chip.setLayoutParams(params);
+        chip.setOnClickListener(v -> action.run());
+        return chip;
+    }
+
+    private void refreshToolChips() {
+        if (deepChip != null) {
+            deepChip.setText(deepThinking ? "🧠 تفكير أعمق ✓" : "🧠 تفكير أعمق");
+            styleSegment(deepChip, deepThinking);
+        }
+        if (webChip != null) {
+            webChip.setText(webSearchMode ? "🌐 بحث ويب ✓" : "🌐 بحث ويب");
+            styleSegment(webChip, webSearchMode);
+        }
+    }
+
+    private boolean chatNearBottom() {
+        if (chatScroll == null) return true;
+        View child = chatScroll.getChildAt(0);
+        if (child == null) return true;
+        int remaining = child.getHeight()
+                - (chatScroll.getScrollY() + chatScroll.getHeight());
+        return remaining < dp(320);
+    }
+
+    private void scrollChatToBottom(boolean smooth) {
+        if (chatScroll == null) return;
+        chatScroll.post(() -> {
+            if (smooth && !reducedMotion) {
+                chatScroll.smoothScrollTo(0,
+                        Integer.MAX_VALUE / 2);
+            } else {
+                chatScroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    /** Stop the current reply for real: cancel the stream socket so
+     *  the server stops generating, keep any partial text on screen. */
+    private void stopSending() {
+        if (!sending) return;
+        chatGeneration++;
+        sending = false;
+        Api.StreamHandle handle = activeStream;
+        activeStream = null;
+        if (handle != null) handle.cancel();
+        setTyping("");
+        refreshComposerAction();
+        updateConnectionSubtitle();
+        toast("وقفنا الرد. اللي وصل لحد دلوقتي محفوظ قدامك.");
+    }
 
     /** Side drawer: images/library/customize/projects/control/explore,
         conversations, and a blue new-chat button. */
@@ -1385,6 +1720,31 @@ public class MainActivity extends Activity {
             ownerRow.setOnClickListener(v -> showOwnerPanel());
             root.addView(ownerRow, match());
         }
+        Button themeRow = secondaryButton("◐  المظهر: " + themeLabel()
+                + " — دوس للتبديل");
+        themeRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        themeRow.setOnClickListener(v -> cycleTheme());
+        root.addView(themeRow, match());
+        JSONArray recent = OfflineCache.conversations(this);
+        if (recent != null && recent.length() > 0) {
+            root.addView(text("محادثات حديثة", 15, MUTED, true), match());
+            for (int i = 0; i < Math.min(6, recent.length()); i++) {
+                JSONObject row = recent.optJSONObject(i);
+                if (row == null) continue;
+                long cid = row.optLong("id", 0);
+                String convTitle = row.optString("title", "محادثة");
+                Button conv = secondaryButton("💬  " + convTitle);
+                conv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                conv.setOnClickListener(v -> {
+                    Store.setConversationId(this, cid);
+                    showChat();
+                });
+                root.addView(conv, match());
+            }
+            Button all = secondaryButton("كل المحادثات ←");
+            all.setOnClickListener(v -> showConversations());
+            root.addView(all, match());
+        }
         root.addView(text("YE · صاحب المشروع يوسف", 12, FAINT, true), match());
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
@@ -1400,23 +1760,38 @@ public class MainActivity extends Activity {
 
     /** + menu: camera/photos/files/add-ons/deeper thinking/live. */
     private void showPlusMenu() {
-        String[] options = {"📷  كاميرا", "🖼  صور", "📎  ملفات",
+        String[] options = {"📷  كاميرا", "🖼  صور", "📎  رفع ملف وتحليله",
                 "🎙  محادثة لايف",
-                "🧩  إضافات وأدوات",
-                deepThinking ? "🧠  تفكير أعمق ✓ شغال" : "🧠  تفكير أعمق"};
+                webSearchMode ? "🌐  بحث ويب ✓ شغال" : "🌐  بحث ويب بمصادر",
+                deepThinking ? "🧠  تفكير أعمق ✓ شغال" : "🧠  تفكير أعمق",
+                "🤖  الوكيل والمهام",
+                "◐  المظهر: " + themeLabel(),
+                "🧩  إعدادات وأدوات"};
         new AlertDialog.Builder(this)
                 .setTitle("ضيف أو فعّل")
                 .setItems(options, (dialog, which) -> {
-                    if (which == 0) capturePhoto();
-                    else if (which == 1) pickAttachment("image/*");
-                    else if (which == 2) pickAttachment("*/*");
-                    else if (which == 3) showVoice();
-                    else if (which == 4) showSettings();
-                    else {
-                        deepThinking = !deepThinking;
-                        toast(deepThinking
-                                ? "التفكير الأعمق شغال"
-                                : "التفكير الأعمق وقف");
+                    switch (which) {
+                        case 0: capturePhoto(); break;
+                        case 1: pickAttachment("image/*"); break;
+                        case 2: pickAttachment("*/*"); break;
+                        case 3: showVoice(); break;
+                        case 4:
+                            webSearchMode = !webSearchMode;
+                            refreshToolChips();
+                            toast(webSearchMode
+                                    ? "بحث الويب شغال: الرد هييجي بمصادر"
+                                    : "بحث الويب وقف");
+                            break;
+                        case 5:
+                            deepThinking = !deepThinking;
+                            refreshToolChips();
+                            toast(deepThinking
+                                    ? "التفكير الأعمق شغال"
+                                    : "التفكير الأعمق وقف");
+                            break;
+                        case 6: showAgentPanel(); break;
+                        case 7: cycleTheme(); break;
+                        default: showSettings(); break;
                     }
                 })
                 .setNegativeButton("إلغاء", null)
@@ -1502,10 +1877,12 @@ public class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable t) {}
         });
+        final String convSession = Store.session(this);
         io(() -> {
             try {
                 JSONArray rows = Api.getArray(server(), "/api/conversations",
-                        "Bearer " + Store.session(this));
+                        "Bearer " + convSession);
+                if (!sessionStill(convSession)) return;
                 OfflineCache.saveConversations(this, rows);
                 runOnUiThread(() -> {
                     if (generation != screenGeneration
@@ -1578,7 +1955,21 @@ public class MainActivity extends Activity {
                 Store.setConversationId(this, id);
                 showChat();
             });
-            list.addView(item, match());
+            final String menuTitle = title;
+            item.setOnLongClickListener(v -> {
+                showConversationMenu(id, menuTitle, list, rows, fromCache);
+                return true;
+            });
+            LinearLayout rowWrap = row(Gravity.CENTER_VERTICAL);
+            rowWrap.addView(item, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            Button menu = iconButton("⋮", "خيارات المحادثة " + title);
+            final String rowTitle = title;
+            menu.setOnClickListener(v -> showConversationMenu(
+                    id, rowTitle, list, rows, fromCache));
+            rowWrap.addView(menu,
+                    new LinearLayout.LayoutParams(dp(48), dp(48)));
+            list.addView(rowWrap, match());
             if (i < 8) animateIn(item, i * 35L);
         }
         if (matched.size() > shown) {
@@ -1590,18 +1981,116 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Render at most the newest 80 bubbles first (older on tap), so
+    private void showConversationMenu(long id, String title,
+                                      LinearLayout list, JSONArray rows,
+                                      boolean fromCache) {
+        String[] options = {"💬 فتح المحادثة", "✏ إعادة تسمية",
+                "🗑 حذف المحادثة"};
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        Store.setConversationId(this, id);
+                        showChat();
+                    } else if (which == 1) {
+                        renameConversationDialog(id, title, list, rows,
+                                fromCache);
+                    } else {
+                        confirmAction("حذف المحادثة؟",
+                                "«" + title + "» وكل رسايلها هيتمسحوا "
+                                        + "من السيرفر ومن التليفون، "
+                                        + "ومش هينفع ترجعها.",
+                                "أيوه، احذف",
+                                () -> deleteConversation(id, title));
+                    }
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    private void renameConversationDialog(long id, String title,
+                                          LinearLayout list,
+                                          JSONArray rows,
+                                          boolean fromCache) {
+        EditText field = input("اسم المحادثة",
+                InputType.TYPE_CLASS_TEXT);
+        field.setText(title);
+        field.setSelection(field.getText().length());
+        new AlertDialog.Builder(this)
+                .setTitle("إعادة تسمية المحادثة")
+                .setView(field)
+                .setPositiveButton("حفظ الاسم", (dialog, which) -> {
+                    String next = field.getText().toString().trim();
+                    if (next.isEmpty()) {
+                        toast("اكتب اسم الأول");
+                        return;
+                    }
+                    final String renameSession = Store.session(this);
+                    io(() -> {
+                        try {
+                            if (!sessionStill(renameSession)) {
+                                throw new IllegalStateException(
+                                        "اتغير الحساب");
+                            }
+                            JSONObject reply = Api.patch(server(),
+                                    "/api/conversations/" + id,
+                                    new JSONObject().put("title", next),
+                                    "Bearer " + renameSession);
+                            String saved = reply.optString("title", next);
+                            OfflineCache.renameConversation(this, id, saved);
+                            runOnUiThread(() -> {
+                                if (!sessionStill(renameSession)) return;
+                                toast("اتغير اسم المحادثة ✓");
+                                showConversations();
+                            });
+                        } catch (Exception e) {
+                            runOnUiThread(() -> toast(
+                                    "التسمية ما اتحفظتش: " + e.getMessage()));
+                        }
+                    });
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    private void deleteConversation(long id, String title) {
+        final String deleteSession = Store.session(this);
+        io(() -> {
+            try {
+                if (!sessionStill(deleteSession)) {
+                    throw new IllegalStateException("اتغير الحساب");
+                }
+                Api.delete(server(), "/api/conversations/" + id,
+                        "Bearer " + deleteSession);
+                OfflineCache.deleteConversation(this, id);
+                runOnUiThread(() -> {
+                    if (!sessionStill(deleteSession)) return;
+                    if (Store.conversationId(this) == id) {
+                        Store.setConversationId(this, 0);
+                    }
+                    toast("اتحذفت المحادثة");
+                    showConversations();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast(
+                        "الحذف ما نفعش: " + e.getMessage()));
+            }
+        });
+    }
+
+    /** Render at most the newest 40 bubbles first (older on tap), so
      *  opening a long conversation stays fast and light on memory. */
     private void renderMessageRows(JSONArray rows) {
         if (messages == null) return;
         messages.removeAllViews();
+        chatMsgs.clear();
         if (rows == null || rows.length() == 0) {
             addBubble("أهلًا " + Store.name(this) + "! كمّل من هنا.", false);
             return;
         }
-        int from = Math.max(0, rows.length() - 80);
+        int from = Math.max(0, rows.length() - 40);
         if (from > 0) {
-            final int olderFrom = Math.max(0, from - 80);
+            final int olderFrom = Math.max(0, from - 40);
             Button older = secondaryButton("↑ عرض رسائل أقدم ("
                     + from + ")");
             older.setOnClickListener(v -> {
@@ -1614,7 +2103,9 @@ public class MainActivity extends Activity {
                     if (!content.isEmpty()) {
                         addBubbleAt(content,
                                 "user".equals(row.optString("role", "")),
-                                insertAt++, false);
+                                insertAt++, false,
+                                row.optString("provider", ""),
+                                row.optString("model", ""));
                     }
                 }
                 if (olderFrom > 0) {
@@ -1625,7 +2116,7 @@ public class MainActivity extends Activity {
                     again.setOnClickListener(v2 -> {
                         messages.removeView(again);
                         int at = 0;
-                        int start = Math.max(0, nextFrom - 80);
+                        int start = Math.max(0, nextFrom - 40);
                         for (int i = start; i < nextFrom; i++) {
                             JSONObject row = rows.optJSONObject(i);
                             if (row == null) continue;
@@ -1633,7 +2124,9 @@ public class MainActivity extends Activity {
                             if (!content.isEmpty()) {
                                 addBubbleAt(content, "user".equals(
                                         row.optString("role", "")),
-                                        at++, false);
+                                        at++, false,
+                                        row.optString("provider", ""),
+                                        row.optString("model", ""));
                             }
                         }
                     });
@@ -1648,16 +2141,17 @@ public class MainActivity extends Activity {
             String content = row.optString("content", "");
             if (!content.isEmpty()) {
                 addBubbleAt(content,
-                        "user".equals(row.optString("role", "")), -1, false);
+                        "user".equals(row.optString("role", "")), -1, false,
+                        row.optString("provider", ""),
+                        row.optString("model", ""));
             }
         }
-        if (chatScroll != null) {
-            chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
-        }
+        scrollChatToBottom(false);
     }
 
     private void loadConversationMessages(long conversationId) {
         final int generation = screenGeneration;
+        final String loadSession = Store.session(this);
         JSONArray cached = OfflineCache.messages(this, conversationId);
         final String cachedSignature =
                 OfflineCache.messagesSignature(cached);
@@ -1671,7 +2165,8 @@ public class MainActivity extends Activity {
             try {
                 JSONArray rows = Api.getArray(server(),
                         "/api/conversations/" + conversationId,
-                        "Bearer " + Store.session(this));
+                        "Bearer " + loadSession);
+                if (!sessionStill(loadSession)) return;
                 OfflineCache.saveMessages(this, conversationId, rows);
                 runOnUiThread(() -> {
                     if (generation != screenGeneration
@@ -1713,19 +2208,35 @@ public class MainActivity extends Activity {
         }
         chatInput.setText("");
         Store.saveDraft(this, "");
+        String effective = message;
+        if (webSearchMode && !effective.isEmpty()) {
+            effective = "ابحث في الويب واديني إجابة بمصادر: " + effective;
+        }
+        if (deepThinking && !effective.isEmpty()) {
+            effective = "فكّر بعمق خطوة خطوة قبل ما ترد: " + effective;
+        }
+        final String effectiveMessage = effective;
         if (attachmentUri == null) {
-            sendChatMessage(deepThinking
-                    ? "فكّر بعمق خطوة خطوة قبل ما ترد: " + message
-                    : message, false);
+            sendChatMessage(effectiveMessage, false);
             return;
         }
         Uri uri = attachmentUri;
         String name = attachmentName;
         String type = attachmentType;
         long size = attachmentSize;
-        clearAttachment();
+        final String uploadSession = Store.session(this);
+        // Clear the composer slot without releasing the URI grant or
+        // deleting a camera file yet: the IO copy below still needs
+        // both. They are released in the finally block.
+        attachmentUri = null;
+        attachmentName = "";
+        attachmentType = "";
+        attachmentSize = 0;
+        Store.clearAttachmentDraft(this);
+        refreshAttachmentPreview();
         sending = true;
         addBubble("📎 " + name + (message.isEmpty() ? "" : "\n" + message), true);
+        refreshComposerAction();
         setTyping("برفع المرفق…");
         io(() -> {
             File copy = null;
@@ -1735,9 +2246,13 @@ public class MainActivity extends Activity {
                         && type.startsWith("image/")
                         ? "image/jpeg"
                         : type.isEmpty() ? "application/octet-stream" : type;
+                if (!sessionStill(uploadSession)) {
+                    throw new IllegalStateException(
+                            "اتغير الحساب أثناء الرفع، المرفق ما اتبعتش");
+                }
                 JSONObject uploaded = Api.uploadFile(server(),
                         "/api/files/upload", copy, uploadType,
-                        "Bearer " + Store.session(this),
+                        "Bearer " + uploadSession,
                         (sent, total) -> {
                             int percent = total <= 0 ? 0
                                     : (int) Math.min(100,
@@ -1746,7 +2261,9 @@ public class MainActivity extends Activity {
                                     "برفع المرفق… " + percent + "%"));
                         });
                 String note = uploaded.optString("message", "");
-                String prompt = (message.isEmpty() ? "شوف المرفق ده وقولي عنه." : message)
+                String prompt = (effectiveMessage.isEmpty()
+                        ? "حلّل المرفق ده وقولي عنه بالتفصيل."
+                        : effectiveMessage)
                         + "\n\n[مرفق مرفوع: " + uploaded.optString("name", name)
                         + " | النوع: " + uploaded.optString("kind", "file")
                         + " | المسار: " + uploaded.optString("path", "")
@@ -1755,6 +2272,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     setTyping("");
                     sending = false;
+                    if (!sessionStill(uploadSession)) return;
                     if (!note.isEmpty()) addBubble(note, false);
                     sendChatMessage(prompt, false, false);
                 });
@@ -1763,21 +2281,59 @@ public class MainActivity extends Activity {
                     setTyping("");
                     sending = false;
                     // Keep the attachment ready so one tap resends it
-                    // when the connection is back.
-                    attachmentUri = uri;
-                    attachmentName = name;
-                    attachmentType = type;
-                    attachmentSize = size;
-                    persistAttachmentDraft();
-                    refreshAttachmentPreview();
+                    // when the connection is back — unless the user
+                    // already picked a new one, or switched account,
+                    // in which case never overwrite/leak it.
+                    if (attachmentUri == null
+                            && sessionStill(uploadSession)) {
+                        attachmentUri = uri;
+                        attachmentName = name;
+                        attachmentType = type;
+                        attachmentSize = size;
+                        persistAttachmentDraft();
+                        refreshAttachmentPreview();
+                    }
                     addBubble("معرفناش نرفع المرفق: " + e.getMessage()
                             + "\nالمرفق لسه جاهز تحت، دوس إرسال لما النت يرجع.",
                             false);
                 });
             } finally {
                 if (copy != null) copy.delete();
+                // The copy is made; the original grant/camera file
+                // are no longer needed unless the failure path above
+                // restored the attachment for a one-tap resend.
+                runOnUiThread(() -> {
+                    if (!uri.equals(attachmentUri)) {
+                        releaseAttachmentGrant(uri);
+                        deleteCameraFileFor(uri);
+                    }
+                });
             }
         });
+    }
+
+    /** Release a persisted document grant. Android caps persisted
+     *  grants per app; never releasing them eventually makes new
+     *  attachment drafts die with the process. */
+    private void releaseAttachmentGrant(Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme())
+                || CameraFileProvider.AUTHORITY.equals(uri.getAuthority())) {
+            return;
+        }
+        try {
+            getContentResolver().releasePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+    }
+
+    private void deleteCameraFileFor(Uri uri) {
+        if (uri == null
+                || !CameraFileProvider.AUTHORITY.equals(uri.getAuthority())) {
+            return;
+        }
+        String name = uri.getLastPathSegment();
+        if (name == null || name.contains("/") || name.contains("..")) return;
+        new File(new File(getCacheDir(), "camera"), name).delete();
     }
 
     /** Client-side mirror of the upload allowlist in Api. */
@@ -1828,7 +2384,13 @@ public class MainActivity extends Activity {
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     "application/zip"});
         }
-        startActivityForResult(intent, PICK_ATTACHMENT);
+        externalActivityExpected = true;
+        try {
+            startActivityForResult(intent, PICK_ATTACHMENT);
+        } catch (Exception e) {
+            externalActivityExpected = false;
+            toast("مفيش تطبيق ملفات على التليفون يفتح الاختيار ده.");
+        }
     }
 
     /** Real camera: system camera app writes a full photo into our
@@ -1849,21 +2411,29 @@ public class MainActivity extends Activity {
             intent.putExtra(MediaStore.EXTRA_OUTPUT, output);
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            externalActivityExpected = true;
             startActivityForResult(intent, CAPTURE_PHOTO);
         } catch (Exception e) {
+            externalActivityExpected = false;
+            if (cameraFile != null) cameraFile.delete();
             toast("معرفناش نفتح الكاميرا: " + e.getMessage());
         }
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        externalActivityExpected = false;
         if (requestCode == CAPTURE_PHOTO) {
             if (resultCode != RESULT_OK || cameraFile == null
                     || !cameraFile.isFile() || cameraFile.length() == 0) {
+                if (cameraFile != null) cameraFile.delete();
+                cameraFile = null;
                 if (resultCode == RESULT_OK) toast("الصورة ما اتسجلتش، جرب تاني.");
                 return;
             }
             if (cameraFile.length() > MAX_ATTACHMENT_BYTES) {
+                cameraFile.delete();
+                cameraFile = null;
                 toast("الصورة أكبر من 25MB، صوّر بجودة أقل أو اختار صورة أصغر.");
                 return;
             }
@@ -1882,6 +2452,11 @@ public class MainActivity extends Activity {
             getContentResolver().takePersistableUriPermission(data.getData(),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (Exception ignored) {}
+        if (attachmentUri != null
+                && !attachmentUri.equals(data.getData())) {
+            releaseAttachmentGrant(attachmentUri);
+            deleteCameraFileFor(attachmentUri);
+        }
         attachmentUri = data.getData();
         attachmentType = getContentResolver().getType(attachmentUri);
         if (attachmentType == null) attachmentType = "";
@@ -1928,33 +2503,27 @@ public class MainActivity extends Activity {
         if (attachmentType.startsWith("image/")) {
             ImageView thumb = new ImageView(this);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            try {
-                // Bounds first, then decode near the 56dp target:
-                // a 50MP photo must not allocate a huge bitmap just
-                // for a thumbnail (Realme memory pressure).
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                try (InputStream in = getContentResolver()
-                        .openInputStream(attachmentUri)) {
-                    BitmapFactory.decodeStream(in, null, bounds);
-                }
-                int target = Math.max(1, dp(112));
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inSampleSize = 1;
-                while (Math.max(bounds.outWidth, bounds.outHeight)
-                        / (options.inSampleSize * 2) >= target) {
-                    options.inSampleSize *= 2;
-                }
-                try (InputStream in = getContentResolver()
-                        .openInputStream(attachmentUri)) {
-                    Bitmap bitmap = BitmapFactory.decodeStream(
-                            in, null, options);
-                    if (bitmap != null) thumb.setImageBitmap(bitmap);
-                }
-            } catch (Exception ignored) {}
             attachmentPreview.addView(thumb,
                     new LinearLayout.LayoutParams(dp(56), dp(56)));
             attachmentPreview.addView(spacer(dp(10)));
+            // Decode off the UI thread: opening a cloud/document
+            // provider stream and decoding on the main thread janks
+            // or ANRs on a mid-range phone. Bounds first, sampled
+            // near the 56dp target, EXIF rotation applied so camera
+            // portraits are not sideways.
+            final Uri thumbUri = attachmentUri;
+            final int target = Math.max(1, dp(112));
+            io(() -> {
+                Bitmap bitmap = decodeSampled(thumbUri, target);
+                if (bitmap == null) return;
+                runOnUiThread(() -> {
+                    if (thumbUri.equals(attachmentUri)) {
+                        thumb.setImageBitmap(bitmap);
+                    } else {
+                        bitmap.recycle();
+                    }
+                });
+            });
         }
         String icon = attachmentType.startsWith("video/") ? "🎬 "
                 : attachmentType.startsWith("image/") ? "🖼 "
@@ -1980,7 +2549,67 @@ public class MainActivity extends Activity {
         animateIn(attachmentPreview, 0);
     }
 
+    /** Sampled decode (longest side near targetPx) with EXIF
+     *  rotation, or null. Runs on IO threads only. */
+    private Bitmap decodeSampled(Uri uri, int targetPx) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver()
+                    .openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight)
+                    / (options.inSampleSize * 2) >= targetPx) {
+                options.inSampleSize *= 2;
+            }
+            Bitmap bitmap;
+            try (InputStream in = getContentResolver()
+                    .openInputStream(uri)) {
+                bitmap = BitmapFactory.decodeStream(in, null, options);
+            }
+            return bitmap == null ? null : applyExifRotation(uri, bitmap);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Bitmap applyExifRotation(Uri uri, Bitmap bitmap) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return bitmap;
+            int orientation = new ExifInterface(in).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL);
+            Matrix matrix = new Matrix();
+            switch (orientation) {
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    matrix.postRotate(90); break;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    matrix.postRotate(180); break;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    matrix.postRotate(270); break;
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    matrix.postScale(-1, 1); break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    matrix.postScale(1, -1); break;
+                default:
+                    return bitmap;
+            }
+            Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0,
+                    bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            if (rotated != bitmap) bitmap.recycle();
+            return rotated;
+        } catch (Exception e) {
+            return bitmap;
+        }
+    }
+
     private void clearAttachment() {
+        releaseAttachmentGrant(attachmentUri);
+        deleteCameraFileFor(attachmentUri);
         attachmentUri = null;
         attachmentName = "";
         attachmentType = "";
@@ -2025,7 +2654,10 @@ public class MainActivity extends Activity {
             if (longest <= 2560) return copyAttachmentToCache(uri, name);
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = 1;
-            while (longest / (options.inSampleSize * 2) >= 2560) {
+            // Decode to at most ~3840px on the long side: sampling
+            // only to >=2560 can still allocate a 5000px bitmap
+            // (~75MB) from a 50MP Realme shot.
+            while (longest / (options.inSampleSize * 2) >= 1920) {
                 options.inSampleSize *= 2;
             }
             Bitmap bitmap;
@@ -2034,6 +2666,7 @@ public class MainActivity extends Activity {
                 bitmap = BitmapFactory.decodeStream(in, null, options);
             }
             if (bitmap == null) return copyAttachmentToCache(uri, name);
+            bitmap = applyExifRotation(uri, bitmap);
             float scale = 2560f / Math.max(bitmap.getWidth(),
                     bitmap.getHeight());
             Bitmap scaled = scale < 1f
@@ -2101,10 +2734,10 @@ public class MainActivity extends Activity {
                                  boolean showUserBubble) {
         if (message.isEmpty() || sending) return;
         sending = true;
+        refreshComposerAction();
         final int generation = ++chatGeneration;
         if (!voiceMode && showUserBubble) addBubble(message, true);
         if (needsPhoneControl(message) && !Store.paired(this)) {
-            // Permission is asked only when a request actually needs it.
             String warning = "عشان أنفذ ده على تليفونك محتاج إذن التحكم مرة واحدة. "
                     + "افتح الإعدادات واقرن التليفون وفعّل الإذن، وبعدها اطلب تاني.";
             if (voiceMode) {
@@ -2120,98 +2753,237 @@ public class MainActivity extends Activity {
                 params.gravity = Gravity.END;
                 params.setMargins(dp(4), dp(4), dp(4), dp(8));
                 messages.addView(open, params);
-                chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+                scrollChatToBottom(true);
             }
             sending = false;
+            refreshComposerAction();
             return;
         }
-        if (voiceMode) setVoiceStatus("X AI بيفكر…");
-        else setTyping("X AI بيكتب…");
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (!sending || generation != chatGeneration) return;
-            if (voiceMode) setVoiceStatus("استنى شوية، لسه بيفكر.");
-            else if (typing != null) setTyping("استنى شوية، لسه بيكتب…");
-        }, 6000);
+        final String chatSession = Store.session(this);
+        final long chatCid = Store.conversationId(this);
+        final long startedAt = System.currentTimeMillis();
+        // Honest phases with elapsed time: thinking until the first
+        // token, writing while tokens arrive. No fake reasoning text.
+        final boolean[] firstToken = {false};
+        Runnable ticker = new Runnable() {
+            @Override public void run() {
+                if (!sending || generation != chatGeneration) return;
+                long seconds = (System.currentTimeMillis() - startedAt) / 1000;
+                String phase = firstToken[0]
+                        ? "✍ X AI بيكتب… " + seconds + "ث"
+                        : "🧠 X AI بيفكر… " + seconds + "ث";
+                if (voiceMode) setVoiceStatus(phase);
+                else setTyping(phase + " · دوس ■ للإيقاف");
+                uiHandler.postDelayed(this, 1000);
+            }
+        };
+        ticker.run();
+        if (needsToolRouting(message)) {
+            sendChatViaTools(message, speakReply, generation,
+                    chatSession, chatCid, firstToken);
+        } else {
+            sendChatStreaming(message, speakReply, generation,
+                    chatSession, chatCid, firstToken, startedAt);
+        }
+    }
+
+    /**
+     * Requests that must execute tools (phone control, building
+     * apps/games/projects, files, reminders, agent tasks, uploaded
+     * attachment analysis) go through /api/chat, which owns tool
+     * routing and approvals. Plain conversation streams token by
+     * token from /api/chat/stream. The split is stated in the UI
+     * phase text, never hidden.
+     */
+    private boolean needsToolRouting(String message) {
+        String m = message.toLowerCase(Locale.ROOT);
+        if (m.contains("[مرفق مرفوع:")) return true;
+        if (needsPhoneControl(message)) return true;
+        String[] hints = {"اعمل لعبة", "اعمل تطبيق", "اعمل مشروع",
+                "اعمل موقع", "ابني", "ابنِ", "أنشئ ملف", "انشئ ملف",
+                "zip", "فكرني", "ذكرني", "احفظ في الذاكرة",
+                "شغّل الوكيل", "شغل الوكيل", "مهمة وكيل",
+                "نفّذ", "نفذ الأمر", "حمّل", "نزّل ملف",
+                "build an app", "build a game", "create a project"};
+        for (String hint : hints) if (m.contains(hint)) return true;
+        return false;
+    }
+
+    private void finishSending(int generation) {
+        if (generation != chatGeneration) return;
+        sending = false;
+        activeStream = null;
+        setTyping("");
+        refreshComposerAction();
+        updateConnectionSubtitle();
+    }
+
+    private void sendChatStreaming(String message, boolean speakReply,
+                                   int generation, String chatSession,
+                                   long chatCid, boolean[] firstToken,
+                                   long startedAt) {
+        final ChatMsg[] streamMsg = {null};
+        final StringBuilder streamed = new StringBuilder();
+        final long[] streamCid = {chatCid};
+        final String[] providerModel = {"", ""};
+        final boolean[] sawStart = {false};
+        final boolean[] sawEnd = {false};
+        final String[] streamError = {""};
+        final long[] lastPaintAt = {0};
+        Api.StreamHandle handle = new Api.StreamHandle();
+        activeStream = handle;
         io(() -> {
             try {
+                if (!sessionStill(chatSession)) {
+                    runOnUiThread(() -> finishSending(generation));
+                    return;
+                }
                 JSONObject body = new JSONObject().put("message", message);
-                long cid = Store.conversationId(this);
-                if (cid > 0) body.put("conversation_id", cid);
-                JSONObject reply = Api.post(server(), "/api/chat", body,
-                        "Bearer " + Store.session(this));
-                long newCid = reply.optLong("conversation_id", cid);
-                Store.setConversationId(this, newCid);
-                String answer = reply.optString("answer", "");
+                if (chatCid > 0) body.put("conversation_id", chatCid);
+                Api.streamChat(server(), "/api/chat/stream", body,
+                        "Bearer " + chatSession, handle, (type, data) -> {
+                    if ("start".equals(type)) {
+                        sawStart[0] = true;
+                        streamCid[0] = data.optLong("conversation_id",
+                                chatCid);
+                    } else if ("token".equals(type)) {
+                        firstToken[0] = true;
+                        String piece = data.optString("text", "");
+                        if (data.optBoolean("replace", false)) {
+                            streamed.setLength(0);
+                        }
+                        streamed.append(piece);
+                        // Throttle paints to ~12/sec: token-by-token
+                        // relayout is what janks a mid-range phone.
+                        long now = System.currentTimeMillis();
+                        if (now - lastPaintAt[0] < 80) return;
+                        lastPaintAt[0] = now;
+                        final String snapshot = streamed.toString();
+                        runOnUiThread(() -> {
+                            if (generation != chatGeneration
+                                    || voiceMode) return;
+                            if (streamMsg[0] == null) {
+                                streamMsg[0] = addBubble(snapshot, false);
+                            } else {
+                                streamMsg[0].text = snapshot;
+                                renderBubbleText(streamMsg[0]);
+                            }
+                            if (chatNearBottom()) scrollChatToBottom(false);
+                        });
+                    } else if ("end".equals(type)) {
+                        sawEnd[0] = true;
+                        providerModel[0] = data.optString("provider", "");
+                        providerModel[1] = data.optString("model", "");
+                        String notice = data.optString("notice", "");
+                        if (!notice.isEmpty()) streamError[0] = notice;
+                    } else if ("error".equals(type)
+                            || "partial".equals(type)) {
+                        streamError[0] = data.optString("message",
+                                data.optString("reason", ""));
+                        providerModel[0] = data.optString("provider",
+                                providerModel[0]);
+                    }
+                });
+                if (!sessionStill(chatSession)) {
+                    runOnUiThread(() -> finishSending(generation));
+                    return;
+                }
+                String answer = streamed.toString();
+                long newCid = streamCid[0];
+                if (newCid > 0) Store.setConversationId(this, newCid);
                 OfflineCache.appendMessage(this, newCid, "user", message);
                 if (!answer.isEmpty()) {
                     OfflineCache.appendMessage(this, newCid,
                             "assistant", answer);
                 }
-                String notice = reply.optString("notice", "");
                 runOnUiThread(() -> {
-                    if (generation != chatGeneration) return; // barged in
-                    String shown = answer.isEmpty() ? "السيرفر ما ردش بنص." : answer;
+                    if (generation != chatGeneration) return;
+                    long seconds = Math.max(1,
+                            (System.currentTimeMillis() - startedAt) / 1000);
                     if (voiceMode) {
+                        String shown = answer.isEmpty()
+                                ? (streamError[0].isEmpty()
+                                        ? "السيرفر ما ردش بنص."
+                                        : streamError[0])
+                                : answer;
                         setVoiceStatus(shown);
-                        if (speakReply) speak(shown, liveConversation);
+                        if (speakReply && !answer.isEmpty()) {
+                            speak(shown, liveConversation);
+                        }
+                    } else if (!answer.isEmpty()) {
+                        if (streamMsg[0] == null) {
+                            streamMsg[0] = addBubble(answer, false);
+                        } else {
+                            streamMsg[0].text = answer;
+                            renderBubbleText(streamMsg[0]);
+                        }
+                        streamMsg[0].provider = providerModel[0];
+                        streamMsg[0].model = providerModel[1];
+                        refreshBubbleMeta(streamMsg[0]);
+                        refreshMessageActions(streamMsg[0]);
+                        if (!sawEnd[0] && !streamError[0].isEmpty()) {
+                            addBubble("⚠ الرد وقف قبل ما يكمل: "
+                                    + streamError[0], false);
+                        } else if (!streamError[0].isEmpty()) {
+                            addBubble(streamError[0], false);
+                        }
+                        setTyping("✓ خلص في " + seconds + "ث");
+                        uiHandler.postDelayed(() -> {
+                            if (generation == chatGeneration) setTyping("");
+                        }, 2500);
+                        scrollChatToBottom(true);
                     } else {
-                        setTyping("");
-                        addBubble(shown, false);
-                        if (!notice.isEmpty()) addBubble(notice, false);
+                        addBubble(streamError[0].isEmpty()
+                                ? "السيرفر ما ردش بنص. دوس ↻ إعادة توليد."
+                                : streamError[0], false);
                     }
                     lastFailedMessage = "";
-                    sending = false;
-                    updateConnectionSubtitle();
+                    finishSending(generation);
+                    if (!voiceMode && !answer.isEmpty()) {
+                        setTyping("✓ خلص في " + seconds + "ث");
+                        uiHandler.postDelayed(() -> {
+                            if (generation == chatGeneration) setTyping("");
+                        }, 2500);
+                    }
                 });
             } catch (Exception e) {
-                // No connection: queue the text message locally and send
-                // it automatically when the network returns. Real server
-                // errors are shown honestly, never queued.
-                boolean offline = e instanceof IOException;
-                boolean queued = offline && OfflineCache.queuePending(
-                        this, message, Store.conversationId(this));
+                if (handle.isCancelled()
+                        || generation != chatGeneration) {
+                    return;  // user stopped: partial stays on screen
+                }
+                // Offline before the stream even started: queue like
+                // the classic path. Mid-stream failure keeps the
+                // partial reply and offers regenerate instead.
+                boolean offline = e instanceof IOException && !sawStart[0];
+                boolean queued = offline && sessionStill(chatSession)
+                        && OfflineCache.queuePending(this, message, chatCid);
                 if (queued) {
-                    OfflineCache.appendMessage(this,
-                            Store.conversationId(this), "user", message);
+                    OfflineCache.appendMessage(this, chatCid,
+                            "user", message);
                 }
                 runOnUiThread(() -> {
-                    if (generation != chatGeneration) return; // barged in
+                    if (generation != chatGeneration) return;
+                    String partial = streamed.toString();
+                    if (!partial.isEmpty() && streamMsg[0] == null
+                            && !voiceMode) {
+                        streamMsg[0] = addBubble(partial, false);
+                    }
                     String shown = queued
                             ? "📴 مفيش نت دلوقتي. رسالتك اتحفظت على التليفون "
                                     + "وهتتبعت لوحدها أول ما النت يرجع."
                             : (e.getMessage() == null
-                                    ? "حصلت مشكلة، جرب تاني." : e.getMessage());
+                                    ? "حصلت مشكلة، جرب تاني."
+                                    : e.getMessage());
                     if (voiceMode) {
                         setVoiceStatus(shown);
                         if (speakReply && !queued) speak(shown, false);
                     } else {
-                        setTyping(queued
-                                ? "⏳ رسالة محفوظة هتتبعت لما النت يرجع. دوس هنا للمحاولة دلوقتي."
-                                : "");
                         addBubble(shown, false);
                         if (!queued && !(e instanceof Api.ApiException
                                 && ((Api.ApiException) e)
                                         .isAuthFailure())) {
                             lastFailedMessage = message;
                             lastFailedSpeak = speakReply;
-                            Button retry = secondaryButton("↻ حاول تاني");
-                            retry.setOnClickListener(v -> {
-                                messages.removeView(retry);
-                                if (!lastFailedMessage.isEmpty()) {
-                                    sendChatMessage(lastFailedMessage,
-                                            lastFailedSpeak, false);
-                                }
-                            });
-                            LinearLayout.LayoutParams retryParams =
-                                    new LinearLayout.LayoutParams(
-                                            LinearLayout.LayoutParams
-                                                    .WRAP_CONTENT,
-                                            LinearLayout.LayoutParams
-                                                    .WRAP_CONTENT);
-                            retryParams.gravity = Gravity.END;
-                            messages.addView(retry, retryParams);
-                            chatScroll.post(() -> chatScroll
-                                    .fullScroll(View.FOCUS_DOWN));
                         }
                         if (e instanceof Api.ApiException
                                 && ((Api.ApiException) e)
@@ -2220,8 +2992,97 @@ public class MainActivity extends Activity {
                             validateSessionOnce();
                         }
                     }
-                    sending = false;
-                    updateConnectionSubtitle();
+                    finishSending(generation);
+                    if (queued) {
+                        setTyping("⏳ رسالة محفوظة هتتبعت لما النت يرجع. "
+                                + "دوس هنا للمحاولة دلوقتي.");
+                    }
+                });
+            }
+        });
+    }
+
+    private void sendChatViaTools(String message, boolean speakReply,
+                                  int generation, String chatSession,
+                                  long chatCid, boolean[] firstToken) {
+        io(() -> {
+            try {
+                if (!sessionStill(chatSession)) {
+                    runOnUiThread(() -> finishSending(generation));
+                    return;
+                }
+                JSONObject body = new JSONObject().put("message", message);
+                if (chatCid > 0) body.put("conversation_id", chatCid);
+                JSONObject reply = Api.post(server(), "/api/chat", body,
+                        "Bearer " + chatSession);
+                if (!sessionStill(chatSession)) {
+                    runOnUiThread(() -> finishSending(generation));
+                    return;
+                }
+                firstToken[0] = true;
+                long newCid = reply.optLong("conversation_id", chatCid);
+                Store.setConversationId(this, newCid);
+                String answer = reply.optString("answer", "");
+                OfflineCache.appendMessage(this, newCid, "user", message);
+                if (!answer.isEmpty()) {
+                    OfflineCache.appendMessage(this, newCid,
+                            "assistant", answer);
+                }
+                String notice = reply.optString("notice", "");
+                String provider = reply.optString("provider", "");
+                String model = reply.optString("model", "");
+                runOnUiThread(() -> {
+                    if (generation != chatGeneration) return;
+                    String shown = answer.isEmpty()
+                            ? "السيرفر ما ردش بنص." : answer;
+                    if (voiceMode) {
+                        setVoiceStatus(shown);
+                        if (speakReply) speak(shown, liveConversation);
+                    } else {
+                        ChatMsg msg = addBubble(shown, false);
+                        if (msg != null) {
+                            msg.provider = provider;
+                            msg.model = model;
+                            refreshBubbleMeta(msg);
+                        }
+                        if (!notice.isEmpty()) addBubble(notice, false);
+                    }
+                    lastFailedMessage = "";
+                    finishSending(generation);
+                });
+            } catch (Exception e) {
+                boolean offline = e instanceof IOException;
+                boolean queued = offline && sessionStill(chatSession)
+                        && OfflineCache.queuePending(this, message, chatCid);
+                if (queued) {
+                    OfflineCache.appendMessage(this, chatCid,
+                            "user", message);
+                }
+                runOnUiThread(() -> {
+                    if (generation != chatGeneration) return;
+                    String shown = queued
+                            ? "📴 مفيش نت دلوقتي. رسالتك اتحفظت على التليفون "
+                                    + "وهتتبعت لوحدها أول ما النت يرجع."
+                            : (e.getMessage() == null
+                                    ? "حصلت مشكلة، جرب تاني."
+                                    : e.getMessage());
+                    if (voiceMode) {
+                        setVoiceStatus(shown);
+                        if (speakReply && !queued) speak(shown, false);
+                    } else {
+                        addBubble(shown, false);
+                        if (e instanceof Api.ApiException
+                                && ((Api.ApiException) e)
+                                        .isAuthFailure()) {
+                            sessionChecked = false;
+                            validateSessionOnce();
+                        }
+                    }
+                    finishSending(generation);
+                    if (queued) {
+                        setTyping("⏳ رسالة محفوظة هتتبعت لما النت يرجع. "
+                                + "دوس هنا للمحاولة دلوقتي.");
+                    }
                 });
             }
         });
@@ -2237,83 +3098,271 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private void addBubble(String value, boolean mine) {
-        addBubbleAt(value, mine, -1, true);
+    private ChatMsg addBubble(String value, boolean mine) {
+        return addBubbleAt(value, mine, -1, true);
     }
 
-    private void addBubbleAt(String value, boolean mine, int index,
-                             boolean animate) {
-        if (messages == null) return;
-        // Open messages: plain text on the black background, no
-        // bubble/card background, border or shadow. Own messages
-        // read in the blue accent; the assistant keeps its label.
-        // Long-press: copy / listen / resend (own messages).
+    private ChatMsg addBubbleAt(String value, boolean mine, int index,
+                                boolean animate) {
+        return addBubbleAt(value, mine, index, animate, "", "");
+    }
+
+    /**
+     * X AI chat bubble: the user's message sits in a rounded accent
+     * bubble; X AI answers in open text with its X mark, rendered
+     * Markdown/code, the real provider/model underneath, and an
+     * action row (copy / copy code / listen / regenerate / edit).
+     */
+    private ChatMsg addBubbleAt(String value, boolean mine, int index,
+                                boolean animate, String provider,
+                                String model) {
+        if (messages == null) return null;
+        ChatMsg msg = new ChatMsg();
+        msg.mine = mine;
+        msg.text = value == null ? "" : value;
+        msg.provider = provider == null ? "" : provider;
+        msg.model = model == null ? "" : model;
         LinearLayout wrap = column();
+        msg.wrap = wrap;
         if (!mine) {
             LinearLayout who = row(Gravity.CENTER_VERTICAL);
-            TextView dot = text("●", 9, GREEN, true);
-            dot.setPadding(0, 0, dp(5), 0);
-            who.addView(dot);
-            TextView name = text("X AI", 11, MUTED, true);
-            name.setPadding(0, dp(6), 0, dp(2));
+            TextView mark = text("X", 12, Color.WHITE, true);
+            mark.setGravity(Gravity.CENTER);
+            mark.setPadding(0, 0, 0, 0);
+            mark.setBackground(gradient(new int[]{GREEN, GREEN_DARK},
+                    GradientDrawable.Orientation.TL_BR, dp(999), 0, 0));
+            who.addView(mark, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            who.addView(spacer(dp(7)));
+            TextView name = text("X AI", 12, MUTED, true);
+            name.setPadding(0, dp(4), 0, dp(2));
             name.setLetterSpacing(0.08f);
             who.addView(name);
             wrap.addView(who);
         }
-        TextView bubble = text(value, 16, mine ? LIME_LIGHT : WHITE, mine);
-        linkify(bubble, value);
-        bubble.setLineSpacing(dp(3), 1.14f);
-        int maxWidth = (int) (getResources().getDisplayMetrics()
-                .widthPixels * 0.92f);
-        bubble.setMaxWidth(Math.min(maxWidth, dp(640)));
-        bubble.setPadding(dp(4), dp(6), dp(4), dp(6));
-        bubble.setBackgroundColor(Color.TRANSPARENT);
-        bubble.setElevation(0);
-        bubble.setContentDescription((mine ? "رسالتك: " : "X AI: ") + value);
+        TextView bubble = text("", 16, mine ? Color.WHITE : WHITE, false);
+        msg.body = bubble;
+        renderBubbleText(msg);
+        bubble.setLineSpacing(dp(3), 1.16f);
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        bubble.setMaxWidth(Math.min(
+                (int) (screenWidth * (mine ? 0.82f : 0.94f)), dp(680)));
+        if (mine) {
+            bubble.setPadding(dp(15), dp(11), dp(15), dp(11));
+            bubble.setBackground(gradient(
+                    new int[]{GREEN_DARK, GREEN},
+                    GradientDrawable.Orientation.TL_BR, dp(22), 0, 0));
+            bubble.setElevation(dp(3));
+        } else {
+            bubble.setPadding(dp(4), dp(6), dp(4), dp(4));
+            bubble.setBackgroundColor(Color.TRANSPARENT);
+            bubble.setElevation(0);
+        }
+        bubble.setContentDescription((mine ? "رسالتك: " : "X AI: ")
+                + msg.text);
         bubble.setOnLongClickListener(v -> {
-            String[] options = mine
-                    ? new String[]{"📋 نسخ", "🔊 اسمعها", "↻ ابعتها تاني"}
-                    : new String[]{"📋 نسخ", "🔊 اسمعها"};
-            new AlertDialog.Builder(this)
-                    .setTitle(mine ? "رسالتك" : "رسالة X AI")
-                    .setItems(options, (dialog, which) -> {
-                        if (which == 0) {
-                            ClipboardManager clipboard =
-                                    (ClipboardManager) getSystemService(
-                                            Context.CLIPBOARD_SERVICE);
-                            if (clipboard != null) {
-                                clipboard.setPrimaryClip(ClipData
-                                        .newPlainText("X AI", value));
-                                toast("اتنسخت الرسالة");
-                            }
-                        } else if (which == 1) {
-                            muted = false;
-                            speak(value, false);
-                        } else {
-                            sendChatMessage(value, false, false);
-                        }
-                    })
-                    .setNegativeButton("إلغاء", null)
-                    .show();
+            showMessageActions(msg);
             return true;
         });
         wrap.addView(bubble);
+        msg.meta = text("", 11, FAINT, false);
+        msg.meta.setPadding(dp(4), dp(2), dp(4), 0);
+        wrap.addView(msg.meta);
+        refreshBubbleMeta(msg);
+        msg.actions = messageActionRow(msg);
+        wrap.addView(msg.actions);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
+        // RTL: own messages hug the start edge, X AI the other side.
         params.gravity = mine ? Gravity.START : Gravity.END;
-        params.setMargins(dp(4), dp(5), dp(4), dp(5));
+        params.setMargins(dp(4), dp(6), dp(4), dp(6));
         if (index < 0 || index >= messages.getChildCount()) {
             messages.addView(wrap, params);
+            chatMsgs.add(msg);
         } else {
             messages.addView(wrap, index, params);
+            chatMsgs.add(Math.min(index, chatMsgs.size()), msg);
+        }
+        // Only the newest few messages keep visible action rows;
+        // older ones use long-press. Hundreds of chip buttons are
+        // what makes a long chat scroll badly on a mid-range phone.
+        for (int i = 0; i < chatMsgs.size(); i++) {
+            ChatMsg other = chatMsgs.get(i);
+            if (other.actions != null) {
+                other.actions.setVisibility(
+                        i >= chatMsgs.size() - 4
+                                ? View.VISIBLE : View.GONE);
+            }
         }
         if (animate) {
             animateIn(wrap, 0);
-            if (chatScroll != null) {
-                chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+            scrollChatToBottom(true);
+        }
+        return msg;
+    }
+
+    private void renderBubbleText(ChatMsg msg) {
+        if (msg.body == null) return;
+        if (msg.mine) {
+            msg.body.setText(Markdown.render(msg.text, Color.WHITE,
+                    Markdown.codeBackground(lightTheme),
+                    lightTheme ? GREEN_DARK : LIME_LIGHT, this::openLink));
+        } else {
+            msg.body.setText(Markdown.render(msg.text, WHITE,
+                    Markdown.codeBackground(lightTheme),
+                    lightTheme ? GREEN_DARK : CYAN, this::openLink));
+        }
+        msg.body.setMovementMethod(LinkMovementMethod.getInstance());
+        msg.body.setHighlightColor(Color.TRANSPARENT);
+    }
+
+    private void refreshBubbleMeta(ChatMsg msg) {
+        if (msg.meta == null) return;
+        if (msg.mine) {
+            msg.meta.setVisibility(View.GONE);
+            return;
+        }
+        String label = "";
+        if (!msg.model.isEmpty() || !msg.provider.isEmpty()) {
+            label = "⚙ " + (msg.provider.isEmpty() ? "" : msg.provider)
+                    + (msg.model.isEmpty() ? ""
+                            : (msg.provider.isEmpty() ? "" : " · ")
+                                    + msg.model);
+        }
+        msg.meta.setText(label);
+        msg.meta.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!label.isEmpty()) rememberModel(label);
+    }
+
+    private void rememberModel(String label) {
+        String clean = label.replace("⚙ ", "").trim();
+        if (clean.isEmpty() || clean.equals(lastModelLabel)) return;
+        lastModelLabel = clean;
+        getSharedPreferences("xai_ui", MODE_PRIVATE).edit()
+                .putString("last_model", clean).apply();
+        updateConnectionSubtitle();
+    }
+
+    private LinearLayout messageActionRow(ChatMsg msg) {
+        LinearLayout actions = row(Gravity.CENTER_VERTICAL);
+        actions.setPadding(dp(2), dp(2), dp(2), dp(2));
+        actions.addView(actionChip("📋 نسخ", () -> copyText(msg.text,
+                "اتنسخت الرسالة")));
+        if (Markdown.hasCodeBlock(msg.text)) {
+            actions.addView(actionChip("‹› نسخ الكود", () -> copyText(
+                    Markdown.firstCodeBlock(msg.text), "اتنسخ الكود")));
+        }
+        actions.addView(actionChip("🔊 اسمع", () -> {
+            muted = false;
+            speak(msg.text, false);
+        }));
+        if (msg.mine) {
+            actions.addView(actionChip("✏ تعديل وإعادة إرسال",
+                    () -> editAndResend(msg)));
+        } else {
+            actions.addView(actionChip("↻ إعادة توليد",
+                    () -> regenerate(msg)));
+        }
+        return actions;
+    }
+
+    private Button actionChip(String label, Runnable action) {
+        Button chip = secondaryButton(label);
+        chip.setTextSize(12);
+        chip.setMinHeight(dp(40));
+        chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(dp(2), dp(1), dp(2), dp(1));
+        chip.setLayoutParams(params);
+        chip.setOnClickListener(v -> action.run());
+        return chip;
+    }
+
+    private void refreshMessageActions(ChatMsg msg) {
+        if (msg.wrap == null || msg.actions == null) return;
+        int at = msg.wrap.indexOfChild(msg.actions);
+        msg.wrap.removeView(msg.actions);
+        msg.actions = messageActionRow(msg);
+        msg.wrap.addView(msg.actions, at < 0 ? msg.wrap.getChildCount() : at);
+    }
+
+    private void copyText(String value, String toastText) {
+        ClipboardManager clipboard = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null && value != null && !value.isEmpty()) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("X AI", value));
+            toast(toastText);
+        }
+    }
+
+    private void showMessageActions(ChatMsg msg) {
+        java.util.List<String> options = new ArrayList<>();
+        options.add("📋 نسخ");
+        if (Markdown.hasCodeBlock(msg.text)) options.add("‹› نسخ الكود");
+        options.add("🔊 اسمعها");
+        options.add(msg.mine ? "✏ تعديل وإعادة إرسال" : "↻ إعادة توليد");
+        new AlertDialog.Builder(this)
+                .setTitle(msg.mine ? "رسالتك" : "رسالة X AI")
+                .setItems(options.toArray(new String[0]), (dialog, which) -> {
+                    String chosen = options.get(which);
+                    if (chosen.contains("نسخ الكود")) {
+                        copyText(Markdown.firstCodeBlock(msg.text),
+                                "اتنسخ الكود");
+                    } else if (chosen.contains("نسخ")) {
+                        copyText(msg.text, "اتنسخت الرسالة");
+                    } else if (chosen.contains("اسمع")) {
+                        muted = false;
+                        speak(msg.text, false);
+                    } else if (msg.mine) {
+                        editAndResend(msg);
+                    } else {
+                        regenerate(msg);
+                    }
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    /** Edit = load into the composer; sending posts it as a new turn
+     *  in the same conversation (history is never silently rewritten). */
+    private void editAndResend(ChatMsg msg) {
+        if (sending) {
+            toast("استنى الرد الحالي يخلص أو وقّفه الأول.");
+            return;
+        }
+        if (!"chat".equals(currentScreen) || chatInput == null) showChat();
+        if (chatInput == null) return;
+        chatInput.setText(msg.text);
+        chatInput.setSelection(chatInput.getText().length());
+        chatInput.requestFocus();
+        Store.saveDraft(this, msg.text);
+        refreshComposerAction();
+        scrollChatToBottom(true);
+        toast("عدّل الرسالة ودوس إرسال — هتتبعت كرسالة جديدة في نفس المحادثة.");
+    }
+
+    /** Regenerate = ask again from the user turn before this reply. */
+    private void regenerate(ChatMsg msg) {
+        if (sending) {
+            toast("استنى الرد الحالي يخلص أو وقّفه الأول.");
+            return;
+        }
+        int at = chatMsgs.indexOf(msg);
+        String prompt = "";
+        for (int i = (at < 0 ? chatMsgs.size() : at) - 1; i >= 0; i--) {
+            if (chatMsgs.get(i).mine) {
+                prompt = chatMsgs.get(i).text;
+                break;
             }
         }
+        if (prompt.isEmpty()) {
+            toast("مفيش رسالة قبل الرد ده نعيد توليدها.");
+            return;
+        }
+        toast("بنعيد توليد الرد…");
+        sendChatMessage(prompt, false, false);
     }
 
     private static final Pattern LINK_PATTERN = Pattern.compile(
@@ -2389,8 +3438,10 @@ public class MainActivity extends Activity {
             }
         }
         try {
+            externalActivityExpected = true;
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception e) {
+            externalActivityExpected = false;
             toast("معرفناش نفتح الرابط ده.");
         }
     }
@@ -2616,6 +3667,11 @@ public class MainActivity extends Activity {
         if (sending) {
             chatGeneration++;  // discard the late reply
             sending = false;
+            if (activeStream != null) {
+                activeStream.cancel();
+                activeStream = null;
+            }
+            refreshComposerAction();
         }
         liveConversation = true;
         setVoiceStatus("تمام، سامعك، اتكلم.");
@@ -2682,6 +3738,7 @@ public class MainActivity extends Activity {
             return;
         }
         pendingVoiceAction = action;
+        externalActivityExpected = true;
         if ("wake".equals(action) && Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO,
                     Manifest.permission.POST_NOTIFICATIONS}, MIC_PERMISSION);
@@ -2705,6 +3762,7 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,
             String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        externalActivityExpected = false;
         if (requestCode != MIC_PERMISSION) return;
         boolean granted = grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
@@ -2732,6 +3790,7 @@ public class MainActivity extends Activity {
 
     private void startListening() {
         if (!voiceMode || listening || sending || recording) return;
+        final int listenGen = ++listenGeneration;
         WakeWordService.pause(this);
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             setVoiceStatus("التعرف على الصوت مش متاح على الجهاز ده. "
@@ -2742,6 +3801,10 @@ public class MainActivity extends Activity {
         stopSpeech();
         if (recognizer == null) {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        }
+        {
+            // Fresh listener each session so its generation guard
+            // always matches the current listen attempt.
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
                     setVoiceStatus("سامعك، اتكلم.");
@@ -2765,6 +3828,7 @@ public class MainActivity extends Activity {
                     setVoiceStatus("بحول كلامك لنص…");
                 }
                 @Override public void onError(int error) {
+                    if (listenGen != listenGeneration) return;
                     listening = false;
                     updateVoiceButtons();
                     if (error == SpeechRecognizer.ERROR_NO_MATCH
@@ -2786,6 +3850,7 @@ public class MainActivity extends Activity {
                     liveConversation = false;
                 }
                 @Override public void onResults(Bundle results) {
+                    if (listenGen != listenGeneration || !voiceMode) return;
                     listening = false;
                     updateVoiceButtons();
                     ArrayList<String> heard = results.getStringArrayList(
@@ -2801,6 +3866,8 @@ public class MainActivity extends Activity {
                     sendChatMessage(message, true);
                 }
                 @Override public void onPartialResults(Bundle partialResults) {
+                    if (listenGen != listenGeneration || !voiceMode
+                            || voiceTranscript == null) return;
                     ArrayList<String> heard = partialResults.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     if (heard != null && !heard.isEmpty()) {
@@ -2826,10 +3893,21 @@ public class MainActivity extends Activity {
         listening = true;
         updateVoiceButtons();
         setVoiceStatus("سامعك، اتكلم.");
-        recognizer.startListening(intent);
+        try {
+            recognizer.startListening(intent);
+        } catch (Exception e) {
+            // Mic busy / recognizer died (common on OEM builds):
+            // report instead of crashing the live screen.
+            listening = false;
+            liveConversation = false;
+            updateVoiceButtons();
+            setVoiceStatus("المايك مشغول أو التعرف على الصوت وقف. "
+                    + "استنى ثانية ودوس «اتكلم لايف» تاني، أو سجل ريكورد.");
+        }
     }
 
     private void stopListening() {
+        listenGeneration++;
         liveConversation = false;
         if (recognizer != null && listening) recognizer.stopListening();
         listening = false;
@@ -2860,11 +3938,12 @@ public class MainActivity extends Activity {
             recorder.prepare();
             recorder.start();
             recording = true;
+            final int recordGen = ++recordGeneration;
             updateVoiceButtons();
             final long recordStartedAt = System.currentTimeMillis();
             Runnable tick = new Runnable() {
                 @Override public void run() {
-                    if (!recording) return;
+                    if (!recording || recordGen != recordGeneration) return;
                     long seconds = (System.currentTimeMillis()
                             - recordStartedAt) / 1000;
                     setVoiceStatus("بسجل ريكورد… "
@@ -2875,8 +3954,8 @@ public class MainActivity extends Activity {
                 }
             };
             tick.run();
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (recording) {
+            uiHandler.postDelayed(() -> {
+                if (recording && recordGen == recordGeneration) {
                     setVoiceStatus("وصلنا لحد الريكورد، بنبعته دلوقتي…");
                     stopRecordingAndSend();
                 }
@@ -2890,6 +3969,7 @@ public class MainActivity extends Activity {
 
     private void stopRecordingAndSend() {
         if (!recording || recorder == null) return;
+        recordGeneration++;
         try {
             recorder.stop();
         } catch (Exception e) {
@@ -2913,14 +3993,21 @@ public class MainActivity extends Activity {
         }
         setVoiceStatus("ببعت الريكورد للسيرفر عشان يتفرغ…");
         sending = true;
+        final String noteSession = Store.session(this);
+        final File noteFile = recordFile;
         io(() -> {
             try {
+                if (!sessionStill(noteSession)) {
+                    runOnUiThread(() -> sending = false);
+                    return;
+                }
                 JSONObject reply = Api.uploadAudio(server(),
-                        "/api/voice/transcribe?language=ar", recordFile,
-                        "audio/mp4", "Bearer " + Store.session(this));
+                        "/api/voice/transcribe?language=ar", noteFile,
+                        "audio/mp4", "Bearer " + noteSession);
                 String message = reply.optString("text", "").trim();
                 runOnUiThread(() -> {
                     sending = false;
+                    if (!sessionStill(noteSession)) return;
                     if (message.isEmpty()) {
                         setVoiceStatus("السيرفر ما طلعش كلام واضح من الريكورد.");
                         return;
@@ -3077,7 +4164,26 @@ public class MainActivity extends Activity {
             if (am == null) return;
             if (Build.VERSION.SDK_INT >= 26) {
                 audioFocusRequest = new AudioFocusRequest.Builder(
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setOnAudioFocusChangeListener(change -> {
+                            // A call / other media took focus: stop
+                            // talking over it instead of competing.
+                            if (change == AudioManager
+                                            .AUDIOFOCUS_LOSS
+                                    || change == AudioManager
+                                            .AUDIOFOCUS_LOSS_TRANSIENT) {
+                                runOnUiThread(() -> {
+                                    if (speaking) {
+                                        stopSpeech();
+                                        if (voiceMode) {
+                                            liveConversation = false;
+                                            setVoiceStatus(
+                                                    "وقفنا الصوت عشان تطبيق تاني أو مكالمة خدت الصوت.");
+                                        }
+                                    }
+                                });
+                            }
+                        })
                         .setAudioAttributes(new AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(
@@ -3126,11 +4232,18 @@ public class MainActivity extends Activity {
                         "معرفناش نشغل الصوت اللي وصل من السيرفر"));
                 return true;
             });
-            player.prepare();
-            // Speed/pitch/energy were applied by the server during
-            // synthesis; applying them again here would double them.
-            player.start();
-            if (voiceMode) setVoiceState("بيتكلم");
+            // prepareAsync: synchronous prepare() on the UI thread
+            // can stall the live screen on slow storage. Speed/pitch
+            // were applied by the server; never re-apply them here.
+            final MediaPlayer preparedPlayer = player;
+            player.setOnPreparedListener(mp -> {
+                if (generation == speechGeneration
+                        && preparedPlayer == player) {
+                    try { mp.start(); } catch (Exception ignored) {}
+                    if (voiceMode) setVoiceState("بيتكلم");
+                }
+            });
+            player.prepareAsync();
         } catch (Exception e) {
             speechFailed(generation, e);
         }
@@ -3204,11 +4317,20 @@ public class MainActivity extends Activity {
      *  synthesizes the Egyptian voice (never Google/device TTS);
      *  short phrases are cached locally by voice+settings+text. */
     private File fetchSpeakAudio(String text, String fileName) throws Exception {
-        boolean preview = previewingDraft;
+        // Snapshot every mutable input on the calling thread first:
+        // prefetch/prewarm run on IO threads while the user may be
+        // changing voice settings, and a torn read could cache
+        // preview audio under the saved voice (or vice versa).
+        final boolean preview = previewingDraft;
+        final String voiceName = voiceServerName(activeSpeakVoice);
+        final int rate = effectiveRatePercent();
+        final int pitch = effectivePitchHz();
+        final int energy = effectiveEnergy();
+        final String speakSession = Store.session(this);
         String endpoint = preview ? "/api/voice/preview" : "/api/voice/speak";
-        String cacheKey = endpoint + "|" + voiceServerName(activeSpeakVoice)
-                + "|" + effectiveRatePercent() + "|" + effectivePitchHz()
-                + "|" + effectiveEnergy() + "|" + text;
+        String cacheKey = endpoint + "|" + voiceName
+                + "|" + rate + "|" + pitch
+                + "|" + energy + "|" + text;
         if (text.length() <= 140) {
             File cached = speechFileCache.get(cacheKey);
             if (cached != null && cached.isFile() && cached.length() >= 1024
@@ -3228,12 +4350,12 @@ public class MainActivity extends Activity {
             trimSpeechCache();
         }
         JSONObject body = new JSONObject().put("text", text)
-                .put("voice", voiceServerName(activeSpeakVoice))
-                .put("rate_percent", effectiveRatePercent())
-                .put("pitch_hz", effectivePitchHz())
-                .put("energy", effectiveEnergy())
+                .put("voice", voiceName)
+                .put("rate_percent", rate)
+                .put("pitch_hz", pitch)
+                .put("energy", energy)
                 .put("use_personal_voice", !preview);
-        String session = Store.session(this);
+        String session = speakSession;
         byte[] bytes = Api.postBytes(server(), endpoint, body,
                 session == null || session.isEmpty()
                         ? "" : "Bearer " + session,
@@ -3306,12 +4428,14 @@ public class MainActivity extends Activity {
     }
 
     private void maybeListenAgain() {
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        uiHandler.postDelayed(() -> {
             if (voiceMode && liveConversation && !muted && !sending) startListening();
         }, 450);
     }
 
     private void stopVoice() {
+        listenGeneration++;
+        recordGeneration++;
         liveConversation = false;
         if (recognizer != null) {
             try { recognizer.cancel(); } catch (Exception ignored) {}
@@ -3358,12 +4482,32 @@ public class MainActivity extends Activity {
             draftSaveTask.run();
             draftSaveTask = null;
         }
+        if (externalActivityExpected) {
+            // Picker/camera/permission/settings we launched: keep
+            // live state and keep the wake microphone paused behind
+            // the camera instead of resuming it.
+            return;
+        }
         if (voiceMode) stopVoice();
         // Back to listening for «إكس ايه آي» from any other app.
         WakeWordService.resume(this);
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= 10) {  // TRIM_MEMORY_RUNNING_LOW
+            // Drop in-memory speech cache/prefetch under pressure;
+            // files stay on disk and re-cache on demand.
+            speechFileCache.clear();
+            prefetchedSpeech.clear();
+        }
+    }
+
     @Override protected void onDestroy() {
+        listenGeneration++;
+        recordGeneration++;
+        profileRecordGeneration++;
+        uiHandler.removeCallbacksAndMessages(null);
         if (networkCallback != null) {
             try {
                 ConnectivityManager cm = (ConnectivityManager)
@@ -3372,7 +4516,16 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             networkCallback = null;
         }
-        if (recognizer != null) recognizer.destroy();
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+            try { recognizer.destroy(); } catch (Exception ignored) {}
+            recognizer = null;
+        }
+        listening = false;
+        if (recording && recorder != null) {
+            try { recorder.stop(); } catch (Exception ignored) {}
+            recording = false;
+        }
         stopSpeech();
         if (profileRecording && profileRecorder != null) {
             try { profileRecorder.stop(); } catch (Exception ignored) {}
@@ -3425,6 +4578,23 @@ public class MainActivity extends Activity {
             root.addView(quickStop, match());
         }
 
+        // Appearance: Dark / Light / System, X AI palette either way.
+        LinearLayout appearance = card();
+        appearance.addView(sectionHeader("◐", "المظهر",
+                "غامق أو فاتح أو حسب جهازك. الاختيار بيتحفظ على التليفون."));
+        LinearLayout themeRow = row(Gravity.CENTER);
+        String[][] themeOptions = {{"dark", "🌙 غامق"},
+                {"light", "☀ فاتح"}, {"system", "◐ الجهاز"}};
+        for (String[] option : themeOptions) {
+            Button chip = segmentButton(option[1]);
+            styleSegment(chip, option[0].equals(themeMode));
+            chip.setOnClickListener(v -> setThemeMode(option[0]));
+            themeRow.addView(chip, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        appearance.addView(themeRow, match());
+        root.addView(appearance, match());
+
         // Profile card.
         LinearLayout profile = card();
         LinearLayout profileRow = row(Gravity.CENTER_VERTICAL);
@@ -3473,10 +4643,13 @@ public class MainActivity extends Activity {
                 13, MUTED, false));
         root.addView(account, match());
         // Refresh owner flag from the server (never trusted from the phone).
+        final String settingsSession = Store.session(this);
+        final int settingsGeneration = screenGeneration;
         io(() -> {
             try {
                 JSONObject me = Api.get(server(), "/api/users/me",
-                        "Bearer " + Store.session(this));
+                        "Bearer " + settingsSession);
+                if (!sessionStill(settingsSession)) return;
                 String mail = me.optString("email", "");
                 if (mail.isEmpty() && me.optString("username", "").contains("@"))
                     mail = me.optString("username");
@@ -3485,6 +4658,8 @@ public class MainActivity extends Activity {
                 final String mailFinal = mail;
                 if (!mail.isEmpty() || owner) Store.saveAccount(this, mail, owner);
                 runOnUiThread(() -> {
+                    if (settingsGeneration != screenGeneration
+                            || !sessionStill(settingsSession)) return;
                     ownerPanel.setVisibility(Store.isAdminOrOwner(this) ? View.VISIBLE : View.GONE);
                     refreshOwnerVoiceSlot(owner);
                     if (!mailFinal.isEmpty()) accountLine.setText("الإيميل: " + mailFinal
@@ -3549,12 +4724,17 @@ public class MainActivity extends Activity {
                 if (value.isEmpty()) { toast("الصق المفتاح الأول"); shake(keyInput); return; }
                 save.setEnabled(false);
                 save.setText("بيتحفظ…");
+                final String keySession = Store.session(this);
                 io(() -> {
                     try {
+                        if (!sessionStill(keySession)) {
+                            throw new IllegalStateException(
+                                    "اتغير الحساب، المفتاح ما اتحفظش");
+                        }
                         JSONObject body = new JSONObject()
                                 .put("provider", provider).put("key", value);
                         Api.post(server(), "/api/settings/keys-card", body,
-                                "Bearer " + Store.session(this));
+                                "Bearer " + keySession);
                         runOnUiThread(() -> {
                             keyInput.setText("");
                             stylePill(statusLine, "محفوظ ✓", GREEN, GREEN_SOFT);
@@ -3598,10 +4778,15 @@ public class MainActivity extends Activity {
                             + "والخدمة اللي بيستخدمها ممكن تقف لحد ما تحط مفتاح جديد.",
                     "أيوه، احذف", () -> {
                 deleteKey.setEnabled(false);
+                final String deleteKeySession = Store.session(this);
                 io(() -> {
                     try {
+                        if (!sessionStill(deleteKeySession)) {
+                            throw new IllegalStateException(
+                                    "اتغير الحساب، الحذف ما اتنفذش");
+                        }
                         Api.delete(server(), "/api/settings/keys/" + provider,
-                                "Bearer " + Store.session(this));
+                                "Bearer " + deleteKeySession);
                         runOnUiThread(() -> {
                             stylePill(statusLine, "مش محفوظ", MUTED, CARD2);
                             deleteKey.setEnabled(true);
@@ -3624,7 +4809,8 @@ public class MainActivity extends Activity {
         io(() -> {
             try {
                 JSONObject reply = Api.get(server(), "/api/settings/keys-card",
-                        "Bearer " + Store.session(this));
+                        "Bearer " + settingsSession);
+                if (!sessionStill(settingsSession)) return;
                 org.json.JSONArray fields = reply.optJSONArray("fields");
                 runOnUiThread(() -> {
                     if (fields == null) return;
@@ -3683,7 +4869,7 @@ public class MainActivity extends Activity {
                 ensureMicPermission("wake");
             }
             refreshWake.run();
-            new Handler(Looper.getMainLooper()).postDelayed(refreshWake, 900);
+            uiHandler.postDelayed(refreshWake, 900);
         });
         wake.addView(wakeToggle, match());
         refreshWake.run();
@@ -3727,10 +4913,15 @@ public class MainActivity extends Activity {
         createPairing.setOnClickListener(v -> {
             createPairing.setEnabled(false);
             createPairing.setText("بيتعمل الرمز…");
+            final String pairingSession = Store.session(this);
             io(() -> {
                 try {
+                    if (!sessionStill(pairingSession)) {
+                        throw new IllegalStateException(
+                                "اتغير الحساب، الرمز ما اتعملش");
+                    }
                     JSONObject reply = Api.post(server(), "/api/phone/pairing",
-                            new JSONObject(), "Bearer " + Store.session(this));
+                            new JSONObject(), "Bearer " + pairingSession);
                     String created = reply.getString("code");
                     int expires = reply.optInt("expires_in_seconds", 600);
                     runOnUiThread(() -> {
@@ -3771,11 +4962,20 @@ public class MainActivity extends Activity {
             if (c.length() != 6) { toast("اكتب رمز الإقران 6 أرقام"); shake(code); return; }
             pair.setEnabled(false);
             pair.setText("بنقرن التليفون…");
+            final String pairSession = Store.session(this);
             io(() -> {
                 try {
+                    if (!sessionStill(pairSession)) {
+                        throw new IllegalStateException(
+                                "اتغير الحساب، الإقران ما اتنفذش");
+                    }
                     JSONObject body = new JSONObject().put("code", c)
                             .put("name", android.os.Build.MODEL);
                     JSONObject reply = Api.post(server(), "/api/phone/pair", body, "");
+                    if (!sessionStill(pairSession)) {
+                        throw new IllegalStateException(
+                                "اتغير الحساب أثناء الإقران، التوكن ما اتحفظش");
+                    }
                     Store.saveToken(this, reply.getString("device_token"));
                                         Store.setStopped(this, false);
                     Store.log(this, "التليفون اتقرن بنجاح");
@@ -3796,8 +4996,16 @@ public class MainActivity extends Activity {
         });
         phone.addView(pair, match());
         Button permission = secondaryButton("فعّل إذن التحكم من إعدادات أندرويد");
-        permission.setOnClickListener(v ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        permission.setOnClickListener(v -> {
+            externalActivityExpected = true;
+            try {
+                startActivity(new Intent(
+                        Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } catch (Exception e) {
+                externalActivityExpected = false;
+                toast("معرفناش نفتح إعدادات أندرويد.");
+            }
+        });
         phone.addView(permission, match());
         Button stop = Store.stopped(this)
                 ? secondaryButton("▶ تشغيل تحكم التليفون تاني")
@@ -3825,11 +5033,12 @@ public class MainActivity extends Activity {
                         + "هتحتاج رمز إقران جديد عشان ترجع تشغّله.",
                 "أيوه، ألغي الإقران", () -> {
                     Store.setStopped(this, true);
+                    final String unpairSession = Store.session(this);
                     io(() -> {
                         try {
                             Api.post(server(), "/api/phone/stop",
                                     new JSONObject().put("stopped", true),
-                                    "Bearer " + Store.session(this));
+                                    "Bearer " + unpairSession);
                         } catch (Exception ignored) {}
                         runOnUiThread(() -> {
                             Store.unpair(this);
@@ -3855,7 +5064,7 @@ public class MainActivity extends Activity {
         logout.setOnClickListener(v -> logout(logout));
         root.addView(logout, match());
         root.addView(bottomNav("settings"), match());
-        TextView ownerFoot = text("X AI 7.2 · YE", 12, FAINT, true);
+        TextView ownerFoot = text("X AI 7.3 · YE", 12, FAINT, true);
         ownerFoot.setGravity(Gravity.CENTER);
         root.addView(ownerFoot, match());
 
@@ -4002,10 +5211,12 @@ public class MainActivity extends Activity {
         card.addView(allVoices, match());
         // Full catalog from the server (Egyptian first, man/woman);
         // the four above stay as the offline fallback.
+        final String catalogSession = Store.session(this);
         io(() -> {
             try {
                 JSONObject reply = Api.get(server(), "/api/voice/options",
-                        "Bearer " + Store.session(this));
+                        "Bearer " + catalogSession);
+                if (!sessionStill(catalogSession)) return;
                 JSONArray voices = reply.optJSONArray("voices");
                 if (voices == null || voices.length() == 0) return;
                 String[][] catalog = new String[voices.length()][2];
@@ -4118,17 +5329,23 @@ public class MainActivity extends Activity {
             voicePrewarmed = false;
             // Also save on the account, so web/other devices match.
             // This changes only your playback, never the owner voice.
+            final String voiceSaveSession = Store.session(this);
+            final String voiceSaveVoice = draftVoice;
+            final float voiceSaveSpeed = draftSpeed;
+            final float voiceSavePitch = draftPitch;
+            final int voiceSaveEnergy = draftEnergy;
             io(() -> {
                 try {
+                    if (!sessionStill(voiceSaveSession)) return;
                     JSONObject body = new JSONObject()
-                            .put("voice", voiceServerName(draftVoice))
+                            .put("voice", voiceServerName(voiceSaveVoice))
                             .put("rate_percent",
-                                    Math.round((draftSpeed - 1f) * 100f))
+                                    Math.round((voiceSaveSpeed - 1f) * 100f))
                             .put("pitch_hz",
-                                    Math.round((draftPitch - 1f) * 122f))
-                            .put("energy", draftEnergy);
+                                    Math.round((voiceSavePitch - 1f) * 122f))
+                            .put("energy", voiceSaveEnergy);
                     Api.post(server(), "/api/voice/settings", body,
-                            "Bearer " + Store.session(this));
+                            "Bearer " + voiceSaveSession);
                     runOnUiThread(() -> status.setText(
                             "اتحفظ اختيارك على حسابك ✓ هيشتغل في اللايف "
                                     + "والويب من دلوقتي."));
@@ -4349,11 +5566,14 @@ public class MainActivity extends Activity {
     }
 
     private void fetchVoiceProfile() {
+        final String profileSession = Store.session(this);
         io(() -> {
             try {
                 JSONObject reply = Api.get(server(), "/api/voice/profile",
-                        "Bearer " + Store.session(this));
+                        "Bearer " + profileSession);
+                if (!sessionStill(profileSession)) return;
                 runOnUiThread(() -> {
+                    if (!sessionStill(profileSession)) return;
                     profileHasVoice = reply.optBoolean("exists",
                             reply.optBoolean("has_voice", profileHasVoice));
                     profileUseMine = reply.optBoolean("enabled",
@@ -4388,13 +5608,17 @@ public class MainActivity extends Activity {
             profileRecorder.prepare();
             profileRecorder.start();
             profileRecording = true;
+            final int profileGen = ++profileRecordGeneration;
             if (profileRecordButton != null) {
                 profileRecordButton.setText("⏹ وقف وارفع صوت X AI");
             }
             setProfileStatus("بسجل… اقرا الجملة على مهلك بصوتك الطبيعي "
                     + "(حوالي 15 ل 30 ثانية)، وبعدين دوس «وقف وارفع صوت X AI».");
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (profileRecording) stopProfileRecordingAndUpload();
+            uiHandler.postDelayed(() -> {
+                if (profileRecording
+                        && profileGen == profileRecordGeneration) {
+                    stopProfileRecordingAndUpload();
+                }
             }, 35000);
         } catch (Exception e) {
             profileRecording = false;
@@ -4412,6 +5636,7 @@ public class MainActivity extends Activity {
 
     private void stopProfileRecordingAndUpload() {
         if (!profileRecording || profileRecorder == null) return;
+        profileRecordGeneration++;
         try {
             profileRecorder.stop();
         } catch (Exception e) {
@@ -4436,10 +5661,18 @@ public class MainActivity extends Activity {
             return;
         }
         setProfileStatus("برفع عينة صوتك للسيرفر عشان تبقى صوت X AI للكل…");
+        final String uploadProfileSession = Store.session(this);
+        final File uploadProfileFile = profileRecordFile;
         io(() -> {
             try {
-                JSONObject reply = uploadVoiceProfile(profileRecordFile);
+                if (!sessionStill(uploadProfileSession)) {
+                    throw new IllegalStateException(
+                            "اتغير الحساب، العينة ما اترفعتش");
+                }
+                JSONObject reply = uploadVoiceProfile(
+                        uploadProfileFile, uploadProfileSession);
                 runOnUiThread(() -> {
+                    if (!sessionStill(uploadProfileSession)) return;
                     profileHasVoice = true;
                     JSONObject profile = reply.optJSONObject("profile");
                     profileUseMine = profile == null
@@ -4468,7 +5701,8 @@ public class MainActivity extends Activity {
 
     /** Multipart POST /api/voice/sample: file + consent + prompt,
      *  size/type validated and response-capped by Api. */
-    private JSONObject uploadVoiceProfile(File file) throws Exception {
+    private JSONObject uploadVoiceProfile(File file, String session)
+            throws Exception {
         if (file == null || !file.isFile() || file.length() < 1024) {
             throw new IllegalStateException("عينة الصوت قصيرة أو فاضية");
         }
@@ -4479,7 +5713,7 @@ public class MainActivity extends Activity {
         fields.put("consent", "true");
         fields.put("prompt", VOICE_PROMPT);
         return Api.uploadMultipart(server(), "/api/voice/sample", file,
-                "audio/mp4", "Bearer " + Store.session(this), fields,
+                "audio/mp4", "Bearer " + session, fields,
                 Api.MAX_VOICE_SAMPLE_BYTES);
     }
 
@@ -4490,12 +5724,17 @@ public class MainActivity extends Activity {
         setProfileStatus(enabled
                 ? "بنفعّل صوتك كصوت X AI لكل المستخدمين…"
                 : "بنوقف صوت المالك، واللايف هيرجع للصوت الأساسي…");
+        final String useVoiceSession = Store.session(this);
         io(() -> {
             try {
+                if (!sessionStill(useVoiceSession)) {
+                    throw new IllegalStateException("اتغير الحساب");
+                }
                 JSONObject body = new JSONObject().put("enabled", enabled);
                 Api.post(server(), "/api/voice/profile/use", body,
-                        "Bearer " + Store.session(this));
+                        "Bearer " + useVoiceSession);
                 runOnUiThread(() -> {
+                    if (!sessionStill(useVoiceSession)) return;
                     refreshVoiceProfileUi();
                     setProfileStatus(enabled
                             ? "تمام، كل المستخدمين هيسمعوا اللايف بنبرة قريبة من صوتك."
@@ -4548,8 +5787,13 @@ public class MainActivity extends Activity {
                 setProfileStatus("معرفناش نشغل العينة على الجهاز.");
                 return true;
             });
-            player.prepare();
-            player.start();
+            final MediaPlayer samplePlayer = player;
+            player.setOnPreparedListener(mp -> {
+                if (samplePlayer == player) {
+                    try { mp.start(); } catch (Exception ignored) {}
+                }
+            });
+            player.prepareAsync();
         } catch (Exception e) {
             setProfileStatus("معرفناش نشغل العينة: " + e.getMessage());
         }
@@ -4564,7 +5808,9 @@ public class MainActivity extends Activity {
             }
             setProfileStatus("الحذف هيمسح صوت X AI العام من السيرفر "
                     + "ومن تليفونك. دوس «حذف صوت X AI» تاني للتأكيد.");
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            final int deleteGen = ++profileDeleteGeneration;
+            uiHandler.postDelayed(() -> {
+                if (deleteGen != profileDeleteGeneration) return;
                 profileDeleteArmed = false;
                 if (profileDeleteButton != null) {
                     profileDeleteButton.setText("🗑 حذف صوت X AI");
@@ -4578,11 +5824,17 @@ public class MainActivity extends Activity {
             profileDeleteButton.setEnabled(false);
         }
         setProfileStatus("بنحذف صوت X AI العام من السيرفر…");
+        final String deleteProfileSession = Store.session(this);
         io(() -> {
             try {
+                if (!sessionStill(deleteProfileSession)) {
+                    throw new IllegalStateException(
+                            "اتغير الحساب، الحذف ما اتنفذش");
+                }
                 Api.delete(server(), "/api/voice/profile",
-                        "Bearer " + Store.session(this));
+                        "Bearer " + deleteProfileSession);
                 runOnUiThread(() -> {
+                    if (!sessionStill(deleteProfileSession)) return;
                     profileHasVoice = false;
                     profileUseMine = false;
                     saveVoicePrefs();
@@ -4754,6 +6006,10 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 chatGeneration++;
                 sending = false;
+                if (activeStream != null) {
+                    activeStream.cancel();
+                    activeStream = null;
+                }
                 stopVoice();
                 stopSpeech();
                 WakeWordService.stop(this);
@@ -4788,11 +6044,12 @@ public class MainActivity extends Activity {
             Store.log(this, "إيقاف فوري من التليفون");
             toast("⛔ اتوقف تحكم التليفون فورًا");
             safeRefresh.run();
+            final String stopSession = Store.session(this);
             io(() -> {
                 try {
                     Api.post(server(), "/api/phone/stop",
                             new JSONObject().put("stopped", true),
-                            "Bearer " + Store.session(this));
+                            "Bearer " + stopSession);
                 } catch (Exception e) {
                     runOnUiThread(() -> toast(
                             "التحكم موقوف على التليفون نفسه، بس السيرفر "
@@ -4808,11 +6065,16 @@ public class MainActivity extends Activity {
                     Store.setStopped(this, false);
                     Store.log(this, "تشغيل التحكم من التليفون");
                     safeRefresh.run();
+                    final String startSession = Store.session(this);
                     io(() -> {
                         try {
+                            if (!sessionStill(startSession)) {
+                                throw new IllegalStateException(
+                                        "اتغير الحساب");
+                            }
                             Api.post(server(), "/api/phone/stop",
                                     new JSONObject().put("stopped", false),
-                                    "Bearer " + Store.session(this));
+                                    "Bearer " + startSession);
                             runOnUiThread(() -> toast("التحكم اشتغل تاني"));
                         } catch (Exception e) {
                             Store.setStopped(this, true);
@@ -4833,7 +6095,7 @@ public class MainActivity extends Activity {
     private String agentApprovalFilter = "pending";
     private String agentGoalDraft = "";
     private Runnable agentAutoRefresh;
-    private boolean agentRefreshing;
+    private int agentRefreshGeneration;
     private String agentLastSignature = "";
 
     private void stopAgentAutoRefresh() {
@@ -5005,18 +6267,28 @@ public class MainActivity extends Activity {
                 "أيوه، شغّل", () -> {
                     if (!actionsInFlight.add("agent-run")) return;
                     status.setText("بنبعت المهمة للوكيل…");
+                    final String runSession = Store.session(this);
                     io(() -> {
                         try {
+                            if (!sessionStill(runSession)) {
+                                throw new IllegalStateException(
+                                        "اتغير الحساب، المهمة ما بدأتش");
+                            }
                             JSONObject body = new JSONObject()
                                     .put("goal", goal);
                             JSONObject reply = Api.post(server(),
                                     multi ? "/api/agent/multi-run"
                                             : "/api/agent/run",
-                                    body, "Bearer " + Store.session(this));
+                                    body, "Bearer " + runSession);
                             runOnUiThread(() -> {
                                 actionsInFlight.remove("agent-run");
-                                agentGoalDraft = "";
-                                goalField.setText("");
+                                if (!sessionStill(runSession)) return;
+                                // Only clear the draft if it is still
+                                // the goal that was just submitted.
+                                if (goal.equals(agentGoalDraft.trim())) {
+                                    agentGoalDraft = "";
+                                    goalField.setText("");
+                                }
                                 toast("المهمة #" + reply.optInt("id")
                                         + " دخلت الطابور: "
                                         + taskStatusAr(reply.optString("status")));
@@ -5041,15 +6313,16 @@ public class MainActivity extends Activity {
     private void refreshAgent(LinearLayout approvalsBox,
                               LinearLayout tasksBox, TextView status,
                               boolean quiet) {
-        if (agentRefreshing) return;
-        agentRefreshing = true;
+        final int refreshGen = ++agentRefreshGeneration;
+        final int refreshScreenGen = screenGeneration;
+        final String refreshSession = Store.session(this);
         if (!quiet) {
             approvalsBox.removeAllViews();
             approvalsBox.addView(stateCard("⏳", "بنجيب الموافقات…", "لحظة واحدة."));
             tasksBox.removeAllViews();
             tasksBox.addView(stateCard("⏳", "بنجيب المهام…", "لحظة واحدة."));
         }
-        String token = "Bearer " + Store.session(this);
+        String token = "Bearer " + refreshSession;
         io(() -> {
             StringBuilder note = new StringBuilder();
             JSONArray approvals = null;
@@ -5083,20 +6356,24 @@ public class MainActivity extends Activity {
             final JSONArray approvalsFinal = approvals;
             final JSONArray tasksFinal = tasks;
             final String noteFinal = note.toString();
+            // Signature off the UI thread: stringifying 50 approvals
+            // + 50 tasks to hash them janks the panel on refresh.
+            final String signature = (approvalsFinal == null ? ""
+                    : approvalsFinal.toString().hashCode() + ":"
+                            + approvalsFinal.length())
+                    + "|" + (tasksFinal == null ? ""
+                            : tasksFinal.toString().hashCode() + ":"
+                                    + tasksFinal.length())
+                    + "|" + agentApprovalFilter + agentTaskFilter;
             runOnUiThread(() -> {
-                agentRefreshing = false;
-                if (!"agent".equals(currentScreen)) return;
+                if (refreshGen != agentRefreshGeneration
+                        || refreshScreenGen != screenGeneration
+                        || !sessionStill(refreshSession)
+                        || !"agent".equals(currentScreen)) return;
                 String stamp = new java.text.SimpleDateFormat(
                         "HH:mm:ss", Locale.US).format(new java.util.Date());
                 status.setText(noteFinal + "\nآخر تحديث " + stamp
                         + " · بيتحدث لوحده وانت هنا");
-                String signature = (approvalsFinal == null ? ""
-                        : approvalsFinal.toString().hashCode() + ":"
-                                + approvalsFinal.length())
-                        + "|" + (tasksFinal == null ? ""
-                                : tasksFinal.toString().hashCode() + ":"
-                                        + tasksFinal.length())
-                        + "|" + agentApprovalFilter + agentTaskFilter;
                 if (quiet && signature.equals(agentLastSignature)) {
                     return;  // nothing changed: keep scroll position
                 }
@@ -5286,11 +6563,12 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        final String taskSession = Store.session(this);
         io(() -> {
             try {
                 JSONObject task = Api.get(server(),
                         "/api/agent/tasks/" + taskId,
-                        "Bearer " + Store.session(this));
+                        "Bearer " + taskSession);
                 runOnUiThread(() -> {
                     if (generation == screenGeneration) {
                         renderAgentTaskDetail(list, task);
@@ -5394,16 +6672,22 @@ public class MainActivity extends Activity {
             toast("الطلب ده شغال بالفعل، استنى لحظة.");
             return;
         }
+        final String agentSession = Store.session(this);
         io(() -> {
             try {
+                if (!sessionStill(agentSession)) {
+                    throw new IllegalStateException(
+                            "اتغير الحساب، الطلب ما اتنفذش");
+                }
                 JSONObject body = new JSONObject()
                         .put("note", "من تطبيق أندرويد")
                         .put("decided_by", "android-app")
                         .put("reason", "من تطبيق أندرويد");
                 Api.post(server(), path, body,
-                        "Bearer " + Store.session(this));
+                        "Bearer " + agentSession);
                 runOnUiThread(() -> {
                     actionsInFlight.remove(path);
+                    if (!sessionStill(agentSession)) return;
                     toast(successMessage);
                     if (after != null) after.run();
                 });
@@ -5523,11 +6807,12 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        final String panelSession = Store.session(this);
         io(() -> {
             try {
-                String token = "Bearer " + Store.session(this);
+                String token = "Bearer " + panelSession;
                 JSONObject overview = Api.get(server(), "/api/admin/overview", token);
-                ownerMyRole = overview.optString("your_role", "user");
+                final String myRole = overview.optString("your_role", "user");
                 String usersPath = "/api/admin/users?per_page=50"
                         + "&q=" + Api.queryEncode(query)
                         + "&role=" + Api.queryEncode(ownerRoleFilter)
@@ -5537,7 +6822,9 @@ public class MainActivity extends Activity {
                 JSONArray users = reply.optJSONArray("users");
                 JSONObject st = overview.optJSONObject("stats");
                 runOnUiThread(() -> {
-                    if (generation != screenGeneration) return;
+                    if (generation != screenGeneration
+                            || !sessionStill(panelSession)) return;
+                    ownerMyRole = myRole;
                     list.removeAllViews();
                     if (st != null) {
                         list.addView(stateCard("📊",
@@ -5614,11 +6901,17 @@ public class MainActivity extends Activity {
             toast("الإجراء ده شغال بالفعل، استنى لحظة.");
             return;
         }
+        final String ownerSession = Store.session(this);
         io(() -> {
             try {
-                Api.post(server(), path, body, "Bearer " + Store.session(this));
+                if (!sessionStill(ownerSession)) {
+                    throw new IllegalStateException(
+                            "اتغير الحساب، الإجراء ما اتنفذش");
+                }
+                Api.post(server(), path, body, "Bearer " + ownerSession);
                 runOnUiThread(() -> {
                     actionsInFlight.remove(path);
+                    if (!sessionStill(ownerSession)) return;
                     toast(successMessage);
                     if (after != null) after.run();
                 });
@@ -5649,10 +6942,12 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        final String detailSession = Store.session(this);
         io(() -> {
             try {
-                JSONObject reply = Api.get(server(), "/api/admin/users/" + userId,
-                        "Bearer " + Store.session(this));
+                JSONObject reply = Api.get(server(), "/api/admin/users/"
+                                + Api.queryEncode(userId),
+                        "Bearer " + detailSession);
                 JSONObject u = reply.optJSONObject("user");
                 JSONArray usage = reply.optJSONArray("usage_by_kind");
                 JSONArray recent = reply.optJSONArray("recent_usage");
@@ -5811,9 +7106,10 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        final String auditSession = Store.session(this);
         io(() -> {
             try {
-                String token = "Bearer " + Store.session(this);
+                String token = "Bearer " + auditSession;
                 JSONObject alerts = Api.get(server(), "/api/admin/alerts?limit=50", token);
                 JSONObject audit = Api.get(server(),
                         "/api/admin/audit?per_page=50&q="
@@ -5904,13 +7200,14 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        final String convsSession = Store.session(this);
         io(() -> {
             try {
                 JSONObject reply = Api.get(server(),
-                        "/api/admin/users/" + userId
+                        "/api/admin/users/" + Api.queryEncode(userId)
                                 + "/conversations?per_page=50&q="
                                 + Api.queryEncode(query),
-                        "Bearer " + Store.session(this));
+                        "Bearer " + convsSession);
                 JSONArray convs = reply.optJSONArray("conversations");
                 runOnUiThread(() -> {
                     if (generation != screenGeneration) return;
@@ -5985,14 +7282,16 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         animateScreen(scroll);
+        final String msgsSession = Store.session(this);
         io(() -> {
             try {
                 String r = Api.queryEncode(
                         reason.isEmpty() ? "دعم فني" : reason);
                 JSONObject reply = Api.get(server(),
-                        "/api/admin/conversations/" + conversationId
+                        "/api/admin/conversations/"
+                                + Api.queryEncode(conversationId)
                                 + "/messages?per_page=60&reason=" + r,
-                        "Bearer " + Store.session(this));
+                        "Bearer " + msgsSession);
                 JSONArray msgs = reply.optJSONArray("messages");
                 runOnUiThread(() -> {
                     if (generation != screenGeneration) return;
@@ -6111,7 +7410,9 @@ public class MainActivity extends Activity {
         // into deep-space black. No panels, no rectangles.
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{BG2, Color.rgb(2, 8, 24), BG});
+                lightTheme
+                        ? new int[]{BG2, Color.rgb(224, 238, 255), BG}
+                        : new int[]{BG2, Color.rgb(2, 8, 24), BG});
         bg.setGradientType(GradientDrawable.RADIAL_GRADIENT);
         bg.setGradientCenter(0.82f, 0.02f);
         bg.setGradientRadius(dp(620));

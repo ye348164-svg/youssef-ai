@@ -277,7 +277,7 @@ def test_the_base_layer_is_versioned_and_a_silent_edit_is_refused(tmp_path):
     shutil.copy(base_layer.PIN_FILE, pin_copy)
 
     loaded = base_layer.load(base_copy, pin_copy)
-    assert loaded["version"] == "base-5"
+    assert loaded["version"] == "base-6"
     assert len(loaded["sha256"]) == 64
 
     # An edit that does not update the pin is refused, not warned about.

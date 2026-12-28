@@ -110,11 +110,21 @@ public class WakeWordService extends Service {
         createChannel();
         Notification notification = notification(
                 "بيسمع كلمة «إكس ايه آي» — دوس للإيقاف من الإعدادات");
-        if (Build.VERSION.SDK_INT >= 30) {
-            startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Exception e) {
+            // Android 12+/15 foreground-service start restrictions or
+            // a just-revoked microphone permission: stop cleanly
+            // instead of crashing the service (and the app process).
+            Store.log(this, "كلمة التنبيه ما بدأتش: " + e.getMessage());
+            Store.setWakeWordEnabled(this, false);
+            shutdown();
+            return START_NOT_STICKY;
         }
         if (ACTION_PAUSE.equals(action)) {
             paused = true;
@@ -124,6 +134,16 @@ public class WakeWordService extends Service {
             scheduleListen(350);
         }
         return START_STICKY;
+    }
+
+    /** Android 15 foreground-service timeout callback (API 35; the
+     *  microphone type has no timeout today, but if the platform
+     *  ever imposes one we stop listening cleanly instead of being
+     *  killed). No @Override so the file still compiles on SDK 34. */
+    public void onTimeout(int startId, int fgsType) {
+        Store.log(this, "كلمة التنبيه وقفت: مهلة خدمة المقدمة خلصت");
+        Store.setWakeWordEnabled(this, false);
+        shutdown();
     }
 
     @Override public void onDestroy() {
@@ -137,11 +157,7 @@ public class WakeWordService extends Service {
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
         destroyRecognizer();
-        if (Build.VERSION.SDK_INT >= 24) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-        } else {
-            stopForeground(true);
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 
@@ -170,9 +186,8 @@ public class WakeWordService extends Service {
         PendingIntent stopPending = PendingIntent.getService(
                 this, 2, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL)
-                : new Notification.Builder(this);
+        Notification.Builder builder =
+                new Notification.Builder(this, CHANNEL);
         return builder
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("X AI سامعك")
@@ -188,6 +203,7 @@ public class WakeWordService extends Service {
     }
 
     private void updateNotification(String text) {
+        if (destroyed) return;
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification(text));
     }
