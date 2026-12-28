@@ -657,9 +657,31 @@ def submit_screen_observation(user_id: str, workflow_id: str,
     clean = [str(label).strip()[:120] for label in (labels or [])
              if str(label).strip()][:200]
     target = str(workflow["payload"].get("target_label") or "Division")
-    found = any(target.lower() in label.lower() for label in clean)
+    # Screen understanding gates the workflow: an in-match or purchase
+    # screen hard-stops it (no tap, no match automation, ban risk),
+    # whatever label was being looked for.
+    from . import efootball_vision
+
+    analysis = efootball_vision.analyze_observation(
+        labels=clean, target_label=target)
+    found = analysis["target_found"]
     payload = dict(workflow["payload"])
     payload["last_observation_labels"] = clean
+    payload["screen_analysis"] = {
+        k: analysis[k] for k in ("screen_state", "recommended_action",
+                                 "reason", "forbidden_elements",
+                                 "independent_play")}
+    if analysis["recommended_action"] == "stop":
+        with connect() as c:
+            c.execute(
+                "UPDATE virtual_commands SET payload=?, status='blocked', "
+                "result=?, updated_at=? WHERE id=? AND user_id=?",
+                (json.dumps(payload, ensure_ascii=False),
+                 "stopped by screen understanding: " + analysis["reason"],
+                 _now(), workflow_id, user_id))
+        return {"workflow": get_command(user_id, workflow_id),
+                "target_found": found, "tap_command": None,
+                "analysis": analysis}
     if not found:
         with connect() as c:
             c.execute(

@@ -60,13 +60,21 @@ local Ollama; external services only on explicit activation).
 
 ## Explicit blockers (free-server reality)
 
-- No graphical desktop / rendered browser / screenshot source on the
-  server; browser sessions are state, not a live browser view.
-- No Android emulator/UI emulation for the virtual phone (no KVM /
-  Android SDK guarantee on free hosting); it is a state model.
-- Screen capture + vision recognition must come from the paired
-  physical companion app; the server accepts its labels but does not
-  claim it captured or recognised a screen itself.
+- The state sessions above are complemented by a real runtime
+  (docs/virtual-runtime.md): software framebuffer + interactive
+  terminal PTY (owner-or-local + opt-in) + fetched browser state,
+  and an X11 (Xvfb) frame when enabled. Browser *layout* rendering
+  still needs a Chromium/Firefox binary, which free tiers lack.
+- No Android emulator/UI emulation for the virtual phone on free
+  hosting (no KVM / Android SDK, RAM/disk far below emulator
+  needs); it is a state model, and
+  `GET /api/devices/virtual/phone/android/probe` names exactly what
+  is missing. On a host that really has KVM+SDK+AVD, the emulator
+  can be started and driven over adb (owner-or-local + opt-in).
+- Screen capture for the physical phone must come from the paired
+  companion app; the server analyses supplied labels/screenshots
+  (app.efootball_vision) but does not claim it captured a physical
+  screen itself.
 - Persistence is SQLite (+ existing Supabase snapshot when explicitly
   enabled); without snapshot/persistent volume, ephemeral hosting can
   still lose state between deploys.

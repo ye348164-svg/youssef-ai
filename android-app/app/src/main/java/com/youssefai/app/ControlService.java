@@ -273,6 +273,13 @@ public class ControlService extends AccessibilityService {
                 return "اتكتب النص المؤكد";
             case "send_message":
                 return sendMessage(payload);
+            case "observe_screen":
+                return observeScreen();
+            case "scroll":
+                if (!scroll(payload.optString("direction"))) {
+                    throw new IllegalStateException("التمرير مش متاح على الشاشة دي");
+                }
+                return "اتمرر";
             default:
                 throw new IllegalStateException("أمر مش معروف: " + type);
         }
@@ -344,6 +351,73 @@ public class ControlService extends AccessibilityService {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Read-only screen understanding: visible labels + bounds.
+     *  No tap is performed, so it is safe inside eFootball menus;
+     *  the server classifies the screen and stops before matches. */
+    private String observeScreen() throws Exception {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) throw new IllegalStateException("الشاشة مش ظاهرة");
+        JSONArray labels = new JSONArray();
+        collectLabels(root, labels, new int[]{0}, 0);
+        JSONObject out = new JSONObject();
+        out.put("package", root.getPackageName() == null ? ""
+                : root.getPackageName().toString());
+        out.put("labels", labels);
+        String value = out.toString();
+        return value.length() > 3500 ? value.substring(0, 3500) : value;
+    }
+
+    private void collectLabels(AccessibilityNodeInfo node,
+                               JSONArray labels, int[] visited, int depth) {
+        if (++visited[0] > 1500 || depth > 48 || labels.length() >= 120) return;
+        if (node.isVisibleToUser()) {
+            CharSequence text = node.getText();
+            CharSequence desc = node.getContentDescription();
+            String label = text != null && !text.toString().trim().isEmpty()
+                    ? text.toString().trim()
+                    : desc == null ? "" : desc.toString().trim();
+            if (!label.isEmpty() && label.length() <= 120) {
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                node.getBoundsInScreen(bounds);
+                try {
+                    labels.put(new JSONObject().put("label", label)
+                            .put("clickable", node.isClickable())
+                            .put("bounds", new JSONArray()
+                                    .put(bounds.left).put(bounds.top)
+                                    .put(bounds.right).put(bounds.bottom)));
+                } catch (Exception ignored) {}
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) collectLabels(child, labels, visited, depth + 1);
+        }
+    }
+
+    private boolean scroll(String direction) {
+        if (foregroundIsProtectedGame()) return false;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        int action = "up".equals(direction)
+                ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        return scrollNode(root, action, new int[]{0}, 0);
+    }
+
+    private boolean scrollNode(AccessibilityNodeInfo node, int action,
+                               int[] visited, int depth) {
+        if (++visited[0] > 1500 || depth > 48) return false;
+        if (node.isScrollable() && node.isVisibleToUser()
+                && node.performAction(action)) return true;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null && scrollNode(child, action, visited, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String sendMessage(JSONObject payload) throws Exception {

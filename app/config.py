@@ -84,6 +84,13 @@ EXTERNAL_PROVIDERS = frozenset(
 )
 EDGE_TTS_ENABLED = _flag_env("EDGE_TTS_ENABLED")
 WEB_ACCESS_ENABLED = _flag_env("WEB_ACCESS_ENABLED")
+# Virtual-computer runtime (app.virtual_runtime). Interactive shell and
+# the X11/Android processes are operator opt-ins on top of the
+# owner-or-local route gate; the software framebuffer itself needs no
+# flag because it only renders the caller's own session state.
+VIRTUAL_TERMINAL_ENABLED = _flag_env("VIRTUAL_TERMINAL_ENABLED")
+VIRTUAL_X11_ENABLED = _flag_env("VIRTUAL_X11_ENABLED")
+VIRTUAL_ANDROID_ENABLED = _flag_env("VIRTUAL_ANDROID_ENABLED")
 VIDEO_PROVIDER_ENABLED = _flag_env("VIDEO_PROVIDER_ENABLED")
 SUPABASE_ENABLED = _flag_env("SUPABASE_ENABLED")
 
