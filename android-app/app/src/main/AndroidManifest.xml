@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="30" android:versionName="7.6">
+    android:versionCode="31" android:versionName="7.7">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Detect connection return to flush queued offline messages. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
