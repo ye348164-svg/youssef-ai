@@ -257,7 +257,7 @@ def test_local_video_direct_with_captions(client):
     task = Orchestrator().run("اعمل فيديو: أهلا بيك في X Ai")
     assert task["status"] == "completed", task.get("error")
     assert not task["approvals"]
-    step = next(s for s in task["steps"] if s["tool"] == "text_video")
+    step = next(s for s in task["steps"] if s["tool"] == "video_create")
     output = json.loads(step["output"])
     assert output["verified"] is True and output["bytes"] > 0
     root = workspace_root()

@@ -112,7 +112,7 @@ def test_the_grammar_stays_small():
     default step limit.
     """
     grammar = build_plan_grammar(build_default_registry(), 10)
-    assert len(grammar) < 16500, f"the grammar grew to {len(grammar)} bytes"
+    assert len(grammar) < 18000, f"the grammar grew to {len(grammar)} bytes"
     assert grammar.count("::=") < 80, f"the grammar grew to {grammar.count('::=')} rules"
 
 

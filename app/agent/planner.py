@@ -495,7 +495,8 @@ class BasicPlanner:
             # into two approval stops was the live failure: the user saw a
             # raw JSON preview with package_zip=false and nothing was made.
             kind = ("company-app" if any(w in lowered for w in ("شركة", "شركه", "company", "مشروع كبير", "كود كبير"))
-                    else "android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
+                    else "android-game" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android")) and any(w in lowered for w in ("لعبة", "لعبه", "game"))
+                    else "android-app" if any(w in lowered for w in ("أندرويد", "اندرويد", "apk", "android"))
                     else "python-app" if any(w in lowered for w in ("بايثون", "python"))
                     else "game" if any(w in lowered for w in ("لعبة", "game"))
                     else "web-app" if any(w in lowered for w in ("تطبيق", "موقع", "ويب", "web app"))
@@ -572,11 +573,11 @@ class BasicPlanner:
                 style = kind or "social"
                 note = (f"محليًا بأسلوب {style} (مفيش مفتاح توليد مفعّل، "
                         "فده مش توليد سينمائي حقيقي)" if kind else "محليًا")
-                steps.append(PlanStep(index=0, action="tool", tool="text_video",
+                steps.append(PlanStep(index=0, action="tool", tool="video_create",
                                       args={"output": output, "title": prompt[:80],
                                             "scenes": prompt, "style": style,
                                             "seconds": seconds,
-                                            "aspect_ratio": aspect},
+                                            "aspect_ratio": aspect, "music": "energetic" if style in ("social","cartoon","anime") else "calm"},
                                       description=f"اعمل فيديو MP4 {note} مباشرة"))
             dev_handled = True
         elif not dev_handled and any(word in intent for word in TEST_WORDS):

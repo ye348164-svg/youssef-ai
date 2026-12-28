@@ -196,6 +196,7 @@ def _capture_correction(message: str, history_messages: list[dict], conversation
 class ChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
     conversation_id: int | None = None
+    continue_latest: bool = False
 
 class MemoryInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
@@ -638,7 +639,7 @@ _TOOL_LABELS_AR = {
     "workspace_zip": "ضغط ZIP", "project_verify": "اختبار مشروع",
     "csv_create": "عمل جدول CSV", "csv_summary": "تلخيص جدول",
     "image_poster": "عمل بوستر", "chart_svg": "رسم بياني",
-    "text_video": "عمل فيديو محلي", "video_slideshow": "تجميع فيديو من صور",
+    "text_video": "عمل فيديو محلي", "video_create": "عمل فيديو متحرك بموسيقى وترجمة", "video_slideshow": "تجميع فيديو من صور",
     "video_generate": "توليد فيديو بمزود (مفتاح/كريديت)",
     "reminder_create": "حفظ تذكير", "reminder_list": "عرض التذكيرات",
     "web_search": "بحث على النت", "web_fetch": "جلب صفحة ويب",
@@ -790,7 +791,7 @@ def _format_tool_task(task: dict) -> str:
                     f"{sum(1 for c in checks if c.get('ok'))}/{len(checks)} "
                     f"فحص عدّى" + (" ✅" if output.get("ok") else
                                    f" — وقع: {', '.join(output.get('failures') or [])}"))
-            elif tool in ("text_video", "video_slideshow", "video_generate"):
+            elif tool in ("text_video", "video_create", "video_slideshow", "video_generate"):
                 detail = output.get("note") or output.get("kind") or ""
                 lines.append(
                     f"✅ عملت الفيديو: {output.get('output')} "
@@ -946,6 +947,9 @@ async def send_chat(body: ChatInput):
         raise HTTPException(400, "اكتب رسالة أولاً.")
     with connect() as c:
         cid = body.conversation_id
+        if cid is None and body.continue_latest:
+            row=c.execute("SELECT id FROM conversations WHERE user_id=? ORDER BY id DESC LIMIT 1",(_current_user_id(),)).fetchone()
+            cid=row["id"] if row else None
         if cid is None:
             cur = c.execute(
                 "INSERT INTO conversations(title, user_id) VALUES (?, ?)",
