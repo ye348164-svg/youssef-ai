@@ -4311,5 +4311,69 @@ table.audit tbody tr:hover td{background:transparent}
   .composer{border-radius:26px}
 }
 </style>
+<style id="xai-v60-2040">
+/* X AI 6.0 — 2040: deep-space black, electric blue, aurora light,
+   orbital rings and floating glass. No cards, no rectangles:
+   content floats; only circles and pills keep filled shapes.
+   CSS only — every id/class/data/API/script above is untouched. */
+:root{--bg:#01030a;--bg2:#040c20;--ink:#f2f8ff;--muted:#a8c4e8;--dim:#6d8ab5;
+  --lime:#38bdf8;--lime-2:#7dd3fc;--lime-deep:#2563eb;--cyan:#67e8f9}
+body{background:
+  radial-gradient(1100px 560px at 85% -15%,rgba(56,189,248,.28),transparent 62%),
+  radial-gradient(900px 520px at -10% 110%,rgba(37,99,235,.22),transparent 60%),
+  radial-gradient(2px 2px at 18% 22%,rgba(186,230,253,.9),transparent 60%),
+  radial-gradient(1.5px 1.5px at 72% 14%,rgba(125,211,252,.8),transparent 60%),
+  radial-gradient(1.5px 1.5px at 44% 68%,rgba(147,197,253,.7),transparent 60%),
+  radial-gradient(2px 2px at 90% 58%,rgba(103,232,249,.75),transparent 60%),
+  linear-gradient(180deg,#040c20,#01030a 460px);
+  background-attachment:fixed}
+.brand-name span{background:linear-gradient(120deg,#a5f3fc,#38bdf8 55%,#2563eb);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.head h1{background:linear-gradient(115deg,#f2f8ff,#7dd3fc 60%,#38bdf8);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.nav button.active{color:var(--cyan)}
+.nav button.active .ico{color:var(--lime);filter:drop-shadow(0 0 8px rgba(56,189,248,.9))}
+.btn.primary,#drawer-new{color:var(--cyan)}
+.composer{background:rgba(8,20,44,.72);border:1px solid rgba(56,150,248,.45);
+  border-radius:999px;backdrop-filter:blur(18px) saturate(150%);
+  box-shadow:0 18px 50px rgba(2,12,40,.65),0 0 34px rgba(56,189,248,.18)}
+.composer:focus-within{border-color:rgba(103,232,249,.85);
+  box-shadow:0 18px 50px rgba(2,12,40,.65),0 0 46px rgba(56,189,248,.38)}
+.composer .send{background:radial-gradient(circle at 32% 28%,#a5f3fc,#38bdf8 45%,#2563eb 85%);
+  box-shadow:0 0 26px rgba(56,189,248,.65)}
+.composer .send.live-mode{background:rgba(16,38,78,.8);color:var(--cyan)}
+.plus-menu summary{background:rgba(16,38,78,.8);color:var(--cyan)}
+.plus-pop{background:rgba(4,12,32,.92);backdrop-filter:blur(18px);
+  border:1px solid rgba(56,150,248,.35);border-radius:28px}
+.msg.assistant .who{color:var(--cyan)}
+.msg.assistant .who::before{background:var(--cyan);
+  box-shadow:0 0 12px rgba(103,232,249,.95)}
+.msg.user .who{color:var(--lime)}
+#chat-empty .empty-mark{box-shadow:0 0 60px rgba(56,189,248,.45);
+  border-radius:50%}
+#chat-empty .chip.starter-live{color:var(--cyan)}
+.field input,.field select{border-bottom:1px solid rgba(56,150,248,.4)}
+.field input:focus,.field select:focus{border-bottom:1px solid var(--cyan)}
+#live-overlay{background:
+  radial-gradient(820px 560px at 50% 26%,rgba(56,189,248,.34),transparent 65%),
+  radial-gradient(560px 420px at 85% 108%,rgba(37,99,235,.28),transparent 60%),
+  rgba(1,3,10,.97)}
+#live-orb{box-shadow:0 0 90px rgba(56,189,248,.75),0 0 0 1px rgba(125,211,252,.5),
+  0 0 0 26px rgba(56,189,248,.07),0 0 0 58px rgba(56,189,248,.04);
+  animation:xai-orb-breathe 3.2s ease-in-out infinite}
+@keyframes xai-orb-breathe{50%{transform:scale(1.045);
+  box-shadow:0 0 120px rgba(56,189,248,.9),0 0 0 1px rgba(165,243,252,.7),
+  0 0 0 34px rgba(56,189,248,.09),0 0 0 72px rgba(56,189,248,.05)}}
+#live-state{color:var(--cyan)}
+@media (max-width:900px){
+  .tabbar{background:rgba(4,12,32,.78);backdrop-filter:blur(18px);
+    border:1px solid rgba(56,150,248,.35);border-radius:999px}
+  .tabbar button.active{color:var(--cyan)}
+  .tabbar button.active::after{background:var(--cyan);
+    box-shadow:0 0 12px rgba(103,232,249,.95)}
+  .side.drawer-open{background:rgba(1,3,10,.97)}
+}
+@media (prefers-reduced-motion:reduce){#live-orb{animation:none}}
+</style>
 </body>
 </html>
