@@ -19,17 +19,28 @@ jobs:
       - name: Check out X AI
         uses: actions/checkout@v4
 
-      - name: Enable KVM hardware acceleration
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          test -r /dev/kvm && test -w /dev/kvm
-
       - name: Prepare evidence folder
         run: |
           mkdir -p artifacts/efootball-check
           echo "status=NOT_COMPLETED" > artifacts/efootball-check/RESULT.txt
+
+      - name: Enable KVM hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          sudo chmod 666 /dev/kvm 2>/dev/null || true
+          sudo usermod -aG kvm "$USER" 2>/dev/null || true
+          for i in 1 2 3 4 5; do
+            [ -r /dev/kvm ] && [ -w /dev/kvm ] && break
+            sleep 2; sudo chmod 666 /dev/kvm 2>/dev/null || true
+          done
+          ls -l /dev/kvm 2>&1 | tee artifacts/efootball-check/kvm.txt || true
+          if ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
+            echo "status=KVM_UNAVAILABLE" > artifacts/efootball-check/RESULT.txt
+            echo "Runner has no usable /dev/kvm; rerun the workflow." >> artifacts/efootball-check/RESULT.txt
+            exit 1
+          fi
 
       - name: Start temporary Play Store Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
