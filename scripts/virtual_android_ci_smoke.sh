@@ -1,39 +1,17 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
-OUT="${GITHUB_WORKSPACE:-$PWD}/artifacts/virtual-android-smoke"
-mkdir -p "$OUT"
-fail() { printf 'FAILED: %s\n' "$*" | tee "$OUT/RESULT.txt" >&2; exit 1; }
-command -v adb >/dev/null 2>&1 || fail "adb is not installed"
-serial=""; deadline=$((SECONDS + 120))
-while (( SECONDS < deadline )); do
-  serial="$(adb devices | awk 'NR>1 && $2=="device" && $1 ~ /^emulator-/ {print $1; exit}')"
-  [[ -n "$serial" ]] && break; sleep 3
-done
-[[ -n "$serial" ]] || fail "No online emulator-* ADB device was found"
-deadline=$((SECONDS + 240)); booted=0
-while (( SECONDS < deadline )); do
-  state="$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-  anim="$(adb -s "$serial" shell getprop init.svc.bootanim 2>/dev/null | tr -d '\r' || true)"
-  if [[ "$state" == "1" && ( -z "$anim" || "$anim" == "stopped" ) ]]; then booted=1; break; fi
-  sleep 3
-done
-[[ "$booted" == "1" ]] || fail "Android did not finish booting within 240 seconds"
-abi="$(adb -s "$serial" shell getprop ro.product.cpu.abilist | tr -d '\r')"
-model="$(adb -s "$serial" shell getprop ro.product.model | tr -d '\r')"
-sdk="$(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')"
-packages="$(adb -s "$serial" shell pm list packages)"
-play_services="false"; play_store="false"
-grep -q '^package:com.google.android.gms$' <<<"$packages" && play_services="true"
-grep -q '^package:com.android.vending$' <<<"$packages" && play_store="true"
-adb -s "$serial" shell getprop > "$OUT/getprop.txt"
-adb -s "$serial" shell pm list packages > "$OUT/packages.txt"
-adb -s "$serial" shell df -h > "$OUT/disk.txt"
-wake_unlock_home() {
-  adb -s "$serial" shell svc power stayon true >/dev/null 2>&1 || true
-  adb -s "$serial" shell settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
-  adb -s "$serial" shell input keyevent 224 >/dev/null 2>&1 || true
-  adb -s "$serial" shell wm dismiss-keyguard >/dev/null 2>&1 || true
-  adb -s "$serial" shell input keyevent 82 >/dev/null 2>&1 || true
-  adb -s "$serial" shell input swipe 540 1800 540 700 300 >/dev/null 2>&1 || true
-  adb -s "$serial" shell input keyevent 3 >/dev/null 2>&1 || true
-  adb -s "$serial" shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 ||
+set -uo pipefail
+O="${GITHUB_WORKSPACE:-$PWD}/artifacts/virtual-android-smoke";mkdir -p "$O"
+res(){ printf 'status=%s\nemulator_serial=%s\ndevice_model=%s\nandroid_api=%s\nabi_list=%s\nnonblack_pixel_ratio=%s\nefootball_installed=false\nefootball_launch_tested=false\npersistent_host=false\n' "$1" "${S:-}" "${M:-}" "${A:-}" "${B:-}" "${R:-0}" >"$O/RESULT.txt";cat "$O/RESULT.txt"; }
+S="";for i in $(seq 1 40);do S=$(adb devices|awk '$2=="device"&&$1~/^emulator-/{print $1;exit}');[ -n "$S" ]&&break;sleep 3;done
+[ -n "$S" ]||{ res NO_EMULATOR;exit 1; }
+boot=0;for i in $(seq 1 80);do [ "$(adb -s "$S" shell getprop sys.boot_completed|tr -d '\r')" = 1 ]&&{ boot=1;break;};sleep 3;done
+M=$(adb -s "$S" shell getprop ro.product.model|tr -d '\r');A=$(adb -s "$S" shell getprop ro.build.version.sdk|tr -d '\r');B=$(adb -s "$S" shell getprop ro.product.cpu.abilist|tr -d '\r')
+adb -s "$S" shell getprop >"$O/getprop.txt";[ "$boot" = 1 ]||{ res BOOT_TIMEOUT;exit 1; }
+wake(){ adb -s "$S" shell svc power stayon true;adb -s "$S" shell input keyevent 224;adb -s "$S" shell wm dismiss-keyguard;adb -s "$S" shell input keyevent 82;adb -s "$S" shell input swipe 540 1800 540 700 300;adb -s "$S" shell input keyevent 3;adb -s "$S" shell am start -a android.intent.action.MAIN -c android.intent.category.HOME; } >/dev/null 2>&1
+ratio(){ python3 -c 'import sys;d=open(sys.argv[1],"rb").read()[16:];p=[max(d[i:i+3]) for i in range(0,len(d)-3,64)];r=sum(x>16 for x in p)/max(len(p),1);print(f"{r:.4f}");sys.exit(r<0.01)' "$1"; }
+ok=0;R=0
+for i in $(seq 1 15);do wake;sleep 3;adb -s "$S" exec-out screencap >"$O/raw" 2>/dev/null;if R=$(ratio "$O/raw");then ok=1;break;fi;sleep 2;done
+adb -s "$S" exec-out screencap -p >"$O/boot-screen.png";rm -f "$O/raw"
+adb -s "$S" shell dumpsys power >"$O/power.txt" 2>&1;adb -s "$S" shell dumpsys display >"$O/display.txt" 2>&1;adb -s "$S" shell dumpsys window windows >"$O/window.txt" 2>&1;adb -s "$S" logcat -d -t 300 >"$O/logcat.txt" 2>&1
+echo "nonblack_pixel_ratio=$R" >"$O/screenshot-check.txt";[ "$ok" = 1 ]&&[ -s "$O/boot-screen.png" ]||{ res SCREEN_BLACK;exit 1; }
+res PASS
